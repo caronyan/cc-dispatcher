@@ -792,7 +792,10 @@ export const questionState = (item) => item?.kind !== "question" ? null
 
 export function messageStatus(item) {
   const state = questionState(item);
-  const delivery = item.user_seen === true ? "已读" : item.acked_at != null ? (item.from?.user ? "已处理" : "已确认") : item.delivered ? "已送达" : "排队";
+  if (item.rejected) return "已拒绝";
+  // Who acknowledged it: the main agent after handling it, or the person.
+  const acked = item.from?.user || item.acked_by === "agent" ? "已处理" : "已确认";
+  const delivery = item.acked_at != null ? acked : item.user_seen === true ? "已读" : item.delivered ? "已送达" : "排队";
   const word = { open: "待回答", answered: "已回答", withdrawn: "已撤销", dropped: "已作废" }[state];
   return state === "withdrawn" || state === "dropped" ? word
     : item.dropped && !state ? "已作废" : [word, delivery].filter(Boolean).join(" · ");
@@ -815,6 +818,10 @@ export function messageGroups(data, topics = []) {
       const own = item.from?.user || (!incoming && item.from?.topic === data.topic);
       groups.get(id).items.push({ item, direction, status: messageStatus(item),
         canWithdraw: Boolean(own && state === "open"),
+        // The person turns down what another Topic's agent sent: a note, or a question still open.
+        canReject: Boolean(incoming && item.from?.topic && !item.from?.user && ["note", "question"].includes(item.kind)
+          && item.acked_at == null && item.rejected == null && item.user_seen !== true
+          && (item.kind === "note" ? item.withdrawn_at == null && !item.dropped : state === "open")),
         canAck: Boolean(item.user_seen !== true
           && ((incoming && !item.from?.user && item.acked_at == null && item.withdrawn_at == null && !item.dropped)
             || (item.answer && item.answer.acked_at == null && own))),

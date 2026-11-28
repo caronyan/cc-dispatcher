@@ -146,7 +146,7 @@ python3 $HD topic refined --topic <id> --ack <rid> --drafts '<JSON 数组或文�
 
 需要持续获知另一个 Topic 的进展时，用 `python3 $HD topic follow --run "$RD" --target <topic>` 关注；解除时在同一命令后加 `--remove`。关注是单向的，对方任一 Task 首次完成、放弃或终止会发 notice，不会建立派发依赖；需要阻挡派发时按「Task 依赖」写引用。对方删除后可解除仍保留的关注项。
 
-收到 `WAIT=message`、`MESSAGES_UNACKED=` 或 `[cc-dispatch 跨 Topic]` 终端提醒时，先运行 `python3 $HD topic inbox --run "$RD"`；没有运行目录时用提醒里的 `--topic <id>`。正文在 `MESSAGE_DATA=` 的 JSON 中：`incoming` 是来信，`answers` 是本 Topic 所提问题的答案，`outgoing` 是本 Topic 发出仍待回答的问题；加 `--all` 可看历史，此时已发出的 question 和 note 合并在 `answers`，`outgoing` 为空。读 note 和 notice 后处理其中与当前任务相关的信息；收到 question 用 `--reply-to` 回答，自己答不了就按「待决项」问用户，再按决定答复。处理完用 `msg-ack` 确认；确认只记已处理，不等于回答问题。
+收到 `WAIT=message`、`MESSAGES_UNACKED=` 或 `[cc-dispatch 跨 Topic]` 终端提醒时，先运行 `python3 $HD topic inbox --run "$RD"`；没有运行目录时用提醒里的 `--topic <id>`。正文在 `MESSAGE_DATA=` 的 JSON 中：`incoming` 是来信，`answers` 是本 Topic 所提问题的答案，`outgoing` 是本 Topic 发出仍待回答的问题；加 `--all` 可看历史，此时已发出的 question 和 note 合并在 `answers`，`outgoing` 为空。读 note 和 notice 后处理其中与当前任务相关的信息；收到 question 用 `--reply-to` 回答，自己答不了就按「待决项」问用户，再按决定答复。处理完用 `msg-ack` 确认；确认只记已处理，不等于回答问题。用户在面板确认来信只表示已读，仍要照常处理和确认。用户可以拒绝其他 Topic 发来的留言或问题：被拒的留言不再送给本 Topic；发送方收到一条来自用户的 notice（含原文摘要和拒绝意见），问题则收到 `answer.rejected` 为 true 的答案。收到后按拒绝意见调整，不要原样重发。
 
 消息会排队到负责人可接收时送达；Topic 暂停、终止中或交接中不送，恢复或接手后未确认消息会交给当前负责人。归档或删除会作废收到的未确认 note/notice 和仍待回答的问题，并撤销本 Topic 发出仍待回答的问题；已有答案和往来记录保留，取消归档不会恢复已作废的问题。
 

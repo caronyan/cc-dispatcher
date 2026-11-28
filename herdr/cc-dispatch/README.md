@@ -37,9 +37,13 @@ Topic 摘要常驻“消息”入口，显示最近 5 条往来，以及可添�
 已删除的关注项仍可解除。
 
 点击信封或“消息”后，面板通过 `topic inbox --topic T --as-user --all` 按需读取
-`MESSAGE_DATA`，按对方 Topic 分组，显示排队、已送达、已确认、待回答、已回答、已撤销、
-已作废。用户可给本 Topic 负责人留言或提问、撤销自己或本 Topic 发出的 open 问题、
-确认来信和答案。操作分别使用 `topic msg`、`topic msg-withdraw`、`topic msg-ack`，
+`MESSAGE_DATA`，按对方 Topic 分组，显示排队、已送达、已读、已处理（主 agent 已处理）、
+已确认、已拒绝、待回答、已回答、已撤销、已作废。用户可给本 Topic 负责人留言或提问、
+撤销自己或本 Topic 发出的 open 问题、确认来信和答案；用户自己发出的留言（含导出、导入）
+不需要确认。其他 Topic 发来的留言或 open 问题可以拒绝并附拒绝意见：留言的拒绝意见作为
+通知发回对方 Topic，问题的拒绝作为答案回给提问方，本 Topic 的主 agent 不再处理它。
+确认来信只记为已读，处理仍由主 agent 完成。操作分别使用 `topic msg`、`topic msg-withdraw`、
+`topic msg-ack`、`topic msg-reject --reason=…`，
 关注使用 `topic follow`；均带 `--as-user` 和仓库路径，自由文本以 `--text=…` 传入。
 操作后在对话框内重读消息，失败时保留输入并显示原因；归档 Topic 仍可查阅和确认历史消息。
 

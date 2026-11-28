@@ -520,6 +520,38 @@ class Messages(unittest.TestCase):
         self.hd.write_json(self.w.run_dir / "control.json", {"state": "running", "owner": "t2"})
         self.assertEqual(self.command("inbox", "--run", self.w.run_dir, code=3)["FAILURE"], "NOT_OWNER")
 
+    def test_the_person_rejects_another_topics_note_or_question_and_its_sender_hears_why(self):
+        note = self.send("note", text="Please drop the cache layer")
+        question = self.send()
+        user = dict(HC_TERMINAL_ID="")
+        self.assertEqual(self.command("msg-reject", "--topic", self.b, "--ids", note, "--reason=Out of scope",
+                                      HC_TERMINAL_ID="t2", code=3)["FAILURE"], "NOT_OWNER")
+        self.command("msg-reject", "--as-user", "--topic", self.b, "--ids", note, "--reason=Out of scope", **user)
+        self.command("msg-reject", "--as-user", "--topic", self.b, "--ids", question, **user)
+        items = {item["id"]: item for item in self.messages(self.b)["items"]}
+        self.assertEqual(items[note]["rejected"]["reason"], "Out of scope")
+        self.assertIsNotNone(items[note]["acked_at"], "a rejected note is not handed to this Topic's agent")
+        self.assertTrue(items[question]["answer"]["rejected"])
+        self.assertEqual(self.inbox(self.a)["answers"][0]["id"], question, "the asker gets the refusal as its answer")
+        back = self.inbox(self.a)["incoming"]
+        self.assertEqual(len(back), 1)
+        self.assertEqual(back[0]["from"], {"user": True})
+        self.assertIn("Please drop the cache layer", back[0]["text"])
+        self.assertIn("Out of scope", back[0]["text"])
+        self.assertEqual(self.summary(self.a)["unacked"], 0, "the person's own refusal is not unread for them")
+        self.assertEqual(self.command("msg-reject", "--as-user", "--topic", self.b, "--ids", note, code=3, **user)
+                         ["FAILURE"], "MESSAGE_CLOSED")
+
+    def test_the_persons_confirmation_marks_seen_and_the_agent_still_handles_it(self):
+        note = self.send("note")
+        self.command("msg-ack", "--as-user", "--topic", self.b, "--ids", note, HC_TERMINAL_ID="")
+        item = self.messages(self.b)["items"][0]
+        self.assertIs(item["user_seen"], True)
+        self.assertIsNone(item["acked_at"])
+        self.assertEqual(self.inbox(self.b, HC_TERMINAL_ID="t2")["incoming"][0]["id"], note)
+        self.command("msg-ack", "--topic", self.b, "--ids", note, HC_TERMINAL_ID="t2")
+        self.assertEqual(self.messages(self.b)["items"][0]["acked_by"], "agent")
+
     def test_deleted_topics_keep_history_and_answers_can_still_be_acknowledged(self):
         mid = self.send()
         self.reply(mid)
@@ -534,7 +566,7 @@ class Messages(unittest.TestCase):
         old = self.inbox(self.b, "--as-user", "--all", HC_TERMINAL_ID="")
         self.assertEqual(old["incoming"][0]["id"], mid)
         self.command("msg-ack", "--as-user", "--topic", self.b, "--ids", mid, HC_TERMINAL_ID="")
-        self.assertIsNotNone(self.messages(self.b)["items"][0]["acked_at"])
+        self.assertIs(self.messages(self.b)["items"][0]["user_seen"], True, "the person marks it seen; handling stays with the agent")
 
     def test_answers_can_be_written_after_the_sender_was_deleted(self):
         mid = self.send()

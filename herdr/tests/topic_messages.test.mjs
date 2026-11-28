@@ -139,6 +139,18 @@ test("message groups retain delivery and question states and only allow authoriz
   assert.equal(rows["user-question"].canAck, false, "the person's own message is the main agent's to acknowledge");
   const done = model.messageGroups({ topic: "A", incoming: [item("export", { from: { user: true }, delivered: { at: 2 }, acked_at: 3 })] })[0].items[0];
   assert.deepEqual([done.status, done.canAck], ["已处理", false]);
+  const peer = (id, extra) => item(id, { from: { topic: "B" }, ...extra });
+  const reject = Object.fromEntries(model.messageGroups({ topic: "A", incoming: [
+    peer("note"), peer("open-q", { kind: "question" }), peer("notice", { kind: "notice" }),
+    peer("seen", { user_seen: true }), peer("handled", { acked_at: 2, acked_by: "agent" }),
+    peer("refused", { acked_at: 2, rejected: { at: 2, reason: "不做" } }),
+    item("own", { from: { user: true } }),
+  ] }, [{ id: "B", title: "B" }]).flatMap((g) => g.items).map((row) => [row.item.id, row]));
+  assert.deepEqual(Object.fromEntries(Object.entries(reject).map(([id, row]) => [id, row.canReject])),
+    { note: true, "open-q": true, notice: false, seen: false, handled: false, refused: false, own: false },
+    "only another Topic's open note or question can be turned down");
+  assert.equal(reject.refused.status, "已拒绝");
+  assert.equal(reject.handled.status, "已处理");
   assert.equal(model.questionState(item("race", { kind: "question", answer: {}, withdrawn_at: 2, dropped: "deleted" })), "answered");
 });
 
@@ -152,7 +164,8 @@ test("user_seen notices appear read without changing delivery or agent acknowled
   assert.equal(rows[1].status, "排队");
   assert.equal(known.acked_at, null);
   assert.equal(known.delivered, null);
-  assert.equal(model.messageStatus({ ...known, delivered: { terminal: "t1" }, acked_at: 3 }), "已读");
+  assert.equal(model.messageStatus({ ...known, delivered: { terminal: "t1" }, acked_at: 3, acked_by: "agent" }), "已处理",
+    "once the main agent handles a seen message the status says so");
   const topics = model.buildTopics([], { A: record("A") }, {}, [
     { topic: "A", repo: null, summary: { unacked: 1, open_in: 0, by_sender: {} } },
   ]);
@@ -240,6 +253,29 @@ test("the message dialog reads inbox as user, groups peers, and rereads after se
   assert.equal(h.calls.at(-1).args[1], "inbox");
   assert.equal(h.view.messageBox.value(), "");
   assert.ok(h.remote.every((on) => on === "remote"));
+});
+
+test("the message dialog rejects another Topic's message with an optional reason and offers no confirm on the person's own", async () => {
+  const h = harness(dialogProps());
+  h.setData({ topic: "A", incoming: [
+    item("own", { from: { user: true }, text: "导出讨论" }),
+    item("b", { text: "Peer message" }),
+  ], answers: [], outgoing: [] });
+  h.view.init({}, h.cx); await h.flush();
+  let dialog = h.view.renderDialog();
+  assert.equal(byId(dialog, "ack-own"), undefined);
+  assert.equal(byId(dialog, "reject-own"), undefined);
+  await h.click(byId(dialog, "reject-b"));
+  dialog = h.view.renderDialog();
+  assert.ok(byId(dialog, "reject-text-b"));
+  assert.equal(byId(dialog, "ack-b"), undefined, "while writing a reason only the reject choices show");
+  await h.click(byId(dialog, "reject-cancel-b"));
+  assert.ok(byId(h.view.renderDialog(), "ack-b"));
+  await h.click(byId(h.view.renderDialog(), "reject-b"));
+  h.view.rejecting.box.text = "  不在本次范围  ";
+  await h.click(byId(h.view.renderDialog(), "reject-send-b"));
+  assert.deepEqual(h.calls.at(-2).args, ["topic", "msg-reject", "--repo", "/r", "--as-user", "--topic", "A", "--ids", "b", "--reason=不在本次范围"]);
+  assert.equal(h.calls.at(-1).args[1], "inbox");
 });
 
 test("the message dialog shows user_seen approval outcomes as read without a confirm button", async () => {

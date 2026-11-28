@@ -3937,11 +3937,66 @@ def cmd_topic_msg_ack(a):
                 record = item
             else:
                 fail("cannot acknowledge another topic's message", failure="NOT_OWNER", code=3)
-            if record.get("acked_at") is None:
+            if identity["user"] and record is item:
+                # The person has seen it; handling it stays with the main agent, which still receives it.
+                if item.get("user_seen") is not True:
+                    item["user_seen"] = True
+                    save_messages(repo, topic, data)
+            elif record.get("acked_at") is None:
                 record["acked_at"] = time.time()
+                record["acked_by"] = "user" if identity["user"] else "agent"
                 save_messages(repo, topic, data)
             acked.append(mid)
     out(acked=",".join(acked))
+
+
+def cmd_topic_msg_reject(a):
+    """The person turns down another Topic's note or question; its sender hears why."""
+    repo = topic_repo(a)
+    identity = caller(a, repo)
+    if not identity["user"]:
+        fail("only the person can reject a message", failure="NOT_OWNER", code=3)
+    reason = (a.reason or "").strip()
+    if reason:
+        message_text(reason)
+    topic, rejected, notices = identity["topic"], [], []
+    title = clean_line(read_json(topic_dir(repo, topic) / "topic.json", {}).get("title")) or topic
+    for mid in dict.fromkeys(part.strip() for part in a.ids.split(",") if part.strip()):
+        with topic_lock(repo, topic):
+            data = load_messages(repo, topic)
+            item = next((item for item in data["items"] if item["id"] == mid), None)
+            sender = (item or {}).get("from") or {}
+            if item is None or not sender.get("topic") or item["kind"] not in ("note", "question"):
+                fail(f"message not found: {mid}", failure="MESSAGE_NOT_FOUND", code=3)
+            if (item.get("acked_at") is not None or item.get("rejected") is not None
+                    or (item["kind"] == "question" and question_state(item) != "open")
+                    or item.get("withdrawn_at") is not None or item.get("dropped") is not None):
+                fail("message is already handled", failure="MESSAGE_CLOSED", code=3)
+            now = time.time()
+            item["rejected"] = {"at": now, "reason": reason}
+            item["acked_at"], item["acked_by"] = now, "user"
+            if item["kind"] == "question":
+                # The asker waits for an answer, so the refusal is the answer.
+                item["answer"] = {"text": "用户拒绝了这个问题" + (f"：{reason}" if reason else "。"),
+                                  "refs": [], "at": now, "by": {"user": True}, "rejected": True,
+                                  "claiming": None, "delivered": None, "acked_at": None}
+            else:
+                excerpt = clean_line(item["text"])
+                excerpt = excerpt[:60] + ("…" if len(excerpt) > 60 else "")
+                notices.append((sender["topic"], f"用户拒绝了你发给 Topic「{title}」的留言「{excerpt}」"
+                                + (f"。拒绝意见：{reason}" if reason else "。")))
+            save_messages(repo, topic, data)
+            rejected.append(mid)
+    for target, text in notices:
+        with topic_lock(repo, target):
+            source = read_json(topic_dir(repo, target) / "topic.json", {})
+            if not source or any(source.get(key) is not None for key in ("archived", "deleting")):
+                continue
+            box = load_messages(repo, target)
+            box["items"].append(new_message(target, {"user": True}, "notice", text, []))
+            save_messages(repo, target, box)
+    out(rejected=",".join(rejected))
+    nudge(repo)
 
 
 def close_topic_messages(repo, topic, data):
@@ -4798,6 +4853,7 @@ def cmd_topic(a):
                 "peers": cmd_topic_peers, "follow": cmd_topic_follow, "msg": cmd_topic_msg,
                 "msg-withdraw": cmd_topic_msg_withdraw, "inbox": cmd_topic_inbox,
                 "msg-ack": cmd_topic_msg_ack,
+                "msg-reject": cmd_topic_msg_reject,
                 "approval-request": cmd_topic_approval_request,
                 "approval-decide": cmd_topic_approval_decide,
                 "approval-withdraw": cmd_topic_approval_withdraw,
@@ -4823,11 +4879,11 @@ def register_topic_parser(sub):
     for name in ("init", "task-add", "task-edit", "task-rm", "backlog-add", "backlog-edit", "backlog-rm",
                  "request", "deliver", "start", "finish", "abandon", "list", "refined", "pause", "resume", "stop",
                  "archive", "unarchive", "delete", "peers", "follow", "msg", "msg-withdraw", "inbox", "msg-ack",
-                 "approval-request", "approval-decide", "approval-withdraw"):
+                 "msg-reject", "approval-request", "approval-decide", "approval-withdraw"):
         c = commands.add_parser(name)
         c.set_defaults(topic_parser=c)
         c.add_argument("--repo", default=argparse.SUPPRESS)
-        if name in ("peers", "follow", "msg", "msg-withdraw", "inbox", "msg-ack"):
+        if name in ("peers", "follow", "msg", "msg-withdraw", "inbox", "msg-ack", "msg-reject"):
             identity = c.add_mutually_exclusive_group()
             identity.add_argument("--run")
             identity.add_argument("--topic")
@@ -4895,8 +4951,10 @@ def register_topic_parser(sub):
             c.add_argument("--kind", choices=("note", "question"), default="note")
             c.add_argument("--text", required=True)
             c.add_argument("--ref", action="append", default=[])
-        elif name in ("msg-withdraw", "msg-ack"):
+        elif name in ("msg-withdraw", "msg-ack", "msg-reject"):
             c.add_argument("--ids", required=True)
+            if name == "msg-reject":
+                c.add_argument("--reason", default="")
         elif name == "inbox":
             c.add_argument("--all", action="store_true")
         elif name in ("approval-request", "approval-withdraw"):

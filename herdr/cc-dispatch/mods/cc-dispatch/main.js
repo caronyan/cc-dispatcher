@@ -373,7 +373,7 @@ export default class Dispatch extends View {
     if (this.role === "messages" || this.role === "timeline") {
       const p = blockProps() ?? {};
       this.sending = false; this.failed = null; this.messagesLoading = false; this.messageData = null;
-      this.follows = [...(p.topic?.follows ?? [])]; this.messageKind = "note";
+      this.follows = [...(p.topic?.follows ?? [])]; this.messageKind = "note"; this.rejecting = null;
       this.messageBox = TextareaState.new({ rows: 3, placeholder: "给这个 Topic 的负责人留言或提问" });
       this.messageBox.on("change", (_e, cx) => cx.notify());
       this.refreshMessages(cx, p);
@@ -1955,7 +1955,7 @@ export default class Dispatch extends View {
     for (const group of groups) {
       list.child(v_flex().id(`message-peer-${group.id}`).flex_none().gap(8)
         .child(div().text_size(S().small).font_semibold().child(group.title))
-        .children(group.items.map(({ item, direction, status, canWithdraw, canAck }) => {
+        .children(group.items.map(({ item, direction, status, canWithdraw, canAck, canReject }) => {
           const box = v_flex().id(`message-${item.id}`).gap(5).px(10).py(8).rounded(6).bg(t.surface).border_1().border_color(t.border)
             .child(h_flex().gap(7).items_center().flex_wrap()
               .child(pill(t, item.kind === "question" ? "提问" : item.kind === "notice" ? "通知" : "留言"))
@@ -1964,14 +1964,36 @@ export default class Dispatch extends View {
             .child(div().text_size(S().body).text_color(t.foreground).child(item.text ?? ""))
             .children((item.refs ?? []).map((ref) => div().font_family(mono()).text_size(S().label).text_color(t.muted).child(ref)));
           if (item.answer) box.child(v_flex().gap(4).pl(10).border_l(2).border_color(t.accent)
-            .child(note(t, `回答 · ${item.answer.acked_at != null ? "已确认" : item.answer.delivered ? "已送达" : "排队"}`, t.accent))
+            .child(note(t, `${item.answer.rejected ? "拒绝" : "回答"} · ${item.answer.acked_at != null ? "已确认" : item.answer.delivered ? "已送达" : "排队"}`, t.accent))
             .child(div().text_size(S().body).child(item.answer.text ?? ""))
             .children((item.answer.refs ?? []).map((ref) => div().font_family(mono()).text_size(S().label).text_color(t.muted).child(ref))));
-          if (canWithdraw || canAck) box.child(h_flex().gap(6)
+          if (item.rejected?.reason && !item.answer) box.child(v_flex().gap(4).pl(10).border_l(2).border_color(t.accent)
+            .child(note(t, "拒绝意见", t.accent)).child(div().text_size(S().body).child(item.rejected.reason)));
+          const idle = !this.sending && !this.messagesLoading;
+          if (this.rejecting?.id === item.id) {
+            box.child(v_flex().gap(6)
+              .child(div().id(`reject-text-${item.id}`).on_mouse_down("left", stop).child(Textarea.new(this.rejecting.box).w_full().h(64).px(10).py(8).rounded(8)
+                .border_1().border_color(t.border).bg(t.background)))
+              .child(h_flex().gap(6)
+                .child(action(`reject-send-${item.id}`, "拒绝并告知对方", "close", t, (_e, cx) => {
+                  const reason = this.rejecting.box.value().trim();
+                  this.rejecting = null;
+                  this.messageCommand(cx, p, "msg-reject", ["--ids", item.id, `--reason=${reason}`]);
+                }, { enabled: idle && Array.from(this.rejecting.box.value()).length <= 4000 }))
+                .child(action(`reject-cancel-${item.id}`, "取消", "chevron-down", t, (_e, cx) => { this.rejecting = null; cx.notify(); }))));
+            return box;
+          }
+          if (canWithdraw || canAck || canReject) box.child(h_flex().gap(6)
             .when(canWithdraw, (el) => el.child(action(`withdraw-${item.id}`, "撤销", "close", t,
               (_e, cx) => this.messageCommand(cx, p, "msg-withdraw", ["--ids", item.id]), { enabled: !this.sending && !this.messagesLoading })))
             .when(canAck, (el) => el.child(action(`ack-${item.id}`, "确认", "check", t,
-              (_e, cx) => this.messageCommand(cx, p, "msg-ack", ["--ids", item.id]), { enabled: !this.sending && !this.messagesLoading }))));
+              (_e, cx) => this.messageCommand(cx, p, "msg-ack", ["--ids", item.id]), { enabled: idle })))
+            .when(canReject, (el) => el.child(action(`reject-${item.id}`, "拒绝", "close", t, (_e, cx) => {
+              const box = TextareaState.new({ rows: 2, placeholder: "拒绝意见（可不填），会转告发来的 Topic" });
+              box.on("change", (_e, cx) => cx.notify());
+              this.rejecting = { id: item.id, box };
+              cx.notify();
+            }, { enabled: idle }))));
           return box;
         })));
     }
