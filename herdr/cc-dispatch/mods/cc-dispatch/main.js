@@ -3,8 +3,8 @@
 // Only this file imports Herdr: model.js and loader.js are tested under node.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, TextareaState, Textarea, ScrollHandle } from "gpui-base";
-import { exec, hc, run, spaces, agents, terminals, panes, focused, theme, settings, layout, openOverlay, closeOverlay, readTextFile, knownAgents, checking, props as blockProps } from "herdr";
-import { callTags, callStage, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, takeoverPrompt, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, APPROVAL_WORDS, approvalOperation } from "./model.js";
+import { exec, hc, run, spaces, agents, terminals, panes, focused, theme, settings, layout, openOverlay, closeOverlay, readTextFile, knownAgents, checking, notify, props as blockProps } from "herdr";
+import { callTags, callStage, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, takeoverPrompt, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, exportNote, importNote } from "./model.js";
 import { findRepo, knownRoots, loadRuns, loadReport, loadTasks, loadDiff, loadEvents, loadStopReport, loadHandoff, loadHandoffPrompt, controlRun, handOver, earlierReports, loadStats, loadBg, loadOutput, loadLive, loadQuota, archiveRun, saveAnswer, topicCmd, loadSummary } from "./loader.js";
 import { assignTasks, bgView, bgSummary, liveMarkdown, BG_MORE } from "./bg.js";
 import { topicTotals, callSpend, fmtTok, fmtDur } from "./stats.js";
@@ -52,6 +52,10 @@ let approvalVersion = 0;
 // key → { label, doneAt }; keys: topic:<id>, task:<topic>|<task>, item:<topic>|<item>, run:<dir>.
 const pendingOps = new Map();
 let pendingVersion = 0;
+// "<topic>|<task>" while that Task's discussion is being exported or imported.
+const discussionBusy = new Set();
+// How long a system file dialog may stay open (exec's longest).
+const DIALOG_WAIT = 600_000;
 const PENDING_WORDS = { pause: "正在暂停…", resume: "正在继续…", stop: "正在终止…", retire: "正在收尾…", archive: "正在归档…",
   unarchive: "正在取消归档…", delete: "正在删除…", "task-rm": "正在删除…", "backlog-rm": "正在删除…", request: "正在提交…", abandon: "正在放弃…" };
 const beginOp = (key, op) => { pendingOps.set(key, { label: PENDING_WORDS[op] ?? "处理中…", doneAt: null }); pendingVersion++; };
@@ -62,7 +66,7 @@ const endOp = (key, ok) => {
 };
 
 const io = (on) => ({
-  sh: (script, args = []) => exec("sh", ["-c", script, "cc-dispatch-panel", ...args], { on })
+  sh: (script, args = [], timeout) => exec("sh", ["-c", script, "cc-dispatch-panel", ...args], { on, timeout })
     .catch((e) => ({ code: 127, stdout: "", stderr: String(e.message ?? e) })),
   py: (script, args = []) => exec("python3", ["-I", "-c", script, ...args], { on })
     .catch((e) => ({ code: 127, stdout: "", stderr: String(e.message ?? e) })),
@@ -669,8 +673,7 @@ export default class Dispatch extends View {
   topicHD(topic) { return topic?.runs.find((r) => r.hd)?.hd ?? this.runs.find((r) => r.hd)?.hd ?? null; }
 
   topicRepo(topic) {
-    const dir = topicDir(topic);
-    return (topic?.implicit ? topic.runs[0]?.repo : dir?.replace(/\/\.cc-dispatch\/topics\/[^/]+$/, "")) ?? this.repo;
+    return topicRepo(topic) ?? this.repo;
   }
 
   // Forms only need serializable metadata; render/group/summary keep the original model objects.
@@ -968,6 +971,17 @@ export default class Dispatch extends View {
           (_e, cx) => this.command(cx, topic, "request", ["--task", task.id, "--resend"]),
           { enabled: !blockers.length, tooltip: dependencyHint }))));
     }
+    // A Task's discussion goes to and comes from another computer as a file; the system dialogs are this
+    // computer's, so only a space on this computer offers it.
+    if (!topic.implicit && !topic.archived && !topic.deleting && this.ctx?.on == null) {
+      const busy = discussionBusy.has(`${topic.id}|${task.id}`), owner = Boolean(topic.owner?.terminal);
+      const why = !owner ? "这个 Topic 没有负责的主 agent" : busy ? "正在处理…" : null;
+      box.child(h_flex().pl(inset).pr(10).py(6).gap(6).flex_wrap()
+        .child(action(`export-${key}`, "导出讨论", "upload", t, (_e, cx) => this.moveDiscussion(cx, topic, task, "export"),
+          { enabled: owner && !busy, tooltip: why ?? "选好位置后，主 agent 把这个 Task 的讨论整理成一份文件写到那里" }))
+        .child(action(`import-${key}`, "导入讨论", "download", t, (_e, cx) => this.moveDiscussion(cx, topic, task, "import"),
+          { enabled: owner && !busy, tooltip: why ?? "选一份在另一台电脑上导出的讨论，交给主 agent 读入并对照" })));
+    }
     if (r) {
       const control = task.abandonedAt == null ? this.renderControl(t, r) : null, take = group !== "done" ? this.renderTakeover(t, r) : null;
       if (control) box.child(control);
@@ -985,6 +999,42 @@ export default class Dispatch extends View {
           .tooltip(k.waits.length ? `等 ${k.waits.join("、")}` : k.note ?? ""))));
     }
     return box;
+  }
+
+  /**
+   * Export: the person picks where, and the Topic's main agent writes the Task's discussion there. Import: the
+   * person picks a file, a copy is kept in the Topic folder, and the main agent is asked to read and compare it.
+   */
+  moveDiscussion(cx, topic, task, way) {
+    const key = `${topic.id}|${task.id}`;
+    if (discussionBusy.has(key)) return;
+    discussionBusy.add(key); this.error = null; cx.notify();
+    const files = io(null), hd = this.topicHD(topic), repo = this.topicRepo(topic), dir = topicDir(topic);
+    cx.spawn(async (cx) => {
+      try {
+        const picked = way === "export"
+          ? await files.sh(SAVE_SCRIPT, ["导出这个 Task 的讨论", discussionName(task)], DIALOG_WAIT)
+          : await files.sh(OPEN_SCRIPT, ["选择要导入的讨论文件"], DIALOG_WAIT);
+        const path = picked.code === 0 ? (picked.stdout ?? "").trim() : "";
+        if (!path) return;
+        let ref = path;
+        if (way === "import") {
+          ref = importPath(dir, task, path);
+          const copy = await files.sh(IMPORT_SCRIPT, [`${dir}/imports`, path, ref]);
+          if (copy.code !== 0) throw new Error(`导入失败：${(copy.stderr ?? "").trim() || "无法复制文件"}`);
+        }
+        const text = way === "export" ? exportNote(task, path) : importNote(task, ref);
+        const res = await topicCmd(files, hd, ["topic", "msg", "--repo", repo, "--as-user", "--topic", topic.id, `--text=${text}`, "--ref", ref]);
+        if (!res.ok) throw new Error(commandError(res.out));
+        notify({ title: way === "export" ? "已请主 agent 导出讨论" : "已把讨论交给主 agent", level: "success",
+          body: way === "export" ? `写好后在 ${path}` : "它读完会列出两边的不同，等你确认再合并。" });
+        later(cx, (cx) => this.refresh(cx));
+      } catch (e) {
+        this.error = String(e?.message ?? e);
+      } finally {
+        discussionBusy.delete(key); cx.notify();
+      }
+    });
   }
 
   /**

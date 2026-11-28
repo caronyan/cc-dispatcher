@@ -1934,3 +1934,40 @@ export function controlBanner(r, now = Date.now()) {
   if (c.state === "handoff") return ["交接中", since, "把提示交给下一个主 agent"].filter(Boolean).join(" · ");
   return null;
 }
+
+// ---- A Task's discussion carried between computers ----
+
+// The system file dialogs (macOS, through osascript): $1 the prompt, $2 the suggested file name (save only).
+// Each prints the chosen path; cancelling exits non-zero with nothing printed.
+export const SAVE_SCRIPT = `osascript -e 'on run argv' -e 'activate' -e 'return POSIX path of (choose file name with prompt (item 1 of argv) default name (item 2 of argv))' -e 'end run' "$1" "$2"`;
+export const OPEN_SCRIPT = `osascript -e 'on run argv' -e 'activate' -e 'return POSIX path of (choose file with prompt (item 1 of argv))' -e 'end run' "$1"`;
+// Keeps an imported file in the Topic folder, where a removed drive or a cleaned download folder cannot take it:
+// $1 the imports folder, $2 the chosen file, $3 the copy.
+export const IMPORT_SCRIPT = 'mkdir -p "$1" && cp "$2" "$3"';
+
+/** A file name for a Task's exported discussion: its title without characters file systems refuse. */
+export const discussionName = (task) => `${String(task.title ?? task.id).replace(/[\\/:*?"<>|\s]+/g, " ").trim().slice(0, 60) || task.id}-讨论.md`;
+
+/** Where an imported discussion is kept: <topic folder>/imports/<task>-<time>-<file name>. */
+export const importPath = (dir, task, file, now = Date.now()) =>
+  `${dir}/imports/${task.id}-${new Date(now).toISOString().replace(/[-:]/g, "").slice(0, 15)}-${baseName(file)}`;
+
+/** The note asking the Topic's main agent to write the Task's discussion to `path`. */
+export const exportNote = (task, path) => [
+  `[导出讨论] 请把 Task「${task.title}」（${task.id}）的讨论整理成一份交接文件，写到 ${path}，让另一台电脑上的主 agent 读完就能接着讨论。`,
+  "依据你在这个 Task 里的讨论和它的产出，按这几节写：",
+  "1. 背景与约束（后来补充或改过的标出来）",
+  "2. 当前方案：完整的最新版本，不只写改动",
+  "3. 每轮校正和已拍板的决定，各写原因",
+  "4. 否掉的做法和原因",
+  "5. 还没定的问题",
+  "6. 相关产出：每份的要点；对方电脑上没有这些文件，要用到的内容直接摘进来",
+  "不写只在本机有意义的东西（终端、空间编号）和密钥、密码之类的敏感信息；提到代码时写清是哪个项目的哪部分。写完告诉我文件位置。",
+].join("\n");
+
+/** The note asking the Topic's main agent to take in a discussion imported from another computer. */
+export const importNote = (task, path) => [
+  `[导入讨论] 这是 Task「${task.title}」（${task.id}）在另一台电脑上的讨论：${path}。`,
+  "请读完，对照这个 Task 现在的方案和结论告诉我：新增或不同的背景、改过的结论和决定、两边冲突的地方和你的建议。",
+  "先不要改方案和产出文件，等我确认后再合并，然后接着在这个 Task 里讨论。",
+].join("\n");

@@ -228,7 +228,7 @@ test("Task abandonment controls and confirmation follow the command contract", a
   });
   vm.runInContext(`${source}\nglobalThis.TaskView = Dispatch;`, context);
   const colors = { ansi1: "red", accent: "blue", foreground: "white", background: "black" };
-  const pending = [], cx = { notify() {}, spawn(fn) { pending.push(fn(cx)); } };
+  const pending = [], cx = { notify() {}, sleep: async () => {}, spawn(fn) { pending.push(fn(cx)); } };
   const close = () => { closed++; };
   const p = { topic: { id: "topic-a" }, task: { id: "k1", title: "卡住的 Task" }, repo: "/r", hd: "/hd.py" };
   const dialog = () => {
@@ -278,6 +278,49 @@ test("Task abandonment controls and confirmation follow the command contract", a
     assert.ok(!byId(panel.renderTask(colors, buildTopics([], { a: topicRecord({ k1: { run: "dev-missing" } }) })[0], buildTopics([], { a: topicRecord({ k1: { run: "dev-missing" } }) })[0].tasks[0]), "abandon-topic-a|k1").nodes.some((x) => x === "放弃"),
       "放弃不再是单独的文字按钮，并入 Task 的终止方块");
     panel.controlButtons = stub;
+  });
+
+  await t.test("a Task exports its discussion through its main agent and imports one from another computer", async () => {
+    const topic = { ...buildTopics([], { a: topicRecord({ k1: { kind: "research", title: "方案: A/B", created_at: 5 } }, { owner: { terminal: "t1" } }) })[0],
+      dir: "/r/.cc-dispatch/topics/topic-a" };
+    const task = topic.tasks[0];
+    const saved = { exec: context.exec, notify: context.notify }, scripts = [], notes = [], waits = [];
+    let chosen = "/Volumes/U/方案-讨论.md";
+    context.exec = async (_program, argv, opts) => { scripts.push(argv.slice(1)); waits.push(opts?.timeout); return { code: chosen ? 0 : 1, stdout: chosen ? `${chosen}\n` : "" }; };
+    context.notify = (n) => notes.push(n);
+    panel.topicRepo = () => "/r"; panel.refresh = () => {}; panel.runs = [];
+    panel.fold.set("topic-a|k1", false);
+    const card = () => panel.renderTask(colors, topic, task);
+    calls.length = 0; response = { ok: true, out: "MESSAGE=m1" };
+    await click(byId(card(), "export-topic-a|k1"));
+    assert.equal(scripts[0][0], model.SAVE_SCRIPT);
+    assert.equal(waits[0], 600_000, "系统对话框等人选，不能按默认的 30 秒被掐掉");
+    assert.equal(scripts[0][3], "方案 A B-讨论.md", "建议的文件名去掉文件系统不认的字符");
+    let msg = calls.at(-1).args;
+    assert.deepEqual(msg.slice(0, 7), ["topic", "msg", "--repo", "/r", "--as-user", "--topic", "topic-a"]);
+    assert.match(msg[7], /^--text=\[导出讨论\].*（k1）.*写到 \/Volumes\/U\/方案-讨论\.md/);
+    assert.equal(msg[msg.indexOf("--ref") + 1], chosen);
+    assert.equal(notes[0].level, "success");
+    scripts.length = 0;
+    chosen = "/Volumes/U/方案-讨论.md";
+    await click(byId(card(), "import-topic-a|k1"));
+    assert.equal(scripts[0][0], model.OPEN_SCRIPT);
+    assert.equal(scripts[1][0], model.IMPORT_SCRIPT);
+    const kept = scripts[1][4];
+    assert.match(kept, /^\/r\/\.cc-dispatch\/topics\/topic-a\/imports\/k1-\d{8}T\d{6}-方案-讨论\.md$/, "导入的文件复制一份留在 Topic 里");
+    msg = calls.at(-1).args;
+    assert.match(msg[7], /^--text=\[导入讨论\].*（k1）/);
+    assert.ok(msg[7].includes(kept) && msg[msg.indexOf("--ref") + 1] === kept, "交给主 agent 的是留下的那份");
+    const sent = calls.length;
+    chosen = "";
+    await click(byId(card(), "import-topic-a|k1"));
+    assert.equal(calls.length, sent, "在系统对话框里取消，什么也不发");
+    panel.ctx = { on: "remote-box" };
+    assert.equal(byId(card(), "export-topic-a|k1"), undefined, "系统对话框只在本机，远程空间不提供");
+    panel.ctx = null;
+    const ownerless = { ...topic, owner: null };
+    assert.equal(typeof byId(panel.renderTask(colors, ownerless, task), "export-topic-a|k1").attrs.on_click, "undefined", "没有主 agent 的 Topic 不能导出导入");
+    Object.assign(context, saved);
   });
 
   await t.test("a finished Task offers next steps; one opens the dispatch dialog with its output, or the draft already written for it", async () => {
