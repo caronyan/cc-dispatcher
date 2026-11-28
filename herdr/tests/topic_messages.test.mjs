@@ -136,6 +136,9 @@ test("message groups retain delivery and question states and only allow authoriz
   assert.equal(rows.withdrawn.canAck, false);
   assert.equal(rows.dropped.canAck, false);
   assert.equal(rows["user-answer"].canAck, true);
+  assert.equal(rows["user-question"].canAck, false, "the person's own message is the main agent's to acknowledge");
+  const done = model.messageGroups({ topic: "A", incoming: [item("export", { from: { user: true }, delivered: { at: 2 }, acked_at: 3 })] })[0].items[0];
+  assert.deepEqual([done.status, done.canAck], ["已处理", false]);
   assert.equal(model.questionState(item("race", { kind: "question", answer: {}, withdrawn_at: 2, dropped: "deleted" })), "answered");
 });
 

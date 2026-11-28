@@ -296,11 +296,17 @@ test("Task abandonment controls and confirmation follow the command contract", a
     assert.equal(scripts[0][0], model.SAVE_SCRIPT);
     assert.equal(waits[0], 600_000, "系统对话框等人选，不能按默认的 30 秒被掐掉");
     assert.equal(scripts[0][3], "方案 A B-讨论.md", "建议的文件名去掉文件系统不认的字符");
-    let msg = calls.at(-1).args;
+    let msg = calls.at(-2).args;
     assert.deepEqual(msg.slice(0, 7), ["topic", "msg", "--repo", "/r", "--as-user", "--topic", "topic-a"]);
     assert.match(msg[7], /^--text=\[导出讨论\].*（k1）.*写到 \/Volumes\/U\/方案-讨论\.md/);
     assert.equal(msg[msg.indexOf("--ref") + 1], chosen);
+    assert.deepEqual(calls.at(-1).args, ["topic", "deliver", "--repo", "/r"], "记下后立刻试着送达");
+    msg = calls.at(-2).args;
     assert.equal(notes[0].level, "success");
+    assert.equal(model.discussionNotice("export", "/x.md", "topic-a", "MESSAGE_DELIVERED=topic-a\n").level, "success");
+    const waiting = model.discussionNotice("export", "/x.md", "topic-a", "MESSAGE_DELIVERED=\nMESSAGE_WAITING=other:busy,topic-a:draft\n");
+    assert.equal(waiting.level, "warning", "没送到时不报成功");
+    assert.match(waiting.body, /输入框/);
     scripts.length = 0;
     chosen = "/Volumes/U/方案-讨论.md";
     await click(byId(card(), "import-topic-a|k1"));
@@ -308,7 +314,7 @@ test("Task abandonment controls and confirmation follow the command contract", a
     assert.equal(scripts[1][0], model.IMPORT_SCRIPT);
     const kept = scripts[1][4];
     assert.match(kept, /^\/r\/\.cc-dispatch\/topics\/topic-a\/imports\/k1-\d{8}T\d{6}-方案-讨论\.md$/, "导入的文件复制一份留在 Topic 里");
-    msg = calls.at(-1).args;
+    msg = calls.at(-2).args;
     assert.match(msg[7], /^--text=\[导入讨论\].*（k1）/);
     assert.ok(msg[7].includes(kept) && msg[msg.indexOf("--ref") + 1] === kept, "交给主 agent 的是留下的那份");
     const sent = calls.length;

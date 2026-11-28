@@ -792,7 +792,7 @@ export const questionState = (item) => item?.kind !== "question" ? null
 
 export function messageStatus(item) {
   const state = questionState(item);
-  const delivery = item.user_seen === true ? "已读" : item.acked_at != null ? "已确认" : item.delivered ? "已送达" : "排队";
+  const delivery = item.user_seen === true ? "已读" : item.acked_at != null ? (item.from?.user ? "已处理" : "已确认") : item.delivered ? "已送达" : "排队";
   const word = { open: "待回答", answered: "已回答", withdrawn: "已撤销", dropped: "已作废" }[state];
   return state === "withdrawn" || state === "dropped" ? word
     : item.dropped && !state ? "已作废" : [word, delivery].filter(Boolean).join(" · ");
@@ -816,7 +816,7 @@ export function messageGroups(data, topics = []) {
       groups.get(id).items.push({ item, direction, status: messageStatus(item),
         canWithdraw: Boolean(own && state === "open"),
         canAck: Boolean(item.user_seen !== true
-          && ((incoming && item.acked_at == null && item.withdrawn_at == null && !item.dropped)
+          && ((incoming && !item.from?.user && item.acked_at == null && item.withdrawn_at == null && !item.dropped)
             || (item.answer && item.answer.acked_at == null && own))),
       });
     }
@@ -1971,3 +1971,22 @@ export const importNote = (task, path) => [
   "请读完，对照这个 Task 现在的方案和结论告诉我：新增或不同的背景、改过的结论和决定、两边冲突的地方和你的建议。",
   "先不要改方案和产出文件，等我确认后再合并，然后接着在这个 Task 里讨论。",
 ].join("\n");
+
+// Why a Topic's message is still waiting for its main agent (hd_dispatch.py topic deliver MESSAGE_WAITING).
+const WAIT_WORDS = {
+  draft: "它的输入框里有文字（你没发出的话，或灰色的建议），为了不打乱你的输入先不发。清空输入框后会自动送到。",
+  busy: "它正在忙，空下来后会自动送到。",
+  offline: "它的终端现在不在线，回来后会自动送到。",
+  agent: "它的终端里现在不是原来的主 agent，暂时送不到。",
+  topic: "这个 Topic 暂停了，或主 agent 正在做别的运行，之后会自动送到。",
+};
+
+/** The notification after a discussion export or import was posted: arrived, or still waiting and why. */
+export function discussionNotice(way, path, topicId, deliverOut) {
+  const value = (key) => (deliverOut.match(new RegExp(`^${key}=(.*)$`, "m")) ?? [])[1] ?? "";
+  const arrived = value("MESSAGE_DELIVERED").split(",").includes(topicId);
+  const why = value("MESSAGE_WAITING").split(",").map((x) => x.split(":")).find(([id]) => id === topicId)?.[1];
+  if (!arrived && why) return { title: "消息已记下，主 agent 还没收到", level: "warning", body: WAIT_WORDS[why] ?? WAIT_WORDS.busy, timeout: 15000 };
+  return { title: way === "export" ? "已请主 agent 导出讨论" : "已把讨论交给主 agent", level: "success",
+    body: way === "export" ? `写好后在 ${path}` : "它读完会列出两边的不同，等你确认再合并。" };
+}

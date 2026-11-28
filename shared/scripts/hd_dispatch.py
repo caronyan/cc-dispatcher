@@ -2991,8 +2991,10 @@ def recompute_summary(repo, topic):
     times = []
     for item in data["items"]:
         times.append(item["at"])
+        # What the person has yet to read: the person's own messages are not.
         if (item.get("acked_at") is None and item.get("withdrawn_at") is None
-                and item.get("dropped") is None and item.get("user_seen") is not True):
+                and item.get("dropped") is None and item.get("user_seen") is not True
+                and not (item.get("from") or {}).get("user")):
             summary["unacked"] += 1
         sender = item.get("from") or {}
         key = sender.get("topic") or "user"
@@ -4427,23 +4429,111 @@ def topic_owner_busy(repo, terminal):
     return False
 
 
-def terminal_delivery_target(terminal, expected_agent):
+def terminal_delivery_check(terminal, expected_agent):
+    """(info, None) when the terminal can take text now, else (None, why): offline, busy, agent or draft."""
     if not terminal:
-        return None
+        return None, "offline"
     info = hc_json("get", terminal)
     status = (info.get("status") or {}).get("state") if info else None
-    if (not info or info.get("state") != "live"
-            or status not in ("idle", "done")):
-        return None
+    if not info or info.get("state") != "live":
+        return None, "offline"
+    if status not in ("idle", "done"):
+        return None, "busy"
     agent = main_key(agent_on(info))
     if not agent or agent != main_key(expected_agent):
-        return None
+        return None, "agent"
     if agent == "claude":
         screen = hc("read", terminal)
         prompts = re.findall(r"❯ ([^\r\n]*)", screen.stdout)
-        if screen.returncode or (prompts and prompts[-1].strip()):
-            return None
-    return info
+        if screen.returncode:
+            return None, "offline"
+        # Plain text cannot tell a person's draft from Claude Code's faint suggestion; the colors can.
+        if prompts and prompts[-1].strip() and typed_prompt(styled_screen(terminal)) != "":
+            return None, "draft"
+    return info, None
+
+
+def styled_screen(terminal, wait=4.0, quiet=0.3):
+    """The terminal's screen with its colors through a watch-only attach (never types or resizes), or None."""
+    import pty
+    import select
+    import signal
+    try:
+        pid, fd = pty.fork()
+    except OSError:
+        return None
+    if pid == 0:
+        try:
+            os.execvp("hc", ["hc", "attach", "--observe", terminal])
+        finally:
+            os._exit(127)
+    data, end, last = b"", time.monotonic() + wait, None
+    try:
+        # It asks the viewer a few questions before it paints, so wait for the prompt line itself.
+        while time.monotonic() < end and (last is None or "❯".encode() not in data
+                                          or time.monotonic() - last < quiet):
+            ready, _, _ = select.select([fd], [], [], 0.1)
+            if not ready:
+                continue
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            data, last = data + chunk, time.monotonic()
+    finally:
+        # hc attach ignores SIGTERM: detach with ctrl+\\, then kill whatever is still there.
+        with contextlib.suppress(OSError):
+            os.write(fd, b"\x1c")
+        for _ in range(10):
+            with contextlib.suppress(ChildProcessError):
+                if os.waitpid(pid, os.WNOHANG)[0]:
+                    break
+            time.sleep(0.05)
+        else:
+            with contextlib.suppress(OSError, ChildProcessError):
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+        with contextlib.suppress(OSError):
+            os.close(fd)
+    return data.decode("utf-8", "replace") if data else None
+
+
+def typed_prompt(styled):
+    """What a person has typed after Claude Code's last ❯ prompt, leaving out faint text (its suggestion);
+    None when the screen is unknown."""
+    if styled is None:
+        return None
+    lines = [line for line in styled.replace("\r", "").split("\n") if "❯" in line]
+    if not lines:
+        return None
+    rest, dim, typed, at = lines[-1].split("❯", 1)[1], False, [], 0
+    for m in re.finditer(r"\x1b\[([0-9;:?]*)([@-~])|\x1b.", rest):
+        if not dim:
+            typed.append(rest[at:m.start()])
+        at = m.end()
+        if m.group(2) != "m":
+            continue
+        params = (m.group(1) or "0").replace(":", ";").split(";")
+        i = 0
+        while i < len(params):
+            p = params[i] or "0"
+            if p in ("38", "48", "58"):
+                i += 3 if params[i + 1:i + 2] == ["5"] else 5
+                continue
+            if p in ("0", "22"):
+                dim = False
+            elif p == "2":
+                dim = True
+            i += 1
+    if not dim:
+        typed.append(rest[at:])
+    return "".join(typed).replace("\xa0", " ").strip()
+
+
+def terminal_delivery_target(terminal, expected_agent):
+    return terminal_delivery_check(terminal, expected_agent)[0]
 
 
 def topic_delivery_target(data):
@@ -4505,7 +4595,7 @@ def deliver_topic_messages(repo, topic, owners):
         settle_message_claims(repo, entries, claim, False)
         return None
     message = (f"[cc-dispatch 跨 Topic] Topic {clean_line(data.get('title'))} "
-               f"有 {len(entries)} 条来自其他 Topic 的消息，运行 python3 "
+               f"有 {len(entries)} 条新消息，运行 python3 "
                f"{shlex.quote(str(Path(__file__).resolve()))} topic inbox --topic {topic} 查看。")
     try:
         sent = send_terminal_text(terminal, info, message)
@@ -4682,6 +4772,22 @@ def cmd_topic_deliver(a):
         except FileUnreadable as e:
             out(skipped=clean_line(str(e)))
     out(delivered=",".join(delivered), message_delivered=",".join(messages), approvals_open=approvals_open)
+    # Messages still waiting for their Topic's main agent, and why: <topic>:<offline|busy|agent|draft|topic>.
+    waiting = []
+    for path in sorted((Path(repo) / ".cc-dispatch" / "topics").glob("*/topic.json")):
+        tid = path.parent.name
+        try:
+            ready, terminal = topic_deliverable(repo, tid)
+            if tid in messages or not any(undelivered(item, terminal, time.time())
+                                          for _, item, slot in topic_message_entries(repo, tid) if slot == "item"):
+                continue
+            why = "topic" if not ready else terminal_delivery_check(
+                terminal, ((read_json(path, {}).get("owner") or {}).get("agent")))[1] or "busy"
+            waiting.append(f"{tid}:{why}")
+        except FileUnreadable:
+            continue
+    if waiting:
+        out(message_waiting=",".join(waiting))
     if updates and not delivered and not messages:
         out(updated=1)
 

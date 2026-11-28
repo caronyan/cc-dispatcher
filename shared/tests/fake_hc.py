@@ -5,7 +5,8 @@ State is $FAKE_HC (a JSON file): {"terminals": {name: {address, state, status, t
 foreground, cwd, argv}}, "calls": [[arg, ...], ...]}. Calls are appended to "calls" except a `send`
 whose `--if` condition fails (exit 10, status_mismatch). Only idle/working conditions are accepted;
 other values fail with exit 2 before recording the call. `keys` submits text when it reaches `enter`;
-`read` returns the terminal's configured "screen". `send` to a
+`read` returns the terminal's configured "screen"; `attach --observe`
+prints its "styled" screen (else "screen"). `send` to a
 live terminal answers {"started": true} unless the terminal has "refuse": true; `run --bg` adds a
 live terminal. A terminal's "on_send" ({"status": ..., "turn": +1, "write": [path, text]}) is applied
 when it is sent a message, to play a helper that answers.
@@ -61,6 +62,11 @@ def main(argv):
         reply = {"terminals": [{"name": n, "address": t.get("address"), "state": t.get("state", "live"),
                                 "agent": t.get("app", "codex"), "status": t.get("status", "idle")}
                                for n, t in st["terminals"].items()]}
+    elif cmd == "attach":
+        # --observe: the screen with its colors ("styled", else the plain screen), then the stream ends.
+        _, t = find(st, rest[-1])
+        sys.stdout.write((t or {}).get("styled", (t or {}).get("screen", "")))
+        sys.stdout.flush()
     elif cmd == "read":
         _, t = find(st, rest[0])
         sys.stdout.write((t or {}).get("screen", ""))

@@ -346,10 +346,11 @@ class TopicApprovals(unittest.TestCase):
                                        event="e-approval-looks-special")
         known = self.hd.new_message(self.source, {"topic": self.target}, "notice", "Known", [])
         known["user_seen"] = True
-        self.hd.save_messages(self.w.repo, self.source, {"version": 0, "items": [ordinary, known]})
+        own = self.hd.new_message(self.source, {"user": True}, "note", "Export this", [])
+        self.hd.save_messages(self.w.repo, self.source, {"version": 0, "items": [ordinary, known, own]})
         summary = self.hd.read_json(self.hd.MSG_DIR(self.w.repo) / f"{self.source}.summary.json", {})
-        self.assertEqual(summary["unacked"], 1)
-        self.assertEqual(self.invoke("inbox", "--topic", self.source)[0]["INBOX"], "2")
+        self.assertEqual(summary["unacked"], 1, "the person's own message is not unread for the person")
+        self.assertEqual(self.invoke("inbox", "--topic", self.source)[0]["INBOX"], "3")
 
     def test_every_writer_command_rejects_other_topics_and_helpers_without_changes(self):
         before = self.snapshot()

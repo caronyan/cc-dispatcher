@@ -296,12 +296,30 @@ class TopicDelivery(unittest.TestCase):
             self.assertEqual(self.deliver()["MESSAGE_DELIVERED"], "")
         self.alter(owner={**owner, "agent": "claude-code"})
         self.w.patch("other", screen="\u276f old\noutput\n\u276f unfinished")
-        self.assertEqual(self.deliver()["MESSAGE_DELIVERED"], "")
+        got = self.deliver()
+        self.assertEqual(got["MESSAGE_DELIVERED"], "")
+        self.assertEqual(got["MESSAGE_WAITING"], f"{self.b}:draft", "waiting messages say why")
+        self.w.patch("other", status="working")
+        self.assertEqual(self.deliver()["MESSAGE_WAITING"], f"{self.b}:busy")
+        self.w.patch("other", status="idle", screen="\u276f old\noutput\n\u276f unfinished",
+                     styled="\u276f old\r\noutput\r\n\u276f\xa0\x1b[0m\x1b[38;5;2munfinished\x1b[0m\r\n")
+        self.assertEqual(self.deliver()["MESSAGE_WAITING"], f"{self.b}:draft", "a typed draft in color still holds")
         self.w.patch("other", screen="\u276f old\noutput\n\u276f ", status="done")
-        self.assertEqual(self.deliver()["MESSAGE_DELIVERED"], self.b)
+        got = self.deliver()
+        self.assertEqual(got["MESSAGE_DELIVERED"], self.b)
+        self.assertNotIn("MESSAGE_WAITING", got)
         self.assertEqual(self.item(mid)["delivered"]["via"], "terminal")
         self.assertEqual(self.w.hc_state()["calls"][-1],
                          ["send", "t2", self.sent()[0], "--json"])
+
+    def test_claude_suggestion_in_faint_text_does_not_hold_delivery(self):
+        self.send()
+        owner = self.hd.load_topic(self.w.repo, self.b)["owner"]
+        self.alter(owner={**owner, "agent": "claude-code"})
+        self.w.patch("other", status="done", app="claude", argv=["claude"],
+                     screen="\u276f asked\nanswer\n\u276f suggested next step",
+                     styled="\u276f asked\r\nanswer\r\n\u276f\xa0\x1b[0m\x1b[2msuggested next step\x1b[0m\r\n")
+        self.assertEqual(self.deliver()["MESSAGE_DELIVERED"], self.b)
 
     def test_failed_conditional_send_clears_claim_and_can_be_retried(self):
         mid = self.send()
