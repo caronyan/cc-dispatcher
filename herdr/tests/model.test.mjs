@@ -9,7 +9,7 @@ import {
   summary, callDetail, runSpace, splitBySpace, callStage, runStage, stageSummary, groupByStage, SETTLED, cardCounts, ago, handoffAsk, handoffText, prettyReport, taskPath, timelineMarkdown, eventWords,
   CONTROL_SEP, parseControls, controlOps, controlBanner, quotaAgent, runQuotaAgent, quotaView, runParent, activeRuns, callTags,
   ARCHIVE_SEP, parseArchived, canArchive, archivedAway, cardView, parkedWhy, handoffAsks,
-  agentIn, mainLive, needsTakeover, takeoverPrompt, takeoverBanner, skillOf,
+  agentIn, mainLive, needsTakeover, takeoverPrompt, takeoverBanner, skillOf, canTakeOverTask, taskTakeoverPrompt,
   ASKS_SEP, ANSWERS_SEP, parseAsks, pendingItems, itemLine, answerRecord, answerText, LIST_SCRIPT,
   TOPIC_SEP, BACKLOG_SEP, STATE_SEP, parseTopics, parseStates, buildTopics, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState,
 } from "../cc-dispatch/mods/cc-dispatch/model.js";
@@ -1386,4 +1386,40 @@ test("a discussion picked in the new-Task dialog shows its size and headings, is
   assert.match(submit, /IMPORT_SCRIPT/, "a picked file is copied into the Topic folder before the draft is saved");
   assert.match(submit, /--context=\$\{path\}/);
   assert.match(submit, /--clear-context/);
+});
+
+test("a Task offers 交接 while its run goes on, whether or not its main agent is still there", () => {
+  const task = { id: "t1", title: "T", run: { dir: "/r", control: null } };
+  assert.equal(canTakeOverTask(task, {}), true);
+  assert.equal(canTakeOverTask({ ...task, run: { dir: "/r", control: { state: "paused" } } }, {}), true);
+  assert.equal(canTakeOverTask({ ...task, run: { dir: "/r", control: { state: "stopped" } } }, {}), true);
+  assert.equal(canTakeOverTask({ ...task, run: null }, {}), false);
+  assert.equal(canTakeOverTask(task, {}, true), false);
+  assert.equal(canTakeOverTask({ ...task, finishedAt: 1 }, {}), false);
+  assert.equal(canTakeOverTask({ ...task, abandonedAt: 1 }, {}), false);
+  assert.equal(canTakeOverTask({ ...task, run: { dir: "/r", control: { state: "handoff" } } }, {}), false);
+  assert.equal(canTakeOverTask({ ...task, run: { dir: "/r", control: { state: "stopping" } } }, {}), false);
+  assert.equal(canTakeOverTask({ ...task, run: { dir: "/r", control: { retired: true } } }, {}), false);
+  assert.equal(canTakeOverTask(task, { archived: true }), false);
+  assert.equal(canTakeOverTask(task, { deleting: true }), false);
+});
+
+test("taskTakeoverPrompt has the new agent take over from the run's files, forcing only while the old one runs", () => {
+  const r = { dir: "/repo/.cc-dispatch/x", hd: "/hd.py", kind: "fix" };
+  const gone = taskTakeoverPrompt(r, { id: "t3", title: "修登录" }, false);
+  assert.match(gone, /cc-herdr-dispatch-fix/);
+  assert.match(gone, /修登录/);
+  assert.ok(gone.includes("`python3 /hd.py takeover --run /repo/.cc-dispatch/x`"));
+  assert.match(gone, /state\.json/);
+  assert.match(gone, /没写交接材料/);
+  const live = taskTakeoverPrompt(r, { id: "t3", title: "修登录" }, true);
+  assert.ok(live.includes("takeover --run /repo/.cc-dispatch/x --force`"));
+});
+
+test("the Task head's 交接 button sits beside its summary button and opens the takeover dialog", () => {
+  const src = readFileSync(new URL("../cc-dispatch/mods/cc-dispatch/main.js", import.meta.url), "utf8");
+  const head = src.slice(src.indexOf("id(`tasksum-${key}`)"), src.indexOf("id(`tasksum-${key}`)") + 900);
+  assert.match(head, /canTakeOverTask\(/);
+  assert.match(head, /openTaskTakeover\(topic, task\)/);
+  assert.match(src, /p\.role === "takeover"\) return this\.renderTaskTakeover/);
 });

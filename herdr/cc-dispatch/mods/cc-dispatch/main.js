@@ -4,7 +4,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import { exec, hc, run, spaces, agents, terminals, panes, focused, theme, settings, layout, openOverlay, closeOverlay, readTextFile, knownAgents, checking, notify, props as blockProps } from "herdr";
-import { statsKey, callTags, callStage, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, takeoverPrompt, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice } from "./model.js";
+import { statsKey, callTags, callStage, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, mainLive, takeoverPrompt, canTakeOverTask, taskTakeoverPrompt, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice } from "./model.js";
 import { findRepo, knownRoots, loadRuns, loadReport, loadTasks, loadDiff, loadEvents, loadStopReport, loadHandoff, loadHandoffPrompt, controlRun, handOver, earlierReports, loadStats, loadBg, loadOutput, loadLive, loadQuota, archiveRun, saveAnswer, topicCmd, loadSummary } from "./loader.js";
 import { assignTasks, bgView, bgSummary, liveMarkdown, BG_MORE } from "./bg.js";
 import { topicTotals, callSpend, fmtTok, fmtDur } from "./stats.js";
@@ -395,7 +395,7 @@ export default class Dispatch extends View {
       this.reasonBox.on("change", (_e, cx) => cx.notify());
       return;
     }
-    if (["dispatch", "task", "backlog", "newtopic"].includes(this.role)) {
+    if (["dispatch", "task", "backlog", "newtopic", "takeover"].includes(this.role)) {
       const p = blockProps() ?? {};
       this.sending = false; this.failed = null; this.kind = p.task?.kind ?? p.next?.kind ?? "dev";
       const field = (value, rows, placeholder) => {
@@ -416,7 +416,7 @@ export default class Dispatch extends View {
         const text = await files.readText(a.path);
         a.preview = text == null ? { lines: [], size: "文件已不在" } : discussionPreview(text); cx.notify();
       });
-      if (this.role === "dispatch") this.refreshPrograms(cx, p.on ?? null);
+      if (this.role === "dispatch" || this.role === "takeover") this.refreshPrograms(cx, p.on ?? null);
       return;
     }
     if (this.role !== "panel") return;
@@ -968,6 +968,10 @@ export default class Dispatch extends View {
       .child(h_flex().id(`tasksum-${key}`).size(22).flex_none().justify_center().items_center().rounded(6)
         .tooltip("Task 摘要").cursor_pointer().hover((s) => s.bg(t.hover)).on_mouse_down("left", stop)
         .on_click((_e, cx) => { cx?.stop_propagation(); this.openTaskSummary(topic, task); }).child(icon("file", 13, t.muted)))
+      .when(!pending && canTakeOverTask(task, topic, group === "done" || Boolean(r && (this.states[r.dir]?.finished || this.stats.finished?.[r.dir]))), (el) => el
+        .child(h_flex().id(`takeover-${key}`).size(22).flex_none().justify_center().items_center().rounded(6)
+          .tooltip("交接给新的 agent").cursor_pointer().hover((s) => s.bg(t.hover)).on_mouse_down("left", stop)
+          .on_click((_e, cx) => { cx?.stop_propagation(); this.openTaskTakeover(topic, task); }).child(icon("handover", 13, t.muted))))
       .children(pending ? [this.pendingChip(t, `pending-${key}`, pending)] : task.abandonedAt == null ? this.controlButtons(t, r, topic, task) : []));
     for (const dep of dependencies.filter((dep) => dep.state !== "done")) {
       box.child(note(t, dependencyText(this.topics, topic, dep), ["abandoned", "missing"].includes(dep.state) ? t.ansi3 : t.muted)
@@ -1112,6 +1116,16 @@ export default class Dispatch extends View {
   }
 
   /** The Task summary dialog: what the Task is, where it ended up, and each card with its status and report. */
+  // 交接: a new main agent, in a new tab, takes the Task's run over from its files (taskTakeoverPrompt).
+  openTaskTakeover(topic, task) {
+    const r = task.run, main = this.mainAgentOf(r), live = mainLive(r, terminals());
+    openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 560, height: 560,
+      props: { role: "takeover", on: this.ctx?.on ?? null, space: (spaces() ?? []).find((s) => s.active)?.id, repo: this.topicRepo(topic),
+        task: { id: task.id, title: task.title }, run: { dir: r.dir, hd: r.hd, kind: r.kind, id: r.id },
+        live, mainName: main?.program?.name ?? agentLabel(r.mainAgent) ?? "主 agent", mainKey: main?.program?.key ?? r.mainAgent ?? null,
+        programs: this.programs } });
+  }
+
   openTaskSummary(topic, task) {
     const node = topicTimeline(topic).find((n) => n.id === task.id) ?? null;
     openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 760, height: 680,
@@ -2284,6 +2298,42 @@ export default class Dispatch extends View {
     ], close);
   }
 
+  renderTaskTakeover(t, p, close) {
+    const installed = this.programs.filter((program) => program.installed && program.run?.length);
+    const picked = installed.find((program) => program.key === this.pick)
+      ?? installed.find((program) => program.key !== p.mainKey) ?? installed[0] ?? null;
+    const prompt = taskTakeoverPrompt(p.run, p.task, p.live);
+    const choice = (program) => h_flex().id(`takeover-to-${program.key}`).flex_none().px(10).py(7).gap(8).items_center().rounded(6).border_1()
+      .border_color(picked === program ? t.accent : t.border).bg(picked === program ? t.selected : t.background).cursor_pointer().hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => { this.pick = program.key; cx.notify(); })
+      .child(div().size(10).flex_none().rounded_full().border(picked === program ? 3 : 1).border_color(picked === program ? t.accent : t.muted))
+      .child(div().flex_1().text_size(S().small).child(`${program.name} · 新标签页`));
+    const go = (_e, cx) => {
+      if (!picked) return;
+      run("tab.new", { space: p.space, folder: p.repo, argv: picked.run, task: prompt });
+      close(_e, cx);
+    };
+    const copy = (_e, cx) => {
+      cx.write_to_clipboard(prompt); this.copied = "takeover"; cx.notify();
+      cx.timer.after(2000, (cx) => { if (this.copied === "takeover") { this.copied = null; cx.notify(); } });
+    };
+    return dialogFrame(t, "takeover", `交接 ${p.task.title}`, [
+      v_flex().id("takeover-fields").flex_1().min_h(0).overflow_y_scrollbar().gap(10)
+        .child(note(t, "新的 agent 会自己查这个 Task 的运行记录、卡片、回报和代码现状，接着做下去；不需要原来的 agent 先写交接材料。", t.foreground))
+        .child(note(t, p.live ? `${p.mainName} 还在线：交接后它对这个运行的操作会被拒绝，可以关掉它的标签页。`
+          : `${p.mainName} 已经不在了。`, p.live ? t.ansi3 : t.muted))
+        .child(note(t, "接手的 agent", t.foreground))
+        .children(installed.map(choice))
+        .when(this.programsBusy, (el) => el.child(note(t, "正在查找已安装的 agent…")))
+        .when(!this.programsBusy && !installed.length, (el) => el.child(note(t, "没有找到可在新标签页启动的 agent，可以复制提示交给别的 agent。")))
+        .when(Boolean(this.programsError), (el) => el.child(note(t, this.programsError, t.ansi3))),
+    ], [
+      dialogButton("cancel", "取消", t, close),
+      dialogButton("copy", this.copied === "takeover" ? "已复制" : "复制提示", t, copy),
+      dialogButton("go", "新开标签页并交接", t, go, "primary", Boolean(picked)),
+    ], close);
+  }
+
   // The new-Task (or draft) dialog's discussions: each with its size and headings, and 导入讨论 to add one.
   renderAttached(t, p) {
     const pick = (_e, cx) => {
@@ -2474,6 +2524,7 @@ export default class Dispatch extends View {
   renderDialog() {
     const t = theme(), p = blockProps() ?? {}, close = () => closeOverlay(p.overlay);
     if (["dispatch", "task", "backlog", "newtopic"].includes(p.role)) return this.renderForm(t, p, close);
+    if (p.role === "takeover") return this.renderTaskTakeover(t, p, close);
     if (p.role === "dependencies") return this.renderDependencies(t, p, close);
     if (p.role === "approval") return this.renderApproval(t, p, close);
     if (p.role === "abandon") return this.renderAbandon(t, p, close);

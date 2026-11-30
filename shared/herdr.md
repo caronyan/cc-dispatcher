@@ -257,7 +257,7 @@ python3 $HD handover --run $RD --call <调用名> [--to codex|claude|agy] [--why
 
 原来的主 agent 已经不在了（终端被关、程序退出、herdr 或机器重启），或者用户在新会话里说"接着之前的运行""续上中断的卡片"时，你来接手。前后两个主 agent 是什么程序都可以（Claude Code、Codex 或别的能加载这套 skill 的 agent），做法一样。卡片和进度都在运行目录里（`state.json`、`log.md`、`agents/`），面板读的也是这些文件，接手后不需要另外同步面板。
 
-1. **确定运行**：用户给了运行目录（面板上的"复制接手提示"会带上）就用它。没给时运行
+1. **确定运行**：用户给了运行目录（面板上的"复制接手提示"和 Task 的"交接"会带上）就用它。面板的"交接"提示里已写明是用户决定由你接手，并给出要用的命令（原主 agent 还在时带 `--force`），照它运行即可，不必再问；原主 agent 可能没留交接材料，以运行目录里的 `state.json`、`log.md`、`agents/` 下的回报、worktree 和 git 现状为准。没给时运行
    ```bash
    python3 $HD runs
    ```

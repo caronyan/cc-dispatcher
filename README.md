@@ -99,6 +99,7 @@ herdr 或机器重启、终端被误关时，没正常结束的子 agent 在面�
 主 agent 的会话不在了（终端被关、程序退出、herdr 重启），运行还没做完时，开一个新会话接着做，不用记命令：
 
 - **面板**：这样的运行卡片头下有一行「主 agent（…） 已经不在了」和 **复制接手提示** 按钮。在 herdr 里新开终端，启动 Claude Code、Codex 或 Antigravity（Codex 用 `codex --sandbox danger-full-access`，Antigravity 用 `agy --dangerously-skip-permissions`），粘贴复制的提示词。
+- **Task 交接**：没做完的 Task 标题行、摘要图标旁有 **交接** 按钮，原主 agent 在不在都能用（比如用 API 时额度不会提前提醒，主 agent 一下子跑完了余额，来不及写交接材料）。选一个接手的 agent 新开标签页，或复制提示交给别的 agent；接手的 agent 自己读运行目录里的卡片、回报、日志和代码现状接着做，不需要原 agent 先总结。原主 agent 还开着时按你的决定强制接手（`--force`），之后它对这个运行的操作会被拒绝。
 - **直接说**：在新会话里说"用 cc-herdr-dispatch-dev 接着之前的运行"（research、review 同理）。skill 运行 `hd_dispatch.py runs` 列出本仓库没做完的运行，问你接哪个。
 - 新主 agent 运行 `hd_dispatch.py takeover --run <dir>`：一步完成恢复中断的子 agent 和接手（`recover` + `adopt`），运行先处于暂停；再向你复述现状，你确认后才继续派发。原主 agent 还开着时会拒绝，除非你明确让它接手（`--force`）。
 - 新旧主 agent 是什么程序都可以（Claude Code、Codex、Antigravity 等）。主 agent 程序登记在 `hd_dispatch.py` 的 `MAIN_AGENTS` 里（会话变量、续上原会话的命令）；没登记的程序照样能接手，只是不给续上原会话的命令。
