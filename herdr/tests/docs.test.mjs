@@ -126,7 +126,7 @@ test("Topic stats: a timeline of Tasks x/y, a progress bar per Task, the card ba
   assert.match(main, /for \(const task of timelineTasks\(topic\)\)/, "Task 卡片和时间线同一顺序");
   assert.doesNotMatch(main, /卡片合并 \$\{|ids\.map\(\(id\) => div\(\)/, "不写长状态文案，不按卡片切小格");
   assert.match(main, /bar\(cardCounts\(\{ status \}\)/, "每个 Task 一条进度条");
-  assert.match(main, /v\.total\)\)\)\s*\.child\(div\(\)\.w\(30\)[^\n]*\$\{v\.merged\}\/\$\{v\.goal\}/, "总卡片进度条右侧和 Task 行一样写全 Topic 的 x/y");
+  assert.match(main, /v\.total\)\)\)\s*.child\(div\(\)\.min_w\(30\)[^\n]*\$\{v\.merged\}\/\$\{v\.goal\}/, "总卡片进度条右侧和 Task 行一样写全 Topic 的 x/y");
 });
 
 test("free text typed in panel dialogs reaches hd_dispatch as --opt=value, so text starting with a dash is not read as an option", async () => {

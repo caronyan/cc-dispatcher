@@ -1568,7 +1568,7 @@ export default class Dispatch extends View {
               .when(taskGroup(task, topic) === "you", (el) => el.child(pill(t, "等你", t.ansi3)))
               .when(ids.length > 0, (el) => el
                 .child(div().w(84).flex_none().child(bar(cardCounts({ status }).map(([st, n]) => [n, colors[st] ?? t.muted]), ids.length)))
-                .child(div().w(30).flex_none().text_size(z.label).text_color(t.muted).text_right().child(`${own.merged}/${own.goal}`))))
+                .child(div().min_w(30).flex_none().whitespace_nowrap().text_size(z.label).text_color(t.muted).text_right().child(`${own.merged}/${own.goal}`))))
             .child(div().truncate().tooltip(meta).text_size(z.label).text_color(t.muted).child(meta)));
       });
       const counts = s.cards ? cardCounts(s.cards) : [];
@@ -1579,7 +1579,7 @@ export default class Dispatch extends View {
         // All cards of the Topic: one bar by status, then the key with counts.
         .when(counts.length > 0, (el) => el.child(h_flex().pt(3).gap(6).items_center()
           .child(div().flex_1().min_w(0).child(bar(counts.map(([st, n]) => [n, colors[st] ?? t.muted]), v.total)))
-          .child(div().w(30).flex_none().text_size(z.label).text_color(t.muted).text_right().child(`${v.merged}/${v.goal}`))))
+          .child(div().min_w(30).flex_none().whitespace_nowrap().text_size(z.label).text_color(t.muted).text_right().child(`${v.merged}/${v.goal}`))))
         .when(counts.length > 0, (el) => el.child(h_flex().gap(8).overflow_hidden().text_size(z.label).text_color(t.muted)
           .children(counts.map(([st, n]) => key(colors[st] ?? t.muted, `${CARD_WORDS[st] ?? st} ${n}`).flex_none())))));
     }

@@ -1442,3 +1442,15 @@ test("a handed-over Task shows its first executor, an arrow and the current one"
   const src = readFileSync(new URL("../cc-dispatch/mods/cc-dispatch/main.js", import.meta.url), "utf8");
   assert.match(src, /const executor = handoff \? this\.renderHandoffExecutor\(/);
 });
+
+// A count like 11/12 widens its box instead of wrapping: an x/y label sits in a box with no fixed width and
+// whitespace_nowrap.
+test("x/y count labels in the panel never wrap", () => {
+  const main = readFileSync(new URL("../cc-dispatch/mods/cc-dispatch/main.js", import.meta.url), "utf8");
+  const labels = main.split("\n").filter((l) => /child\(`\$\{[\w.]+\}\/\$\{[\w.]+\}`\)/.test(l) && /div\(\)\.(w|min_w)\(/.test(l));
+  assert.ok(labels.length >= 2);
+  for (const l of labels) {
+    assert.ok(l.includes("whitespace_nowrap()"), `x/y 计数要加 whitespace_nowrap()：${l.trim()}`);
+    assert.ok(!/div\(\)\.w\(\d+\)/.test(l), `x/y 计数不要用固定宽度 w(N)，改用 min_w(N)：${l.trim()}`);
+  }
+});
