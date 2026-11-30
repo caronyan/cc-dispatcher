@@ -567,7 +567,7 @@ export default class Dispatch extends View {
         const b = await loadBg(files, want);
         if (token !== this.token) return;
         this.statsError = s.error ? `stats: ${s.error}` : b.error ? `tasks: ${b.error}` : null;
-        if (!b.error) { Object.assign(this.bg.runs, b.runs); Object.assign(this.bg.sessions, b.sessions); }
+        if (!b.error) { Object.assign(this.bg.runs, b.runs); Object.assign(this.bg.sessions, b.sessions); this.bgGen = (this.bgGen ?? 0) + 1; }
         if (s.error) return;
         Object.assign(this.stats.calls, s.calls); Object.assign(this.stats.runs, s.runs); Object.assign(this.stats.finished, s.finished ?? {});
         for (const r of want) this.stats.pending[r.dir] = s.pending?.[r.dir] ?? {};
@@ -766,8 +766,13 @@ export default class Dispatch extends View {
     const body = v_flex().id("topics").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).px(10).pt(2).pb(10);
     const items = [];
     this.anchors = new Map();
-    this.assigned = assignTasks(this.runs, this.bg.runs, this.bg.sessions,
-      Object.fromEntries(Object.entries(this.states).map(([dir, s]) => [dir, s?.finished ?? null])));
+    // Worked out again only when the runs, their states or the tasks read change, not on every frame.
+    const from = [this.runs, this.states, this.bg, this.bgGen];
+    if (!this.assignedFrom?.every((x, i) => x === from[i])) {
+      this.assigned = assignTasks(this.runs, this.bg.runs, this.bg.sessions,
+        Object.fromEntries(Object.entries(this.states).map(([dir, s]) => [dir, s?.finished ?? null])));
+      this.assignedFrom = from;
+    }
     const done = () => { body.children(items); this.scrollToJump(cx); return this.renderOthers(t, body, others); };
     const { mine, others } = this.split();
     if (this.error) items.push(note(t, this.error, t.ansi1).mt(8));

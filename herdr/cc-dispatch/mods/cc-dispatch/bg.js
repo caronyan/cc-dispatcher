@@ -42,8 +42,8 @@ try:
 except Exception:
     cache = {}
 resolved = cache.get("resolved") if isinstance(cache.get("resolved"), dict) else {}
-# v4: adapters (resolved keys are "<agent>|<dir>"); older caches are read again.
-fresh = cache.get("v") == 4
+# v5: tasks carry the runs their session named before them ("near"); older caches are read again.
+fresh = cache.get("v") == 5
 logs = cache.get("logs") if isinstance(cache.get("logs"), dict) and fresh else {}
 resolved = resolved if fresh else {}
 missed = cache.get("missed") if isinstance(cache.get("missed"), dict) and fresh else {}
@@ -103,6 +103,20 @@ def texts(content):
                 yield b.get("text") or ""
 
 KEYS = (b'"tool_use"', b'"tool_result"', b"task-notification")
+# A run folder a tool call names (…/.cc-dispatch/<run>/…): the work the main agent was on just then.
+RUN_NAME = re.compile(r"\.cc-dispatch/([A-Za-z0-9][\w.-]*[\w])")
+NOT_RUNS = ("topics", "messages", "repos")
+
+def named(e, text):
+    """Remember the run folders a call names, newest last (at most 8)."""
+    near = e.setdefault("near", [])
+    for n in RUN_NAME.findall(text):
+        if n in NOT_RUNS:
+            continue
+        if n in near:
+            near.remove(n)
+        near.append(n)
+    del near[:-8]
 
 def claude_scan(path, sid):
     """A transcript's background tasks, reading only what was appended since last time."""
@@ -112,7 +126,7 @@ def claude_scan(path, sid):
         return logs.get(path, {}).get("tasks", {})
     e = logs.get(path)
     if not isinstance(e, dict) or size < e.get("off", 0) or "ids" not in e:
-        e = {"off": 0, "tasks": {}, "pending": {}, "ids": {}}
+        e = {"off": 0, "tasks": {}, "pending": {}, "ids": {}, "near": []}
     tasks, pending, ids = e["tasks"], e["pending"], e["ids"]
     tasks_dir = os.path.join("/tmp", "claude-%d" % os.getuid(), os.path.basename(os.path.dirname(path)), sid, "tasks")
     if size > e["off"]:
@@ -138,6 +152,7 @@ def claude_scan(path, sid):
                         if not isinstance(b, dict) or b.get("type") != "tool_use":
                             continue
                         i, name = b.get("input") or {}, b.get("name")
+                        named(e, json.dumps(i, ensure_ascii=False))
                         # A stop (TaskStop; KillShell / KillBash before it) ends its task when it succeeds:
                         # no <task-notification> follows one.
                         if name in ("TaskStop", "KillShell", "KillBash"):
@@ -160,7 +175,7 @@ def claude_scan(path, sid):
                             k = "wait"
                         title = i.get("description") or (cmd.strip().splitlines() or [""])[0][:120] or name
                         pending[b.get("id")] = {"use": b.get("id"), "kind": k, "title": title, "command": cmd[:2000] or None,
-                                                "agent": i.get("subagent_type"), "started": ts}
+                                                "agent": i.get("subagent_type"), "started": ts, "near": list(e["near"])}
                 if kind == "user" and isinstance(content, list):
                     res = ev.get("toolUseResult") if isinstance(ev.get("toolUseResult"), dict) else {}
                     for b in content:
@@ -314,7 +329,7 @@ def codex_scan(path, sid):
         return logs.get(path, {}).get("tasks", {})
     e = logs.get(path)
     if not isinstance(e, dict) or size < e.get("off", 0) or "procs" not in e:
-        e = {"off": 0, "tasks": {}, "pending": {}, "procs": {}}
+        e = {"off": 0, "tasks": {}, "pending": {}, "procs": {}, "near": []}
     tasks, pending, procs = e["tasks"], e["pending"], e["procs"]
     if size > e["off"]:
         with open(path, "rb") as f:
@@ -337,6 +352,7 @@ def codex_scan(path, sid):
                     except ValueError:
                         a = {}
                     a = a if isinstance(a, dict) else {}
+                    named(e, p.get("arguments") or "")
                     poll = a.get("session_id") if p.get("name") == "write_stdin" else None
                     # Any other call while a process runs: the agent went on with it in the background.
                     for t in tasks.values():
@@ -345,7 +361,8 @@ def codex_scan(path, sid):
                     if p.get("name") == "exec_command":
                         cmd = a.get("cmd") or ""
                         pending[p.get("call_id")] = {"use": p.get("call_id"), "kind": "wait" if WAIT_RE.search(cmd) else "shell",
-                                                     "title": command_title(cmd), "command": cmd[:2000] or None, "started": ts}
+                                                     "title": command_title(cmd), "command": cmd[:2000] or None, "started": ts,
+                                                     "near": list(e["near"])}
                     elif poll is not None:
                         pending[p.get("call_id")] = {"poll": poll, "kill": "\x03" in str(a.get("chars") or "")}
                 elif p.get("type") == "function_call_output":
@@ -473,7 +490,7 @@ try:
     os.makedirs(cache_dir, exist_ok=True)
     tmp = cache_path + ".%d" % os.getpid()
     with open(tmp, "w") as f:
-        json.dump({"v": 4, "resolved": resolved, "missed": missed, "logs": dict(keep),
+        json.dump({"v": 5, "resolved": resolved, "missed": missed, "logs": dict(keep),
                    "packages": {p: s for p, s in packages.items() if os.path.exists(p)}}, f)
     os.replace(tmp, cache_path)
 except OSError:
@@ -500,11 +517,25 @@ export const BG_GRACE = 5 * 60_000;
 export const BG_ENDED_KEPT = 3; // tasks shown at first, running ones included
 export const BG_MORE = 5;       // each "earlier" click shows this many more
 
+// Words of a run folder's name that say nothing about which work it is.
+const PLAIN = new Set(["dev", "research", "review", "fix", "test", "retro", "run", "check", "diag"]);
+const words = (text) => new Set(String(text ?? "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
+/** The words of a run folder's name after its date (dev-20261125-pf-run3 → pf, run3), the plain ones left out. */
+export function runWords(dir) {
+  const name = String(dir ?? "").split("/").pop().replace(/^(?:[a-z]+-)?\d{8}-?/, "");
+  return [...words(name)].filter((w) => !PLAIN.has(w) && !/^\d+$/.test(w));
+}
+
 /**
- * Each run's tasks: a task whose command names one of its session's run folders (hd_dispatch.py
- * wait --run …) belongs to that run; a running one to the latest run of the session that started before
- * it (less BG_GRACE) and has not finished; any other to the latest run that started before it and had not finished by then (`finished`: {dir: seconds}). A run's sessions are the ones the script gave for it (`found`: recorded, found or
- * named by a handoff package), else its recorded ones. → { dir: [task] }.
+ * Each run's tasks. A task whose command names one of its session's run folders (hd_dispatch.py wait
+ * --run …) belongs to that run. Any other goes to one of the session's runs that started before it (less
+ * BG_GRACE) and had not finished by then (`finished`: {dir: seconds}); a running one only to runs not
+ * finished yet, when the session has one. Among those: the one whose folder name shares the most words
+ * with the task's title and command (MI in "Launch MI real run 2" → dev-…-mi), then the one the session
+ * named last before the task (`near`, from the script), then the one whose name has fewest other words
+ * (PF → dev-…-pf before research-…-pf-run3-diag), then the latest. A run's sessions are the ones the
+ * script gave for it (`found`: recorded, found or named by a handoff package), else its recorded ones.
+ * → { dir: [task] }.
  */
 export function assignTasks(runs, found, sessions, finished = {}) {
   const out = {}, bySession = new Map();
@@ -516,18 +547,26 @@ export function assignTasks(runs, found, sessions, finished = {}) {
       bySession.get(sid).push(r);
     }
   }
+  const named = new Map(runs.map((r) => [r.dir, { words: runWords(r.dir), base: String(r.dir ?? "").split("/").pop() }]));
   for (const [sid, list] of bySession) {
     list.sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0));
     for (const t of sessions?.[sid] ?? []) {
       const cmd = t.command ?? "";
-      const named = list.filter((r) => r.dir && cmd.includes(r.dir)).sort((a, b) => b.dir.length - a.dir.length)[0];
-      // A run that had already finished when the task started cannot own it.
-      const open = (r) => !finished[r.dir] || finished[r.dir] * 1000 >= (t.started || 0);
-      const began = (r) => (t.started || 0) >= (r.startedAt || 0) - BG_GRACE;
-      // A task still running belongs to a run still going, when its session has one: the runs that finished
-      // since it started (closed in a batch, say) are done with it.
-      const owner = named ?? (t.status === "running" ? [...list].reverse().find((r) => !finished[r.dir] && began(r)) : null)
-        ?? [...list].reverse().find((r) => open(r) && began(r));
+      let owner = list.filter((r) => r.dir && cmd.includes(r.dir)).sort((a, b) => b.dir.length - a.dir.length)[0];
+      if (!owner) {
+        const at = t.started || 0, near = t.near ?? [];
+        let pool = list.filter((r) => at >= (r.startedAt || 0) - BG_GRACE && (!finished[r.dir] || finished[r.dir] * 1000 >= at));
+        if (t.status === "running" && pool.some((r) => !finished[r.dir])) pool = pool.filter((r) => !finished[r.dir]);
+        const said = pool.length > 1 ? words(`${t.title ?? ""} ${cmd}`) : null;
+        let best = null;
+        for (const r of pool) {
+          const { words: w, base } = named.get(r.dir), hit = said ? w.filter((x) => said.has(x)).length : 0;
+          const k = [hit, near.indexOf(base), hit ? hit - w.length : 0, r.startedAt || 0];
+          let i = 0;
+          while (best && i < k.length && k[i] === best[i]) i++;
+          if (!best || i === k.length || k[i] > best[i]) { best = k; owner = r; }
+        }
+      }
       if (owner) (out[owner.dir] ??= []).push({ ...t, session: sid });
     }
   }

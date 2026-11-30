@@ -54,6 +54,8 @@ test("bg script: finds the session by the run folder and reads its tasks", () =>
   assert.equal(build.ended, Date.parse(ts("00:07")));
   assert.deepEqual(build.tail, ["step 2", "progress 90%"]);
   assert.equal(mon.event, "line two");
+  // The run folders the session named before each task: none before the build, dev-x after the wait.
+  assert.deepEqual(tasks.map((t) => t.near), [[], ["dev-x"], ["dev-x"], ["dev-x"]]);
 });
 
 test("bg script: a recorded session needs no search; appended notifications end tasks", () => {
@@ -88,6 +90,25 @@ test("assignTasks: a task still running goes to a run still going, not one close
   const got = assignTasks(runs, { mi: ["s"], closed: ["s"] }, sessions, { closed: 9_000 });
   assert.deepEqual(Object.fromEntries(Object.entries(got).map(([k, v]) => [k, v.map((t) => t.id)])),
     { mi: ["real-run"], closed: ["ended"] });
+});
+
+test("assignTasks: among a session's open runs a task goes to the one its words, then the run named last, point to", () => {
+  // One main agent with several runs open at once (one per real-run verification), closed later in a batch.
+  const d = (n) => `/r/.cc-dispatch/${n}`;
+  const runs = ["dev-20261125-pf", "dev-20261125-mi", "research-20261125-pf-run3-diag", "dev-20261125-nj-fix", "dev-20261128-nj-confirm-window"]
+    .map((n, i) => ({ dir: d(n), startedAt: 1_000 + i }));
+  const sessions = { s: [
+    { id: "pf", started: 9_000, title: "Launch PF real run 1", command: "cd /w && ./real.sh --scenario funds", near: ["dev-20261129-nj-streamline"] },
+    { id: "mi", started: 9_000, title: "Launch MI real run 2", command: "cd /w && ./real.sh", near: [] },
+    { id: "nj", started: 9_000, title: "Launch NJ official run-27", command: "./real.sh", near: ["dev-20261128-nj-confirm-window", "dev-20261125-nj-fix"].reverse() },
+    { id: "smoke", started: 9_000, title: "Launch smoke run", command: "./smoke.sh", near: ["dev-20261128-nj-confirm-window"] },
+    { id: "other", started: 9_000, title: "List files", command: "ls", near: [] },
+  ] };
+  const finished = Object.fromEntries(runs.map((r) => [r.dir, 20]));
+  const got = assignTasks(runs, Object.fromEntries(runs.map((r) => [r.dir, ["s"]])), sessions, finished);
+  assert.deepEqual(Object.fromEntries(Object.entries(got).map(([k, v]) => [k.split("/").pop(), v.map((t) => t.id)])), {
+    "dev-20261125-pf": ["pf"], "dev-20261125-mi": ["mi"], "dev-20261128-nj-confirm-window": ["nj", "smoke", "other"],
+  });
 });
 
 test("assignTasks: a task whose command names a run folder goes to that run", () => {
@@ -297,6 +318,7 @@ test("codex adapter: finds the main agent's thread and reads the processes it we
   assert.deepEqual(build.tail, ["step 2", "done"]);
   assert.equal(build.log, "step 1\nstep 2\ndone\n");
   assert.equal(heredoc.title, "python3 - <<'PY' · print(check())");
+  assert.deepEqual(build.near, ["dev-y"]);
 });
 
 test("codex adapter: a recorded thread needs no search; appended polls end its tasks", () => {
@@ -311,4 +333,14 @@ test("codex adapter: a recorded thread needs no search; appended polls end its t
 test("bg script: a program without an adapter is skipped", () => {
   const { home, run } = fixture();
   assert.deepEqual(bg(home, { runs: [{ dir: run, agent: "aider", session: "x", cwd: null, since: 0 }] }), { runs: { [run]: [] }, sessions: {} });
+});
+
+test("the panel works out which run owns each background task only when its inputs change, not on every frame", async () => {
+  // Doing it in every render made the panel too slow to draw ("This view could not be re-rendered").
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../cc-dispatch/mods/cc-dispatch/main.js", import.meta.url), "utf8");
+  const calls = [...src.matchAll(/assignTasks\(/g)].map((m) => m.index);
+  assert.equal(calls.length, 1, "call assignTasks in one place, behind the assignedFrom check");
+  assert.match(src.slice(calls[0] - 200, calls[0]), /if \(!this\.assignedFrom\?\.every\(/,
+    "keep the assignTasks call behind `if (!this.assignedFrom?.every(...))` so it reruns only when runs, states or tasks change");
 });
