@@ -36,8 +36,8 @@ class Usage(unittest.TestCase):
         for f in (self.home / "usage").glob("quota-*.json"):
             f.unlink()  # past the 60 s cache
 
-    def hook(self, sid="s1", model=None, **env):
-        d = {"session_id": sid, "cwd": str(self.repo), "hook_event_name": "PostToolUse"}
+    def hook(self, sid="s1", model=None, call=None, **env):
+        d = {"session_id": sid, "cwd": str(self.repo), "hook_event_name": "PostToolUse", **(call or {})}
         if model:
             t = self.root / "transcript.jsonl"
             t.write_text(json.dumps({"type": "assistant", "message": {"model": model}}) + "\n")
@@ -94,6 +94,49 @@ class Usage(unittest.TestCase):
         (self.run_dir / "control.json").write_text(json.dumps({"state": "running"}))
         (self.root / "quota.json").unlink()
         self.assertIsNone(self.hook())  # nothing known
+
+    def ask_call(self, questions, answers):
+        return {"tool_name": "AskUserQuestion", "tool_input": {"questions": questions},
+                "tool_response": {"questions": questions, "answers": answers}}
+
+    def answers(self):
+        f = self.run_dir / "answers.jsonl"
+        return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+
+    def test_an_answer_given_in_the_conversation_reaches_the_panels_open_item(self):
+        (self.run_dir / "asks.json").write_text(json.dumps({
+            "api": {"kind": "decision", "title": "分页接口返回游标还是页码", "asked": 100,
+                    "options": [{"key": "cursor", "label": "游标分页"}, {"key": "page", "label": "页码分页"}]},
+            "env": {"kind": "question", "title": "测试库用哪个账号", "asked": 100, "options": []},
+            "old": {"kind": "decision", "title": "别的事", "asked": 100,
+                    "options": [{"key": "a", "label": "甲"}, {"key": "b", "label": "乙"}]}}))
+        q1 = {"question": "分页用哪种？", "header": "分页", "multiSelect": False,
+              "options": [{"label": "游标分页（推荐）", "description": ""}, {"label": "页码分页", "description": ""}]}
+        q2 = {"question": "测试库用哪个账号？", "header": "账号", "multiSelect": False,
+              "options": [{"label": "staging", "description": ""}, {"label": "prod", "description": ""}]}
+        q3 = {"question": "无关的问题", "header": "x", "multiSelect": False,
+              "options": [{"label": "是", "description": ""}, {"label": "否", "description": ""}]}
+        note = self.hook(call=self.ask_call([q1, q2, q3], {q1["question"]: "游标分页（推荐）",
+                                                          q2["question"]: "用 qa 账号", q3["question"]: "是"}))
+        got = {a["id"]: a for a in self.answers()}
+        self.assertEqual(set(got), {"api", "env"})
+        self.assertEqual((got["api"]["choice"], got["api"]["label"], got["api"]["text"], got["api"]["by"]),
+                         ("cursor", "游标分页", "", "conversation"))
+        self.assertEqual((got["env"]["choice"], got["env"]["text"]), (None, "用 qa 账号"))
+        self.assertIn("--resolve api", note)
+        self.assertIn("--resolve env", note)
+        self.hook(call=self.ask_call([q1], {q1["question"]: "页码分页"}))
+        self.assertEqual(len(self.answers()), 2)  # already answered since asked: not again
+
+    def test_answer_sync_reaches_a_run_whose_main_agent_works_alone(self):
+        alone = self.repo / ".cc-dispatch" / "research-y"
+        alone.mkdir(parents=True)
+        (alone / "control.json").write_text(json.dumps({"state": "running", "owner": "t1"}))
+        (alone / "asks.json").write_text(json.dumps({"go": {"kind": "decision", "title": "继续吗", "asked": 1,
+            "options": [{"key": "yes", "label": "继续"}, {"key": "no", "label": "停"}]}}))
+        q = {"question": "要继续吗", "options": [{"label": "继续"}, {"label": "停"}]}
+        self.hook(call=self.ask_call([q], {q["question"]: "停"}))
+        self.assertEqual(json.loads((alone / "answers.jsonl").read_text())["choice"], "no")
 
     def test_settings_add_the_hook_and_take_out_the_old_status_line(self):
         f = self.root / "settings.json"

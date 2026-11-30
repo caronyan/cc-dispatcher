@@ -9,6 +9,10 @@ user about handing the run off when a window gets close to its limit.
                          while it is the main agent of a running cc-dispatch run, adds a note telling it to
                          ask the user whether to hand off (herdr.md). hd_dispatch.py wait / collect make the
                          same check for any main agent (check()).
+                         When the call is AskUserQuestion, each answered question that matches an open item of
+                         such a run (ask's asks.json: the same option labels, else the same title) is appended to
+                         its answers.jsonl as the panel does (by "conversation"), so the panel no longer shows it as
+                         waiting on the person, and the main agent is told to resolve it (sync_answers()).
   hd_usage.py settings [--remove] [--file F]
                          adds (or removes) the hook in ~/.claude/settings.json, keeping a backup; also takes
                          out the status line earlier versions added (restoring the one it wrapped).
@@ -252,6 +256,9 @@ def my_runs(cwd: str, sid: str, term: str) -> list:
             continue
         if c.get("owner") and c["owner"] != term:
             continue
+        if c.get("owner") == term:  # a main agent working alone has no helper's meta.json
+            runs.append(run)
+            continue
         for m in (run / "agents").glob("*/meta.json"):
             meta = _read(m) or {}
             if (sid and meta.get("session") == sid) or (term and meta.get("parent") == term):
@@ -273,6 +280,79 @@ def transcript_model(path) -> str | None:
     return found[-1] if found else None
 
 
+def _label(text) -> str:
+    """An option label as compared: without a (推荐)/(Recommended) mark, spaces or case."""
+    t = re.sub(r"[（(]\s*(推荐|recommended)\s*[)）]", "", str(text or ""), flags=re.I)
+    return re.sub(r"\s+", "", t).lower()
+
+
+def _open_asks(run: Path) -> dict:
+    """The run's asks with no answer given since they were (last) asked."""
+    asks = _read(run / "asks.json")
+    asks = asks if isinstance(asks, dict) else {}
+    last = {}
+    try:
+        for line in (run / "answers.jsonl").read_text().splitlines():
+            try:
+                x = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(x, dict) and x.get("id"):
+                last[x["id"]] = x
+    except OSError:
+        pass
+    return {k: v for k, v in asks.items() if isinstance(v, dict) and v.get("title")
+            and (k not in last or _num(last[k].get("at")) < _num(v.get("asked")))}
+
+
+def _num(v) -> float:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _match(q: dict, asks: dict) -> str | None:
+    """The one open item an AskUserQuestion question is: the same option labels, else the same title."""
+    labels = {_label(o.get("label")) for o in q.get("options") or [] if isinstance(o, dict)}
+    by_options = [k for k, v in asks.items() if labels and {_label(o.get("label")) for o in v.get("options") or []
+                                                            if isinstance(o, dict)} == labels]
+    if len(by_options) == 1:
+        return by_options[0]
+    text = _label(q.get("question"))
+    by_title = [k for k, v in (asks.items() if not by_options else ((k, asks[k]) for k in by_options))
+                if text and (_label(v.get("title")) in text or text in _label(v.get("title")))]
+    return by_title[0] if len(by_title) == 1 else None
+
+
+def sync_answers(data: dict, runs: list) -> list:
+    """AskUserQuestion answers → the open items they answer, appended to answers.jsonl. → [(run, id, words)]."""
+    if data.get("tool_name") != "AskUserQuestion":
+        return []
+    inp, res = data.get("tool_input") or {}, data.get("tool_response")
+    res = res if isinstance(res, dict) else {}
+    given = {**(inp.get("answers") or {}), **(res.get("answers") or {})}
+    done = []
+    for q in res.get("questions") or inp.get("questions") or []:
+        said = given.get(q.get("question")) if isinstance(q, dict) else None
+        if not isinstance(said, str) or not said.strip():
+            continue
+        for run in runs:
+            asks = _open_asks(run)
+            item = _match(q, asks)
+            if not item:
+                continue
+            v = asks[item]
+            opt = next((o for o in v.get("options") or [] if isinstance(o, dict) and _label(o.get("label")) == _label(said)), None)
+            rec = {"id": item, "at": int(time.time()), "kind": v.get("kind"), "choice": opt and opt.get("key"),
+                   "label": opt and opt.get("label"), "text": "" if opt else said.strip(), "by": "conversation"}
+            with open(run / "answers.jsonl", "a") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            done.append((run, item, opt.get("label") if opt else said.strip()))
+            break
+    return done
+
+
 def cmd_hook(a):
     try:
         data = json.loads(sys.stdin.read() or "{}")
@@ -284,10 +364,14 @@ def cmd_hook(a):
     runs = my_runs(data.get("cwd") or os.getcwd(), data.get("session_id"), term)
     if not runs:
         return
+    notes = [f"用户在对话里回答了待决项 {item}（{words}），已同步到面板（{run}/answers.jsonl）。照答案落实后，按 herdr.md「待决项」"
+             f"运行 hd_dispatch.py ask --run {run} --resolve {item} --decision \"…\" 关掉它。" for run, item, words in sync_answers(data, runs)]
     over = check("claude", term, transcript_model(data.get("transcript_path")))
     if over:
+        notes.append(note("claude", over, runs))
+    if notes:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
-                                                 "additionalContext": note("claude", over, runs)}}, ensure_ascii=False))
+                                                 "additionalContext": "\n".join(notes)}}, ensure_ascii=False))
 
 
 # ---- settings ----

@@ -309,7 +309,7 @@ python3 $HD ask --run $RD --add <文件>
 ```
 `id` 用短的英文词，卡片的待决项建议用卡片编号开头。`card` 是它所属的卡片，`blocks` 是等它的卡片，都可省。输出 `ASKED=<id,...>`；格式不对报 `ASK_INVALID`，改了再写。卡片搁置等用户决定却没写待决项时，面板会给它补一个"继续做/不做了"的默认项，但用户看不到选项和理由，所以搁置时都应写待决项。`python3 $HD ask --run $RD --list` 列出还没关的待决项（`OPEN=`）。
 
-写了待决项仍要在对话里问（Claude Code 用 AskUserQuestion，选项与待决项一致；其他 agent 列出编号选项），用户在哪边回答都可以。
+写了待决项仍要在对话里问（Claude Code 用 AskUserQuestion，选项的文字与待决项一致；其他 agent 列出编号选项），用户在哪边回答都可以。Claude Code 里用户在 AskUserQuestion 中的回答由本机的 hook（`hd_usage.py hook`）按选项文字（对不上时按标题）找到对应的待决项，写进 `answers.jsonl`，面板随即显示为已回答，并提示你关掉它；其他 agent 在对话里拿到回答后，立刻按下面的 `--resolve` 关掉，面板才会同步。
 
 **收到答案**：
 - 用户在面板上回答时，答案写进 `$RD/answers.jsonl`，并以 `[cc-dispatch 面板] 待决项 <id>「…」…` 的消息发给你（主 agent 不在时只保存，接手的主 agent 会读到）。

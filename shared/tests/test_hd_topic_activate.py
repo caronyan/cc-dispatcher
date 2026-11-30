@@ -239,6 +239,14 @@ class TopicActivation(unittest.TestCase):
         expected = {"terminal": "t2", "agent": "codex", "session": "next-session",
                     "space": "s2", "cwd": "/next main"}
         self.assertEqual(after["owner"], expected if owned else before["owner"])
+        task = after["tasks"][self.task]
+        handoff = task.pop("handoffs")
+        self.assertEqual(len(handoff), 1)
+        self.assertEqual((handoff[0]["from"], handoff[0]["to"]), (before["tasks"][self.task]["agent"], "codex"))
+        self.assertEqual((task.pop("agent"), task.pop("session")), ("codex", "next-session"))
+        old = before["tasks"][self.task]
+        self.assertEqual(task, {k: v for k, v in old.items() if k not in ("agent", "session")})
+        after["tasks"][self.task] = old
         self.assertEqual({**after, "owner": before["owner"]}, before)
         self.assertEqual(self.topic_data(unrelated), unrelated_before)
         self.assertEqual(self.hd.control(self.w.run_dir)["owner"], "t2")

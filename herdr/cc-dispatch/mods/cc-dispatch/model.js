@@ -460,6 +460,13 @@ export function runParent(calls, terminals) {
   return (byNewest.find((c) => live.has(c.parent)) ?? byNewest[0])?.parent ?? null;
 }
 
+/** A Task handed over (handoffs): its first executor and the current one, as short keys; null when never handed over. */
+export function taskHandoff(task) {
+  const list = task?.handoffs ?? [];
+  if (!list.length) return null;
+  return { from: mainKey(list[0].from), to: mainKey(task.agent ?? list[list.length - 1].to), times: list.length };
+}
+
 /** A main agent's program as a short key: claude-code → claude, …/codex → codex; not recorded → claude (runs from before it was). */
 export const mainKey = (name) => { const n = String(name ?? "").toLowerCase(); return !n ? "claude" : n.includes("claude") ? "claude" : n.includes("codex") ? "codex"
   : /\bagy\b|antigravity/.test(n) ? "agy" : n; };
@@ -574,6 +581,7 @@ export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
         dependsOn: Array.isArray(t.depends_on) ? [...t.depends_on] : [], parentTask: t.parent_task ?? null,
         fromBacklog: t.from_backlog ?? null, run,
         runDir: run?.dir ?? (t.run && dir ? `${parentOf(parentOf(dir))}/${t.run}` : t.run ?? null), agent: t.agent ?? null,
+        handoffs: Array.isArray(t.handoffs) ? t.handoffs.filter((h) => h && typeof h === "object").map((h) => ({ from: h.from ?? null, to: h.to ?? null, at: epochMs(h.at) })) : [],
         request: requestView(t.request), summaryLine: t.summary_line ?? null, artifact: t.artifact ?? null,
         createdAt: epochMs(t.created_at) ?? 0, startedAt: epochMs(t.started_at), finishedAt: epochMs(t.finished_at),
         abandonedAt: epochMs(t.abandoned_at), abandonReason: t.abandon_reason ?? null,
@@ -905,7 +913,7 @@ export function topicTimeline(topic) {
     const unmerged = group === "done" ? [] : cards.filter(([, c]) => !["merged", "parked"].includes(c.status)).map(([id, c]) => `${id} ${c.title ?? ""}`.trim());
     const status = task.abandonedAt != null ? "abandoned" : group === "done" ? "done" : group === "queued" ? "queued" : group === "you" ? "you" : "active";
     return {
-      id: task.id, kind: task.kind, title: task.title, agent: task.agent ?? task.request?.agent ?? null, status,
+      id: task.id, kind: task.kind, title: task.title, agent: task.agent ?? task.request?.agent ?? null, handoff: taskHandoff(task), status,
       at: task.startedAt || task.createdAt || 0, end: task.abandonedAt ?? task.finishedAt ?? null,
       line: task.abandonedAt != null ? `已放弃：${task.abandonReason ?? "未写原因"}` : task.summaryLine ?? null,
       done: lines(task.summaryDone), open: [...new Set([...lines(task.summaryOpen), ...waiting, ...unmerged])],

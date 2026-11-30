@@ -1946,7 +1946,13 @@ def adopt_package(run: Path, data: dict, me: dict, c: dict) -> dict:
                     "terminal": me["parent"], "agent": me["dispatcher_agent"], "session": me["session"],
                     "space": me["space"], "cwd": me["claude_cwd"],
                 }
-                save_topic(repo, topic, topic_data)
+            # The Task's executor becomes the new main agent; handoffs keeps who it went from and to.
+            task = topic_data.get("tasks", {}).get(read_json(run / "state.json", {}).get("task"))
+            if task is not None and task.get("run") == run.name and old != me["parent"]:
+                frm = task.get("agent") or (data.get("from") or {}).get("agent")
+                task.setdefault("handoffs", []).append({"from": frm, "to": me["dispatcher_agent"], "at": int(time.time())})
+                task.update(agent=me["dispatcher_agent"], session=me["session"])
+            save_topic(repo, topic, topic_data)
     moved, live = [], []
     for call in calls(run):
         meta = load(run, call)

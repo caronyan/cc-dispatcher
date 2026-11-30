@@ -4,7 +4,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import { exec, hc, run, spaces, agents, terminals, panes, focused, theme, settings, layout, openOverlay, closeOverlay, readTextFile, knownAgents, checking, notify, props as blockProps } from "herdr";
-import { statsKey, callTags, callStage, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, mainLive, takeoverPrompt, canTakeOverTask, taskTakeoverPrompt, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice } from "./model.js";
+import { statsKey, callTags, callStage, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, mainLive, taskHandoff, takeoverPrompt, canTakeOverTask, taskTakeoverPrompt, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice } from "./model.js";
 import { findRepo, knownRoots, loadRuns, loadReport, loadTasks, loadDiff, loadEvents, loadStopReport, loadHandoff, loadHandoffPrompt, controlRun, handOver, earlierReports, loadStats, loadBg, loadOutput, loadLive, loadQuota, archiveRun, saveAnswer, topicCmd, loadSummary } from "./loader.js";
 import { assignTasks, bgView, bgSummary, liveMarkdown, BG_MORE } from "./bg.js";
 import { topicTotals, callSpend, fmtTok, fmtDur } from "./stats.js";
@@ -936,6 +936,16 @@ export default class Dispatch extends View {
     return h_flex().flex_none().gap(4).items_center().tooltip(program?.name ?? key).child(glyph);
   }
 
+  // A Task handed over: its first executor, an arrow, then the current one; the tooltip says who to whom.
+  renderHandoffExecutor(t, key, h) {
+    const name = (k) => agentLabel(k) ?? k;
+    return h_flex().id(`handoff-${key}`).flex_none().gap(3).items_center()
+      .tooltip(`由 ${name(h.from)} 交接给 ${name(h.to)}${h.times > 1 ? `（共交接 ${h.times} 次）` : ""}`)
+      .child(div().opacity(0.5).child(this.renderExecutor(t, h.from)))
+      .child(div().text_size(S().label).text_color(t.muted).child("→"))
+      .child(this.renderExecutor(t, h.to));
+  }
+
   renderTask(t, topic, task, assigned = {}) {
     const r = task.run, group = taskGroup(task, topic), key = `${topic.id}|${task.id}`;
     const steps = this.stepsFor(topic, task);
@@ -949,7 +959,9 @@ export default class Dispatch extends View {
     const working = request === "queued" && task.request?.target === "owner" && topic.owner?.terminal
       ? this.topics.flatMap((p) => p.owner?.terminal === topic.owner.terminal
         ? p.tasks.filter((x) => x.runDir && x.abandonedAt == null && !x.finishedAt && !this.states[x.runDir]?.finished && x.run?.control?.state !== "stopped" && !x.run?.control?.retired) : []) : [];
-    const executor = this.renderExecutor(t, task.agent ?? task.request?.agent ?? (task.request?.target === "owner" ? topic.owner?.agent : null));
+    const handoff = taskHandoff(task);
+    const executor = handoff ? this.renderHandoffExecutor(t, key, handoff)
+      : this.renderExecutor(t, task.agent ?? task.request?.agent ?? (task.request?.target === "owner" ? topic.owner?.agent : null));
     // The main agent's terminal dot, as on a card: it spins while that agent works.
     const main = r && group !== "done" ? this.mainAgentOf(r) : null;
     const running = Boolean(r) && group === "active" && stage === "working";
@@ -2438,7 +2450,7 @@ export default class Dispatch extends View {
       .border_1().border_color(t.border).bg(t.background);
     box.child(h_flex().gap(7).items_center().flex_wrap()
       .when(Boolean(n.kind), (el) => el.child(pill(t, n.kind)))
-      .children([this.renderExecutor(t, n.agent)].filter(Boolean))
+      .children([n.handoff ? this.renderHandoffExecutor(t, `n-${n.id}`, n.handoff) : this.renderExecutor(t, n.agent)].filter(Boolean))
       .child(div().text_size(z.label).text_color(color).child(word))
       .when(Boolean(n.at), (el) => el.child(div().font_family(mono()).text_size(z.label).text_color(t.muted)
         .child(`${when(n.at)}${n.end ? ` → ${when(n.end)}` : ""}`))));
@@ -2502,7 +2514,7 @@ export default class Dispatch extends View {
         .child(h_flex().gap(7).items_center().flex_wrap()
           .child(div().flex_none().font_family(mono()).text_size(z.label).text_color(t.muted).child(n.at ? `${when(n.at)}${span}` : "未开始"))
           .child(pill(t, n.kind))
-          .children([this.renderExecutor(t, n.agent)].filter(Boolean))
+          .children([n.handoff ? this.renderHandoffExecutor(t, `n-${n.id}`, n.handoff) : this.renderExecutor(t, n.agent)].filter(Boolean))
           .child(div().flex_none().text_size(z.label).text_color(color).child(word)))
         .child(div().text_size(z.body).font_semibold().text_color(n.status === "abandoned" ? t.muted : t.foreground).child(`${n.id} · ${n.title}`))
         .when(Boolean(n.line), (el) => el.child(div().text_size(z.small).text_color(n.status === "abandoned" ? t.muted : t.foreground).child(n.line)))

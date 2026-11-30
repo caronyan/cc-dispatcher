@@ -9,7 +9,7 @@ import {
   summary, callDetail, runSpace, splitBySpace, callStage, runStage, stageSummary, groupByStage, SETTLED, cardCounts, ago, handoffAsk, handoffText, prettyReport, taskPath, timelineMarkdown, eventWords,
   CONTROL_SEP, parseControls, controlOps, controlBanner, quotaAgent, runQuotaAgent, quotaView, runParent, activeRuns, callTags,
   ARCHIVE_SEP, parseArchived, canArchive, archivedAway, cardView, parkedWhy, handoffAsks,
-  agentIn, mainLive, needsTakeover, takeoverPrompt, takeoverBanner, skillOf, canTakeOverTask, taskTakeoverPrompt,
+  agentIn, mainLive, needsTakeover, takeoverPrompt, takeoverBanner, skillOf, canTakeOverTask, taskTakeoverPrompt, taskHandoff,
   ASKS_SEP, ANSWERS_SEP, parseAsks, pendingItems, itemLine, answerRecord, answerText, LIST_SCRIPT,
   TOPIC_SEP, BACKLOG_SEP, STATE_SEP, parseTopics, parseStates, buildTopics, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState,
 } from "../cc-dispatch/mods/cc-dispatch/model.js";
@@ -1423,4 +1423,12 @@ test("the Task head's 交接 button sits beside its summary button and opens the
   assert.match(head, /canTakeOverTask\(/);
   assert.match(head, /openTaskTakeover\(topic, task, group === "done"\)/);
   assert.match(src, /p\.role === "takeover"\) return this\.renderTaskTakeover/);
+});
+
+test("a handed-over Task shows its first executor, an arrow and the current one", () => {
+  assert.equal(taskHandoff({ agent: "claude", handoffs: [] }), null);
+  assert.deepEqual(taskHandoff({ agent: "codex", handoffs: [{ from: "claude", to: "codex" }] }), { from: "claude", to: "codex", times: 1 });
+  assert.deepEqual(taskHandoff({ agent: "agy", handoffs: [{ from: "claude", to: "codex" }, { from: "codex", to: "agy" }] }), { from: "claude", to: "agy", times: 2 });
+  const src = readFileSync(new URL("../cc-dispatch/mods/cc-dispatch/main.js", import.meta.url), "utf8");
+  assert.match(src, /const executor = handoff \? this\.renderHandoffExecutor\(/);
 });

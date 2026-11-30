@@ -74,7 +74,7 @@ Topic 标题行提供暂停、继续、终止，确认后作用于下属运行�
 
 Topic 的暂停状态与子 agent 自身状态分别显示，Task 运行内仍可查看暂停、终止、交接和接手信息。历史运行自动显示成只有一个 Task 的隐式 Topic，原有记录可继续查看和操作。`./install.sh` 会一并安装面板（装了 Herdr app 时），然后切到 `herdr-cc-dispatch` layout。
 
-**待决项**：主 agent 需要你拍板或只有你知道答案的事，显示在所属 Topic → Task 的运行明细里。分两种：**decision** 是在 2–4 个具体做法里选一个，每个选项写明代价，主 agent 标出推荐（★）和理由；**question** 是要你提供的信息，可能附几个猜测的答案。点开后能看到上下文（含子 agent 回报里的 open questions）、选项和要发给主 agent 的消息，选一个、写补充，点“发送”后答案记进运行目录的 `answers.jsonl` 并发给主 agent；主 agent 不在时只保存，接手的主 agent 会读到。主 agent 处理完用 `hd_dispatch.py ask --resolve` 关掉这一项。搁置等你决定的卡没有写待决项时，面板给它补一个"继续做 / 不做了"。
+**待决项**：主 agent 需要你拍板或只有你知道答案的事，显示在所属 Topic → Task 的运行明细里。分两种：**decision** 是在 2–4 个具体做法里选一个，每个选项写明代价，主 agent 标出推荐（★）和理由；**question** 是要你提供的信息，可能附几个猜测的答案。点开后能看到上下文（含子 agent 回报里的 open questions）、选项和要发给主 agent 的消息，选一个、写补充，点“发送”后答案记进运行目录的 `answers.jsonl` 并发给主 agent；主 agent 不在时只保存，接手的主 agent 会读到。主 agent 处理完用 `hd_dispatch.py ask --resolve` 关掉这一项。你在对话里回答同一件事也一样：Claude Code 里你在它的提问框中点选后，本机的 hook 按选项找到对应的待决项、写进 `answers.jsonl`，面板随即显示为已回答，不用再到面板上答一遍；Codex 等其他 agent 由主 agent 拿到回答后立刻关掉这一项。搁置等你决定的卡没有写待决项时，面板给它补一个"继续做 / 不做了"。
 
 断网时，子 agent 在面板上标为“等网络”；因断网停下的不占自动重试次数，网络恢复后自动接着做，主 agent 不用处理。
 
@@ -99,7 +99,7 @@ herdr 或机器重启、终端被误关时，没正常结束的子 agent 在面�
 主 agent 的会话不在了（终端被关、程序退出、herdr 重启），运行还没做完时，开一个新会话接着做，不用记命令：
 
 - **面板**：这样的运行卡片头下有一行「主 agent（…） 已经不在了」和 **复制接手提示** 按钮。在 herdr 里新开终端，启动 Claude Code、Codex 或 Antigravity（Codex 用 `codex --sandbox danger-full-access`，Antigravity 用 `agy --dangerously-skip-permissions`），粘贴复制的提示词。
-- **Task 交接**：Task 标题行、摘要图标旁有 **交接** 按钮（已完成的 Task 也有，用来让新的 agent 接着做；接手的 agent 读完结论后问你下一步，再开始做时 Task 重新打开），原主 agent 在不在都能用（比如用 API 时额度不会提前提醒，主 agent 一下子跑完了余额，来不及写交接材料）。选一个接手的 agent 新开标签页，或复制提示交给别的 agent；接手的 agent 自己读运行目录里的卡片、回报、日志和代码现状接着做，不需要原 agent 先总结。原主 agent 还开着时按你的决定强制接手（`--force`），之后它对这个运行的操作会被拒绝。
+- **Task 交接**：Task 标题行、摘要图标旁有 **交接** 按钮（已完成的 Task 也有，用来让新的 agent 接着做；接手的 agent 读完结论后问你下一步，再开始做时 Task 重新打开），原主 agent 在不在都能用（比如用 API 时额度不会提前提醒，主 agent 一下子跑完了余额，来不及写交接材料）。选一个接手的 agent 新开标签页，或复制提示交给别的 agent；接手的 agent 自己读运行目录里的卡片、回报、日志和代码现状接着做，不需要原 agent 先总结。原主 agent 还开着时按你的决定强制接手（`--force`），之后它对这个运行的操作会被拒绝。接手后 Task 行的执行者图标显示成「原来的 → 现在的」（比如 Claude Code → Codex），鼠标停上去能看到交接了几次。
 - **直接说**：在新会话里说"用 cc-herdr-dispatch-dev 接着之前的运行"（research、review 同理）。skill 运行 `hd_dispatch.py runs` 列出本仓库没做完的运行，问你接哪个。
 - 新主 agent 运行 `hd_dispatch.py takeover --run <dir>`：一步完成恢复中断的子 agent 和接手（`recover` + `adopt`），运行先处于暂停；再向你复述现状，你确认后才继续派发。原主 agent 还开着时会拒绝，除非你明确让它接手（`--force`）。
 - 新旧主 agent 是什么程序都可以（Claude Code、Codex、Antigravity 等）。主 agent 程序登记在 `hd_dispatch.py` 的 `MAIN_AGENTS` 里（会话变量、续上原会话的命令）；没登记的程序照样能接手，只是不给续上原会话的命令。
