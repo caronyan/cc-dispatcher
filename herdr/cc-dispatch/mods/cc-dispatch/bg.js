@@ -502,8 +502,8 @@ export const BG_MORE = 5;       // each "earlier" click shows this many more
 
 /**
  * Each run's tasks: a task whose command names one of its session's run folders (hd_dispatch.py
- * wait --run …) belongs to that run; any other to the latest run of the session that started before
- * it (less BG_GRACE) and had not finished by then (`finished`: {dir: seconds}). A run's sessions are the ones the script gave for it (`found`: recorded, found or
+ * wait --run …) belongs to that run; a running one to the latest run of the session that started before
+ * it (less BG_GRACE) and has not finished; any other to the latest run that started before it and had not finished by then (`finished`: {dir: seconds}). A run's sessions are the ones the script gave for it (`found`: recorded, found or
  * named by a handoff package), else its recorded ones. → { dir: [task] }.
  */
 export function assignTasks(runs, found, sessions, finished = {}) {
@@ -523,7 +523,11 @@ export function assignTasks(runs, found, sessions, finished = {}) {
       const named = list.filter((r) => r.dir && cmd.includes(r.dir)).sort((a, b) => b.dir.length - a.dir.length)[0];
       // A run that had already finished when the task started cannot own it.
       const open = (r) => !finished[r.dir] || finished[r.dir] * 1000 >= (t.started || 0);
-      const owner = named ?? [...list].reverse().find((r) => open(r) && (t.started || 0) >= (r.startedAt || 0) - BG_GRACE);
+      const began = (r) => (t.started || 0) >= (r.startedAt || 0) - BG_GRACE;
+      // A task still running belongs to a run still going, when its session has one: the runs that finished
+      // since it started (closed in a batch, say) are done with it.
+      const owner = named ?? (t.status === "running" ? [...list].reverse().find((r) => !finished[r.dir] && began(r)) : null)
+        ?? [...list].reverse().find((r) => open(r) && began(r));
       if (owner) (out[owner.dir] ??= []).push({ ...t, session: sid });
     }
   }

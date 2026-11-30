@@ -81,6 +81,15 @@ test("assignTasks: a run that finished before a task started does not take it", 
     { done: ["during"], open: ["after"] });
 });
 
+test("assignTasks: a task still running goes to a run still going, not one closed while it ran", () => {
+  // The main agent closed older runs in a batch while a real run it started for a still-open run kept going.
+  const runs = [{ dir: "mi", startedAt: 1_000_000 }, { dir: "closed", startedAt: 5_000_000 }];
+  const sessions = { s: [{ id: "real-run", started: 8_000_000, status: "running" }, { id: "ended", started: 8_000_000, status: "completed" }] };
+  const got = assignTasks(runs, { mi: ["s"], closed: ["s"] }, sessions, { closed: 9_000 });
+  assert.deepEqual(Object.fromEntries(Object.entries(got).map(([k, v]) => [k, v.map((t) => t.id)])),
+    { mi: ["real-run"], closed: ["ended"] });
+});
+
 test("assignTasks: a task whose command names a run folder goes to that run", () => {
   const runs = [{ dir: "/r/.cc-dispatch/old", startedAt: 1000 }, { dir: "/r/.cc-dispatch/old-2", startedAt: 5000 }];
   const sessions = { s: [{ id: "w", started: 9000, command: "hd_dispatch.py wait --run /r/.cc-dispatch/old --timeout 600" },
