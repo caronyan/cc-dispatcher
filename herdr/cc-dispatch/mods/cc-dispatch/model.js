@@ -1925,13 +1925,13 @@ export function takeoverPrompt(r) {
 
 /**
  * Whether a Task offers 交接 (a new main agent takes its run over, whether or not the old one is still there or
- * wrote anything): it has a run that is neither done, abandoned, retired, stopping nor already handed off, in a
- * Topic that is not archived or being deleted.
+ * wrote anything; a finished Task too, to carry it on): it has a run that is not abandoned, stopping or already
+ * handed off, in a Topic that is not archived or being deleted.
  */
-export function canTakeOverTask(task, topic, finished = false) {
+export function canTakeOverTask(task, topic) {
   const r = task?.run, state = r?.control?.state ?? "running";
-  return Boolean(r?.dir) && !finished && !task.finishedAt && task.abandonedAt == null && !r.control?.retired
-    && !["stopping", "handoff"].includes(state) && !topic?.archived && !topic?.deleting;
+  return Boolean(r?.dir) && task.abandonedAt == null && !["stopping", "handoff"].includes(state)
+    && !topic?.archived && !topic?.deleting;
 }
 
 /**
@@ -1939,13 +1939,14 @@ export function canTakeOverTask(task, topic, finished = false) {
  * agent still runs: the person chose to hand it over), and to find out where the Task stands from its files,
  * since the old one may have written nothing (an API key ran dry), then carry on as its skill says.
  */
-export function taskTakeoverPrompt(r, task, live) {
+export function taskTakeoverPrompt(r, task, live, done = false) {
   const hd = r?.hd ? `python3 ${r.hd}` : "python3 <cc-dispatcher>/shared/scripts/hd_dispatch.py";
   return [
     `用 ${skillOf(r)} skill 接手 herdr 里 Task「${task.title}」（${task.id}）的运行，运行目录 ${r.dir}。用户已在面板上决定由你接手。`,
     `按 shared/herdr.md「接手运行」做：先运行 \`${hd} takeover --run ${r.dir}${live ? " --force" : ""}\`，照它的输出做。`,
     "原来的主 agent 可能没写交接材料（比如它的额度或 API 余额用完了）：以运行目录里的 state.json、log.md、agents/ 下的回报、worktree 和 git 现状为准，自己查清做到哪一步、还剩什么。",
-    "向我简短复述现状后，按这个 skill 的流程接着做，原有的确认点照常保留。",
+    done ? "这个 Task 已经完成：读它的结论和产物，向我简短复述后问我接下来要继续做什么；再派发或继续时脚本会把它重新打开。"
+      : "向我简短复述现状后，按这个 skill 的流程接着做，原有的确认点照常保留。",
   ].join("\n");
 }
 

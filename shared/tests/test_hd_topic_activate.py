@@ -259,6 +259,18 @@ class TopicActivation(unittest.TestCase):
     def test_takeover_preserves_topic_owned_by_another_terminal(self):
         self.check_owner_transfer("takeover", gone=True, owned=False)
 
+    def test_finished_task_handed_over_from_panel_reopens_when_its_new_main_agent_carries_on(self):
+        self.w.dispatch()
+        self.command("topic", "finish", "--run", self.w.run_dir, "--line", "Task completed", "--artifact", "result.md")
+        self.w.set_terminals({"next": {"address": "t2", "status": "working", "argv": ["codex"],
+                                       "cwd": "/next main", "labels": {"herdr.space": "s2"}}})
+        out = self.command("takeover", "--run", self.w.run_dir, "--force", HC_TERMINAL_ID="t2", CODEX_THREAD_ID="next")
+        self.assertEqual(out["TAKEOVER"], "adopted")
+        self.assertEqual(self.hd.control(self.w.run_dir)["owner"], "t2")
+        self.assertIsNotNone(self.topic_data()["tasks"][self.task]["finished_at"])
+        self.command("send", "--run", self.w.run_dir, "--call", "a", "--prompt", self.prompt, HC_TERMINAL_ID="t2")
+        self.assert_active()
+
 
 if __name__ == "__main__":
     unittest.main()

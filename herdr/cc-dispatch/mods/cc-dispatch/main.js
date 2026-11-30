@@ -968,10 +968,10 @@ export default class Dispatch extends View {
       .child(h_flex().id(`tasksum-${key}`).size(22).flex_none().justify_center().items_center().rounded(6)
         .tooltip("Task 摘要").cursor_pointer().hover((s) => s.bg(t.hover)).on_mouse_down("left", stop)
         .on_click((_e, cx) => { cx?.stop_propagation(); this.openTaskSummary(topic, task); }).child(icon("file", 13, t.muted)))
-      .when(!pending && canTakeOverTask(task, topic, group === "done" || Boolean(r && (this.states[r.dir]?.finished || this.stats.finished?.[r.dir]))), (el) => el
+      .when(!pending && canTakeOverTask(task, topic), (el) => el
         .child(h_flex().id(`takeover-${key}`).size(22).flex_none().justify_center().items_center().rounded(6)
           .tooltip("交接给新的 agent").cursor_pointer().hover((s) => s.bg(t.hover)).on_mouse_down("left", stop)
-          .on_click((_e, cx) => { cx?.stop_propagation(); this.openTaskTakeover(topic, task); }).child(icon("handover", 13, t.muted))))
+          .on_click((_e, cx) => { cx?.stop_propagation(); this.openTaskTakeover(topic, task, group === "done"); }).child(icon("handover", 13, t.muted))))
       .children(pending ? [this.pendingChip(t, `pending-${key}`, pending)] : task.abandonedAt == null ? this.controlButtons(t, r, topic, task) : []));
     for (const dep of dependencies.filter((dep) => dep.state !== "done")) {
       box.child(note(t, dependencyText(this.topics, topic, dep), ["abandoned", "missing"].includes(dep.state) ? t.ansi3 : t.muted)
@@ -1117,12 +1117,12 @@ export default class Dispatch extends View {
 
   /** The Task summary dialog: what the Task is, where it ended up, and each card with its status and report. */
   // 交接: a new main agent, in a new tab, takes the Task's run over from its files (taskTakeoverPrompt).
-  openTaskTakeover(topic, task) {
+  openTaskTakeover(topic, task, done) {
     const r = task.run, main = this.mainAgentOf(r), live = mainLive(r, terminals());
     openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 560, height: 560,
       props: { role: "takeover", on: this.ctx?.on ?? null, space: (spaces() ?? []).find((s) => s.active)?.id, repo: this.topicRepo(topic),
         task: { id: task.id, title: task.title }, run: { dir: r.dir, hd: r.hd, kind: r.kind, id: r.id },
-        live, mainName: main?.program?.name ?? agentLabel(r.mainAgent) ?? "主 agent", mainKey: main?.program?.key ?? r.mainAgent ?? null,
+        live, done, mainName: main?.program?.name ?? agentLabel(r.mainAgent) ?? "主 agent", mainKey: main?.program?.key ?? r.mainAgent ?? null,
         programs: this.programs } });
   }
 
@@ -2302,7 +2302,7 @@ export default class Dispatch extends View {
     const installed = this.programs.filter((program) => program.installed && program.run?.length);
     const picked = installed.find((program) => program.key === this.pick)
       ?? installed.find((program) => program.key !== p.mainKey) ?? installed[0] ?? null;
-    const prompt = taskTakeoverPrompt(p.run, p.task, p.live);
+    const prompt = taskTakeoverPrompt(p.run, p.task, p.live, p.done);
     const choice = (program) => h_flex().id(`takeover-to-${program.key}`).flex_none().px(10).py(7).gap(8).items_center().rounded(6).border_1()
       .border_color(picked === program ? t.accent : t.border).bg(picked === program ? t.selected : t.background).cursor_pointer().hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => { this.pick = program.key; cx.notify(); })
@@ -2319,7 +2319,8 @@ export default class Dispatch extends View {
     };
     return dialogFrame(t, "takeover", `交接 ${p.task.title}`, [
       v_flex().id("takeover-fields").flex_1().min_h(0).overflow_y_scrollbar().gap(10)
-        .child(note(t, "新的 agent 会自己查这个 Task 的运行记录、卡片、回报和代码现状，接着做下去；不需要原来的 agent 先写交接材料。", t.foreground))
+        .child(note(t, p.done ? "这个 Task 已经完成。新的 agent 会读它的结论、产物和运行记录，问你接下来要继续做什么；再开始做时 Task 会重新打开。"
+          : "新的 agent 会自己查这个 Task 的运行记录、卡片、回报和代码现状，接着做下去；不需要原来的 agent 先写交接材料。", t.foreground))
         .child(note(t, p.live ? `${p.mainName} 还在线：交接后它对这个运行的操作会被拒绝，可以关掉它的标签页。`
           : `${p.mainName} 已经不在了。`, p.live ? t.ansi3 : t.muted))
         .child(note(t, "接手的 agent", t.foreground))

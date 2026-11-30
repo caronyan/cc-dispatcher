@@ -1388,18 +1388,17 @@ test("a discussion picked in the new-Task dialog shows its size and headings, is
   assert.match(submit, /--clear-context/);
 });
 
-test("a Task offers 交接 while its run goes on, whether or not its main agent is still there", () => {
+test("a Task offers 交接 whether it goes on or has finished, and whether or not its main agent is still there", () => {
   const task = { id: "t1", title: "T", run: { dir: "/r", control: null } };
   assert.equal(canTakeOverTask(task, {}), true);
   assert.equal(canTakeOverTask({ ...task, run: { dir: "/r", control: { state: "paused" } } }, {}), true);
   assert.equal(canTakeOverTask({ ...task, run: { dir: "/r", control: { state: "stopped" } } }, {}), true);
   assert.equal(canTakeOverTask({ ...task, run: null }, {}), false);
-  assert.equal(canTakeOverTask(task, {}, true), false);
-  assert.equal(canTakeOverTask({ ...task, finishedAt: 1 }, {}), false);
+  assert.equal(canTakeOverTask({ ...task, finishedAt: 1 }, {}), true);
+  assert.equal(canTakeOverTask({ ...task, run: { dir: "/r", control: { retired: { at: 1 } } } }, {}), true);
   assert.equal(canTakeOverTask({ ...task, abandonedAt: 1 }, {}), false);
   assert.equal(canTakeOverTask({ ...task, run: { dir: "/r", control: { state: "handoff" } } }, {}), false);
   assert.equal(canTakeOverTask({ ...task, run: { dir: "/r", control: { state: "stopping" } } }, {}), false);
-  assert.equal(canTakeOverTask({ ...task, run: { dir: "/r", control: { retired: true } } }, {}), false);
   assert.equal(canTakeOverTask(task, { archived: true }), false);
   assert.equal(canTakeOverTask(task, { deleting: true }), false);
 });
@@ -1414,12 +1413,14 @@ test("taskTakeoverPrompt has the new agent take over from the run's files, forci
   assert.match(gone, /没写交接材料/);
   const live = taskTakeoverPrompt(r, { id: "t3", title: "修登录" }, true);
   assert.ok(live.includes("takeover --run /repo/.cc-dispatch/x --force`"));
+  assert.doesNotMatch(gone, /已经完成/);
+  assert.match(taskTakeoverPrompt(r, { id: "t3", title: "修登录" }, false, true), /已经完成.*问我接下来要继续做什么/);
 });
 
 test("the Task head's 交接 button sits beside its summary button and opens the takeover dialog", () => {
   const src = readFileSync(new URL("../cc-dispatch/mods/cc-dispatch/main.js", import.meta.url), "utf8");
   const head = src.slice(src.indexOf("id(`tasksum-${key}`)"), src.indexOf("id(`tasksum-${key}`)") + 900);
   assert.match(head, /canTakeOverTask\(/);
-  assert.match(head, /openTaskTakeover\(topic, task\)/);
+  assert.match(head, /openTaskTakeover\(topic, task, group === "done"\)/);
   assert.match(src, /p\.role === "takeover"\) return this\.renderTaskTakeover/);
 });
