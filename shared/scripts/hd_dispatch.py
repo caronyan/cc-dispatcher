@@ -5056,9 +5056,33 @@ def open_items(run: Path) -> dict:
 
 
 def pending_decisions(st: dict) -> dict:
-    """Older runs' own list of what waits on the person: state.json pending_decisions {key: text}."""
+    """What waits on the person in state.json pending_decisions, as {key: text}. Older runs wrote a {key: text}
+    map; some agents write a list (texts, or objects with id/key and question/title/text) or one text instead.
+    The panel (model.js pendingMap, stats.js) reads it with the same keys."""
     v = st.get("pending_decisions")
-    return v if isinstance(v, dict) else {}
+    if isinstance(v, dict):
+        return v
+
+    def head(s: str) -> str:
+        return s.strip().split("\n")[0].strip()[:80]
+
+    if isinstance(v, str):
+        return {head(v): v} if head(v) else {}
+    out = {}
+    for i, x in enumerate(v if isinstance(v, list) else []):
+        if x is None or x == "":
+            continue
+        o = x if isinstance(x, dict) else None
+        words = next((o[k] for k in ("question", "title", "text", "decision") if o.get(k) is not None), None) if o else x
+        key = o.get("id") if o and o.get("id") is not None else (o.get("key") if o else None)
+        if isinstance(key, (str, int, float)) and not isinstance(key, bool):
+            key = str(key)
+        else:
+            key = (head(words) if isinstance(words, str) else "") or str(i + 1)
+        while key in out:
+            key += f"·{i + 1}"
+        out[key] = x if isinstance(x, str) else json.dumps(x, ensure_ascii=False)
+    return out
 
 
 def legacy_card(key: str, cards: list) -> str | None:
@@ -5151,6 +5175,8 @@ def cmd_ask(a):
         stp = run / "state.json"
         st = read_json(stp, {})
         pend = pending_decisions(st)
+        if "pending_decisions" in st:  # kept as {key: text} from here on, so the key just resolved stays gone
+            st["pending_decisions"] = pend
         if a.resolve.startswith("pending:"):
             found = pend.pop(a.resolve[len("pending:"):], None) is not None or found
         elif a.resolve.startswith("card:"):  # an older run's pending_decisions about the card go with it

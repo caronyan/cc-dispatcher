@@ -10,7 +10,7 @@ import {
   CONTROL_SEP, parseControls, controlOps, controlBanner, quotaAgent, runQuotaAgent, quotaView, runParent, activeRuns, callTags,
   ARCHIVE_SEP, parseArchived, canArchive, archivedAway, cardView, parkedWhy, handoffAsks,
   agentIn, mainLive, needsTakeover, takeoverPrompt, takeoverBanner, skillOf, canTakeOverTask, taskTakeoverPrompt, taskHandoff,
-  ASKS_SEP, ANSWERS_SEP, parseAsks, pendingItems, itemLine, answerRecord, answerText, LIST_SCRIPT,
+  ASKS_SEP, ANSWERS_SEP, parseAsks, pendingItems, pendingMap, itemLine, answerRecord, answerText, LIST_SCRIPT,
   TOPIC_SEP, BACKLOG_SEP, STATE_SEP, parseTopics, parseStates, buildTopics, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState,
 } from "../cc-dispatch/mods/cc-dispatch/model.js";
 
@@ -152,6 +152,16 @@ test("taskGroup puts unanswered questions, helper trouble, pauses, handoffs and 
     assert.equal(groupedTask({ call, terms: [{ address: "t-helper", state: "live", status: "blocked" }] }).task.group, "you");
   }
   assert.equal(groupedTask({ state: { pending_decisions: { api: "Pick API" } } }).task.group, "you");
+  // A main agent (Codex) that wrote its question as a list or one text: 等你 comes with the question itself,
+  // read from the same keys stats.js hands the 需要你处理 list (stats.test.mjs checks they agree).
+  for (const v of [["用 A 还是 B？"], [{ id: "pick", question: "用 A 还是 B？" }], "用 A 还是 B？"]) {
+    const { task } = groupedTask({ state: { pending_decisions: v } });
+    assert.equal(task.group, "you");
+    const items = pendingItems(task.run, {}, pendingMap(v));
+    assert.equal(items.length, 1);
+    assert.match(items[0].context, /用 A 还是 B？/);
+  }
+  assert.equal(groupedTask({ state: { pending_decisions: [] } }).task.group, "active");
   assert.equal(groupedTask({ state: { tasks: { T2: { status: "parked", parked_why: "user" } } } }).task.group, "you");
   assert.equal(groupedTask({ state: { tasks: { T2: { status: "pending" } } } }).task.group, "you");
   const working = { address: "t-helper", report_check: null };

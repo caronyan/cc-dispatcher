@@ -291,7 +291,7 @@ python3 $HD handover --run $RD --call <调用名> [--to codex|claude|agy] [--why
 ```bash
 python3 $HD ask --run $RD --add <文件>
 ```
-文件是 `{"<id>": {...}, ...}`，或带 `id` 字段的单个对象。字段：
+待决项只用 `ask --add` 写，不要自己往 `state.json` 里写 `pending_decisions`：那样写的只能显示成没有选项的问题。文件是 `{"<id>": {...}, ...}`，或带 `id` 字段的单个对象。字段：
 ```json
 {"api-shape": {
   "kind": "decision",

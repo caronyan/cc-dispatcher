@@ -1245,8 +1245,32 @@ const legacyCard = (key, cards) => [...cards].sort((a, b) => b.length - a.length
  * The run's open items, unanswered first, decisions before questions, oldest first. `cards` is the run's
  * state.json cards (stats.js), `pending` its pending_decisions.
  */
+/**
+ * state.json pending_decisions as {key: text}. Older runs wrote a {key: text} map; some agents write a list
+ * (texts, or objects with id/key and question/title/text) or one text instead. hd_dispatch.py pending_decisions
+ * and stats.js read it with the same keys, so pending:<key> means the same item everywhere.
+ */
+export function pendingMap(v) {
+  const head = (s) => Array.from(String(s).trim().split("\n")[0].trim()).slice(0, 80).join("");
+  const text = (x) => typeof x === "string" ? x : JSON.stringify(x);
+  if (objectJSON(v)) return v;
+  if (typeof v === "string") return head(v) ? { [head(v)]: v } : {};
+  const out = {};
+  if (!Array.isArray(v)) return out;
+  v.forEach((x, i) => {
+    if (x == null || x === "") return;
+    const o = objectJSON(x) ? x : null, words = o ? (o.question ?? o.title ?? o.text ?? o.decision) : x;
+    let key = o?.id ?? o?.key;
+    key = typeof key === "string" || typeof key === "number" ? String(key) : (typeof words === "string" && head(words)) || String(i + 1);
+    while (Object.hasOwn(out, key)) key += `·${i + 1}`;
+    out[key] = text(x);
+  });
+  return out;
+}
+
 export function pendingItems(r, cards = {}, pending = {}) {
   const items = [];
+  pending = pendingMap(pending);
   for (const [id, v] of Object.entries(r?.asks ?? {})) {
     if (!v || typeof v !== "object" || !["decision", "question"].includes(v.kind) || !v.title) continue;
     items.push({ id, kind: v.kind, title: String(v.title), context: v.context ? String(v.context) : "", card: v.card ?? null,

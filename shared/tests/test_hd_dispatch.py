@@ -930,6 +930,22 @@ class Asks(unittest.TestCase):
         self.assertEqual(st["decisions"], {"api-shape": "410（用户选定）", "card:b": "不做了"})
         self.assertEqual(st["pending_decisions"], {"db": "用哪个 PG 版本"})
 
+    def test_list_shaped_pending_decisions_are_listed_and_resolved(self):
+        """A main agent (e.g. Codex) that wrote pending_decisions as a list: ask --list shows each one under the
+        key the panel uses, and --resolve closes it."""
+        w = Env()
+        w.dispatch()
+        (w.run_dir / "state.json").write_text(json.dumps({"pending_decisions": [
+            "用 A 还是 B？\nA 快，B 稳", {"id": "keep", "question": "保留旧接口吗"}]}))
+        listed = w.hd("ask", "--run", str(w.run_dir), "--list").stdout
+        self.assertIn("ASK pending:用 A 还是 B？\tquestion", listed)
+        self.assertIn("ASK pending:keep\tquestion", listed)
+        kv = w.kv(w.hd("ask", "--run", str(w.run_dir), "--resolve", "pending:keep", "--decision", "保留"))
+        self.assertEqual(kv["FOUND"], "yes")
+        st = json.loads((w.run_dir / "state.json").read_text())
+        self.assertEqual(st["pending_decisions"], {"用 A 还是 B？": "用 A 还是 B？\nA 快，B 稳"})
+        self.assertEqual(w.kv(w.hd("ask", "--run", str(w.run_dir), "--list"))["OPEN"], "1")
+
     def test_wait_returns_when_the_person_answers(self):
         w = Env()
         w.dispatch()

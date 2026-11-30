@@ -190,3 +190,32 @@ test("formatting", () => {
   assert.equal(callSpend({ tokens: { input: 13_000_000, cached: 0, cache_write: 0, output: 500_000 }, commands: 101, files: 1 }), "13.5M tok · 101 条命令 · 1 个文件");
   assert.equal(callSpend(null), "");
 });
+
+// pending_decisions in every shape an agent writes: the panel's two readers (model.js pendingMap for "等你",
+// stats.js for the list under 需要你处理) and hd_dispatch.py (ask --list / --resolve) must give the same keys,
+// or a Task shows 等你 with nothing to answer.
+test("pending_decisions: model.js, stats.js and hd_dispatch.py read every shape with the same keys", async () => {
+  const { pendingMap } = await import("../cc-dispatch/mods/cc-dispatch/model.js");
+  const shapes = [
+    { db: "which PG" },
+    ["选 A 还是 B？\n细节", "要不要扩大范围", "选 A 还是 B？\n另一个", "", null],
+    [{ id: "pick", question: "用哪个方案", options: [{ key: "a", label: "A" }] }, { title: "保留旧接口吗" }, { key: 7, text: "x" }, { options: [] }, { id: true, question: "布尔 id" }],
+    "等你确认：要不要上线",
+    "   ",
+    42,
+  ];
+  const hd = join(import.meta.dirname, "../../shared/scripts/hd_dispatch.py");
+  for (const v of shapes) {
+    const { home, run, r } = fixture();
+    writeFileSync(join(run, "state.json"), JSON.stringify({ pending_decisions: v }));
+    const fromStats = Object.keys(stats(home, statsRequest([r])).pending[run] ?? {});
+    const fromHd = JSON.parse(execFileSync("python3", ["-c",
+      "import importlib.util,json,sys;s=importlib.util.spec_from_file_location('hd',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);print(json.dumps(list(m.pending_decisions({'pending_decisions':json.loads(sys.argv[2])}))))",
+      hd, JSON.stringify(v)], { encoding: "utf8" }));
+    const fromModel = Object.keys(pendingMap(v)).sort();
+    assert.deepEqual(fromStats.sort(), fromModel, JSON.stringify(v));
+    assert.deepEqual(fromHd.sort(), fromModel, JSON.stringify(v));
+  }
+  assert.deepEqual(Object.keys(pendingMap(shapes[1])), ["选 A 还是 B？", "要不要扩大范围", "选 A 还是 B？·3"]);
+  assert.deepEqual(Object.keys(pendingMap(shapes[2])).sort(), ["4", "7", "pick", "保留旧接口吗", "布尔 id"]);
+});

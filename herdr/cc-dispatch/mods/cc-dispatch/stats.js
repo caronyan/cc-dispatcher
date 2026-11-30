@@ -21,7 +21,7 @@
 //           "runs": {dir: {status: {card: status}, cards: {card: {status, title, note, result, parked_why, by,
 //                       depends_on}}, checks: n}},
 //           "finished": {dir: epoch s},   runs whose state.json the main agent marked "finished"
-//           "pending": {dir: {key: text}}} an older run's state.json pending_decisions (model.js pendingItems)
+//           "pending": {dir: {key: text}}} state.json pending_decisions, read as model.js pendingMap does
 // A dev run's cards come from its state.json tasks. Review calls (<card>-check-r<k>, "check": true) and the
 // survey are not cards to merge: they are counted in checks and left out, so they never sit in a stage.
 export const STATS_PY = String.raw`
@@ -242,6 +242,37 @@ for c in req.get("calls", []):
     s["files"] = len(names)
     out["calls"][c["key"]] = s
 
+# The same as hd_dispatch.py pending_decisions (herdr/tests/stats.test.mjs checks they agree).
+def pending_decisions(st: dict) -> dict:
+    """What waits on the person in state.json pending_decisions, as {key: text}. Older runs wrote a {key: text}
+    map; some agents write a list (texts, or objects with id/key and question/title/text) or one text instead.
+    The panel (model.js pendingMap, stats.js) reads it with the same keys."""
+    v = st.get("pending_decisions")
+    if isinstance(v, dict):
+        return v
+
+    def head(s: str) -> str:
+        return s.strip().split("\n")[0].strip()[:80]
+
+    if isinstance(v, str):
+        return {head(v): v} if head(v) else {}
+    out = {}
+    for i, x in enumerate(v if isinstance(v, list) else []):
+        if x is None or x == "":
+            continue
+        o = x if isinstance(x, dict) else None
+        words = next((o[k] for k in ("question", "title", "text", "decision") if o.get(k) is not None), None) if o else x
+        key = o.get("id") if o and o.get("id") is not None else (o.get("key") if o else None)
+        if isinstance(key, (str, int, float)) and not isinstance(key, bool):
+            key = str(key)
+        else:
+            key = (head(words) if isinstance(words, str) else "") or str(i + 1)
+        while key in out:
+            key += f"·{i + 1}"
+        out[key] = x if isinstance(x, str) else json.dumps(x, ensure_ascii=False)
+    return out
+
+
 for d in req.get("runs", []):
     try:
         state = json.load(open(os.path.join(d, "state.json")))
@@ -250,8 +281,8 @@ for d in req.get("runs", []):
         state = {}
     if state.get("finished"):  # the main agent marked the run done (herdr.md)
         out["finished"][d] = state["finished"]
-    pend = state.get("pending_decisions")
-    if isinstance(pend, dict) and pend:
+    pend = pending_decisions(state)
+    if pend:
         out["pending"][d] = {str(k): v if isinstance(v, str) else json.dumps(v, ensure_ascii=False) for k, v in pend.items()}
     tasks = state.get("tasks")
     if isinstance(tasks, dict) and tasks:
