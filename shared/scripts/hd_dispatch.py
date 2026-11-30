@@ -2361,11 +2361,34 @@ def require_task_depends(repo, topic, task):
         fail("task dependencies are not ready", failure="DEPENDS_PENDING", code=3)
 
 
-def add_topic_task(data, title, kind, detail="", depends_on=None, from_backlog=None, parent_task=None):
+def task_context(paths):
+    """Discussion files attached to a Task as its context: absolute paths of files that exist."""
+    out = []
+    for path in paths:
+        full = os.path.abspath(os.path.expanduser(path))
+        if not os.path.isfile(full):
+            fail(f"context file not found: {path}", failure="CONTEXT_MISSING", code=2)
+        if full not in out:
+            out.append(full)
+    return out
+
+
+def task_detail(task):
+    """What a started Task's agent is given: its detail, then the discussions attached to it to read first."""
+    detail, context = task.get("detail") or "", task.get("context") or []
+    if not context:
+        return detail
+    files = "\n".join(f"- {path}" for path in context)
+    return (f"{detail}\n\n" if detail else "") + (
+        "附带的讨论（用户导入的讨论记录，是这个 Task 的背景和上下文）：\n"
+        f"{files}\n开始前先读完；里面已定的背景、约束和结论照着用，和现在的代码或产出对不上的地方先告诉用户。")
+
+
+def add_topic_task(data, title, kind, detail="", depends_on=None, from_backlog=None, parent_task=None, context=None):
     tid = f"k{data['next_task']}"
     data["next_task"] += 1
     data["tasks"][tid] = {
-        "title": title, "kind": kind, "detail": detail, "depends_on": depends_on or [],
+        "title": title, "kind": kind, "detail": detail, "context": context or [], "depends_on": depends_on or [],
         "from_backlog": from_backlog, "parent_task": parent_task, "run": None, "agent": None,
         "request": None, "consumed_request": None, "summary_line": None, "artifact": None,
         "created_at": time.time(), "started_at": None, "finished_at": None, "end_event": None,
@@ -2559,7 +2582,8 @@ def cmd_topic_task(a):
         if a.topic_cmd == "task-add":
             if a.from_backlog:
                 topic_items(load_backlog(repo, a.topic), [a.from_backlog])
-            tid = add_topic_task(data, a.title, a.kind, a.detail, topic_ids(a.depends), a.from_backlog)
+            tid = add_topic_task(data, a.title, a.kind, a.detail, topic_ids(a.depends), a.from_backlog,
+                                 context=task_context(getattr(a, "context", None) or []))
         else:
             tid = a.task
             task = topic_task(data, tid, draft=True)
@@ -2576,6 +2600,11 @@ def cmd_topic_task(a):
                     if field in ("kind", "detail") and value != task.get(key):
                         task["request"] = None
                     task[key] = value
+                if getattr(a, "context", None) or getattr(a, "clear_context", False):
+                    context = task_context(a.context or [])
+                    if context != task.get("context", []):
+                        task["request"] = None
+                    task["context"] = context
                 for flag in ("add_depends", "remove_depends"):
                     value = getattr(a, flag, None)
                     if value is not None:
@@ -2782,7 +2811,7 @@ def bind_topic_run(repo, topic_id, task_id, data, run, request_id, agent, kind):
     write_json(state_path, state)
     if not (topic_dir(repo, topic_id) / "backlog.json").exists():
         save_backlog(repo, topic_id, {"next_item": 1, "items": []})
-    out(topic=topic_id, task=task_id, detail=json.dumps(task["detail"], ensure_ascii=False))
+    out(topic=topic_id, task=task_id, detail=json.dumps(task_detail(task), ensure_ascii=False))
 
 
 def cmd_topic_start(a):
@@ -4899,6 +4928,10 @@ def register_topic_parser(sub):
             c.add_argument("--title", required=name == "task-add")
             c.add_argument("--kind", choices=TOPIC_KINDS, required=name == "task-add")
             c.add_argument("--detail", default="" if name == "task-add" else None)
+            # A discussion file this Task's agent reads first (repeatable); on task-edit the list replaces the old one.
+            c.add_argument("--context", action="append", default=[])
+            if name == "task-edit":
+                c.add_argument("--clear-context", action="store_true")
             deps = c.add_mutually_exclusive_group()
             deps.add_argument("--depends", default="" if name == "task-add" else None)
             if name == "task-edit":

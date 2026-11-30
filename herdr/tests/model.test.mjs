@@ -1,9 +1,10 @@
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import * as bgModule from "../cc-dispatch/mods/cc-dispatch/bg.js";
 import * as statsModule from "../cc-dispatch/mods/cc-dispatch/stats.js";
 import {
-  orderTopics, runCards,
+  statsKey, discussionPreview, orderTopics, runCards,
   SEP, parseMetaDump, runDirOf, repoOf, kindOf, runRoots, buildCall, callNeed, buildRuns,
   summary, callDetail, runSpace, splitBySpace, callStage, runStage, stageSummary, groupByStage, SETTLED, cardCounts, ago, handoffAsk, handoffText, prettyReport, taskPath, timelineMarkdown, eventWords,
   CONTROL_SEP, parseControls, controlOps, controlBanner, quotaAgent, runQuotaAgent, quotaView, runParent, activeRuns, callTags,
@@ -195,7 +196,7 @@ test("a Task stays abandoned when its bound run directory is missing", () => {
 });
 
 test("Task abandonment controls and confirmation follow the command contract", async (t) => {
-  const { readFileSync } = await import("node:fs");
+
   const { default: vm } = await import("node:vm");
   const model = await import("../cc-dispatch/mods/cc-dispatch/model.js");
   const node = () => {
@@ -1317,7 +1318,7 @@ test("a Task or Topic spins only while work runs; a Task whose helpers all settl
   for (const card of ["merged", "done", "parked"]) assert.ok(FINISHING_STAGES.has(runStage([callStage(c({}), card)])), card);
   assert.ok(!FINISHING_STAGES.has(runStage([callStage(c({}), "merged"), callStage(c({}), "accepting")])));
   assert.ok(!FINISHING_STAGES.has(runStage([callStage(c({}), "merged"), callStage(c({ state: "live", status: "working" }), "running")])));
-  const { readFileSync } = await import("node:fs");
+
   const main = readFileSync(new URL("../cc-dispatch/mods/cc-dispatch/main.js", import.meta.url), "utf8");
   assert.match(main, /FINISHING_STAGES\.has\(top\) \? "finishing" : top/, "main.js: taskStage must turn a fully settled unfinished run into 待收尾");
   assert.match(main, /const running = Boolean\(r\) && group === "active" && stage === "working";/, "main.js: the Task row spins only on its own running stage");
@@ -1350,3 +1351,39 @@ test("Tasks follow the timeline: by start, drafts last; a finished Task suggests
   assert.match(next.detail, /^输入：\/repo\/plan\.md\n接 k1（research）「k1」，结论：方案定了\n审查这份方案。$/);
 });
 
+
+test("an ended run's cards are read again when its state.json or calls change, not only after switching repository", () => {
+  const r = { dir: "/r/.cc-dispatch/dev-1", calls: [{ call: "T1", round: 1, report: null }] };
+  const state = { tasks: { T1: { status: "running" } } };
+  assert.equal(statsKey(r, state), statsKey(r, JSON.parse(JSON.stringify(state))));
+  assert.notEqual(statsKey(r, state), statsKey(r, { tasks: { T1: { status: "merged" } } }));
+  assert.notEqual(statsKey(r, state), statsKey({ ...r, calls: [{ call: "T1", round: 2, report: null }] }, state));
+  assert.notEqual(statsKey(r, state), statsKey({ ...r, calls: [...r.calls, { call: "T2", round: 1 }] }, state));
+  const main = readFileSync(new URL("../cc-dispatch/mods/cc-dispatch/main.js", import.meta.url), "utf8");
+  const body = main.slice(main.indexOf("  refreshStats(cx, files, token) {"), main.indexOf("  refreshQuota("));
+  assert.match(body, /statsKey\(r, this\.states\[r\.dir\]\)/, "refreshStats must re-read a run whose statsKey changed (model.js statsKey)");
+  assert.doesNotMatch(body, /statsFor\.add\(/, "ended runs must not be cached for good: key the cache by statsKey");
+});
+
+test("adding a Topic, a Task or a backlog item shows a row with a spinner until the panel reads it back", () => {
+  const main = readFileSync(new URL("../cc-dispatch/mods/cc-dispatch/main.js", import.meta.url), "utf8");
+  const submit = main.slice(main.indexOf("    const submit = (_e, cx) => {\n      if (this.sending || !ready) return;"), main.indexOf("  renderAbandon("));
+  for (const what of ['beginAdd("topic"', 'beginAdd("backlog"', 'beginAdd("task"']) assert.ok(submit.includes(what), `form submit must call ${what}`);
+  assert.match(submit, /endOp\(op, true\)/); assert.match(submit, /endOp\(op, false\)/);
+  for (const where of ['addingRows(t, "task", topic.id)', 'addingRows(t, "backlog", topic.id)', 'addingRows(t, "topic")']) assert.ok(main.includes(where), `panel must draw ${where}`);
+});
+
+test("a discussion picked in the new-Task dialog shows its size and headings, is copied into the Topic and saved with the draft", () => {
+  const p = discussionPreview("# 背景\n正文\n\n## 当前方案\n" + "x".repeat(1200) + "\n### 未定\n");
+  assert.deepEqual(p.lines, ["背景", "当前方案", "未定"]);
+  assert.equal(p.more, false);
+  assert.match(p.size, /^7 行 · 1\.\dk 字$/);
+  assert.deepEqual(discussionPreview("a\n\nb\nc", 2).lines, ["a", "b"]);
+  assert.equal(discussionPreview("a\nb\nc", 2).more, true);
+  const main = readFileSync(new URL("../cc-dispatch/mods/cc-dispatch/main.js", import.meta.url), "utf8");
+  assert.ok(main.includes('if (role === "task") body.child(this.renderAttached(t, p));'), "new and draft Task dialogs offer 导入讨论");
+  const submit = main.slice(main.indexOf('          } else if (role === "task") {'), main.indexOf('          } else {\n            // A next step'));
+  assert.match(submit, /IMPORT_SCRIPT/, "a picked file is copied into the Topic folder before the draft is saved");
+  assert.match(submit, /--context=\$\{path\}/);
+  assert.match(submit, /--clear-context/);
+});

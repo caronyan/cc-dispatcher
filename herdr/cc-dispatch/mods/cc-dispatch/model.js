@@ -570,6 +570,7 @@ export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
         && (!dir || parentOf(r.dir) === parentOf(parentOf(dir)))) ?? null;
       const task = {
         id, title: t.title ?? id, kind: t.kind ?? run?.kind ?? "dev", detail: t.detail ?? "",
+        context: Array.isArray(t.context) ? t.context.filter((x) => typeof x === "string") : [],
         dependsOn: Array.isArray(t.depends_on) ? [...t.depends_on] : [], parentTask: t.parent_task ?? null,
         fromBacklog: t.from_backlog ?? null, run,
         runDir: run?.dir ?? (t.run && dir ? `${parentOf(parentOf(dir))}/${t.run}` : t.run ?? null), agent: t.agent ?? null,
@@ -1793,6 +1794,12 @@ export function quotaAgent(name) {
  * → Set of run dirs. buildRuns sets each run's `live` from it.
  */
 /**
+ * What a run's spend and cards (stats.js) are read from, as one string: when it changes, an ended run is read
+ * again. Its state.json (cards, finished, pending decisions) and its helper calls with their rounds.
+ */
+export const statsKey = (r, state) => JSON.stringify([state ?? null, (r.calls ?? []).map((c) => [c.call, c.round ?? null, c.report ?? null])]);
+
+/**
  * The subscription a run's main agent uses right now: what its terminal runs (herdr's program key, else
  * its argv), else what hd_dispatch.py recorded at dispatch or adopt. null when it is neither.
  */
@@ -1958,6 +1965,19 @@ export const discussionName = (task) => `${String(task.title ?? task.id).replace
 /** Where an imported discussion is kept: <topic folder>/imports/<task>-<time>-<file name>. */
 export const importPath = (dir, task, file, now = Date.now()) =>
   `${dir}/imports/${task.id}-${new Date(now).toISOString().replace(/[-:]/g, "").slice(0, 15)}-${baseName(file)}`;
+
+/**
+ * What the new-Task dialog shows of a discussion file before it is attached: its size, and its headings
+ * (else its first lines), at most `max` of them.
+ */
+export function discussionPreview(text, max = 5) {
+  const lines = String(text ?? "").split("\n"), filled = lines.map((l) => l.trim()).filter(Boolean);
+  const headings = filled.filter((l) => /^#{1,3}\s/.test(l)).map((l) => l.replace(/^#+\s*/, ""));
+  const pick = (headings.length ? headings : filled).slice(0, max).map((l) => l.length > 80 ? `${l.slice(0, 80)}…` : l);
+  const chars = String(text ?? "").length;
+  return { lines: pick, more: (headings.length || filled.length) > max,
+    size: `${lines.length} 行 · ${chars >= 1000 ? `${(chars / 1000).toFixed(1)}k` : chars} 字` };
+}
 
 /** The note asking the Topic's main agent to write the Task's discussion to `path`. */
 export const exportNote = (task, path) => [

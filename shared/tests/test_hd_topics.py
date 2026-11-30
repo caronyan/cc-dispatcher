@@ -121,7 +121,7 @@ class Topics(unittest.TestCase):
         self.assertEqual(tasks[k1]["from_backlog"], b1)
         self.assertEqual((tasks[k2]["title"], tasks[k2]["kind"], tasks[k2]["detail"], tasks[k2]["depends_on"]),
                          ("Second", "test", "Changed", [k1]))
-        self.assertEqual(set(tasks[k1]), {"title", "kind", "detail", "depends_on", "from_backlog",
+        self.assertEqual(set(tasks[k1]), {"title", "kind", "detail", "context", "depends_on", "from_backlog",
                                          "parent_task", "run", "agent", "request", "consumed_request",
                                          "summary_line", "artifact", "created_at", "started_at", "finished_at",
                                          "end_event"})
@@ -152,6 +152,27 @@ class Topics(unittest.TestCase):
             self.command("task-edit", "--topic", topic, "--task", task, flag, value)
             self.assertIsNone(self.data(topic)["tasks"][task]["request"])
             self.request(topic, task)
+
+    def test_task_context_is_kept_with_the_draft_and_given_to_its_agent_at_start(self):
+        topic = self.init()
+        imported = self.w.root / "讨论.md"
+        imported.write_text("# 方案\n", encoding="utf-8")
+        missing = self.command("task-add", "--topic", topic, "--title", "T", "--kind", "dev",
+                               "--context", str(self.w.root / "gone.md"), code=2)
+        self.assertEqual(missing["FAILURE"], "CONTEXT_MISSING")
+        task = self.task(topic, detail="Do it", context=str(imported))
+        self.assertEqual(self.data(topic)["tasks"][task]["context"], [str(imported.resolve())])
+        self.request(topic, task)
+        self.command("task-edit", "--topic", topic, "--task", task, "--context", str(imported))
+        self.assertIsNotNone(self.data(topic)["tasks"][task]["request"], "an unchanged list keeps the request")
+        self.command("task-edit", "--topic", topic, "--task", task, "--clear-context")
+        self.assertEqual(self.data(topic)["tasks"][task]["context"], [])
+        self.assertIsNone(self.data(topic)["tasks"][task]["request"], "changing the discussions withdraws the request")
+        self.command("task-edit", "--topic", topic, "--task", task, "--context", str(imported))
+        detail = json.loads(self.start(topic, task)["DETAIL"])
+        self.assertTrue(detail.startswith("Do it\n\n"), detail)
+        self.assertIn(str(imported.resolve()), detail)
+        self.assertIn("开始前先读完", detail)
 
     def test_backlog_edit_invalidates_request_and_returns_to_open(self):
         topic = self.init()

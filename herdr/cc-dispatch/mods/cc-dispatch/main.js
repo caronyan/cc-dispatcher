@@ -4,7 +4,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import { exec, hc, run, spaces, agents, terminals, panes, focused, theme, settings, layout, openOverlay, closeOverlay, readTextFile, knownAgents, checking, notify, props as blockProps } from "herdr";
-import { callTags, callStage, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, takeoverPrompt, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, exportNote, importNote, discussionNotice } from "./model.js";
+import { statsKey, callTags, callStage, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, takeoverPrompt, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice } from "./model.js";
 import { findRepo, knownRoots, loadRuns, loadReport, loadTasks, loadDiff, loadEvents, loadStopReport, loadHandoff, loadHandoffPrompt, controlRun, handOver, earlierReports, loadStats, loadBg, loadOutput, loadLive, loadQuota, archiveRun, saveAnswer, topicCmd, loadSummary } from "./loader.js";
 import { assignTasks, bgView, bgSummary, liveMarkdown, BG_MORE } from "./bg.js";
 import { topicTotals, callSpend, fmtTok, fmtDur } from "./stats.js";
@@ -57,8 +57,18 @@ const discussionBusy = new Set();
 // How long a system file dialog may stay open (exec's longest).
 const DIALOG_WAIT = 600_000;
 const PENDING_WORDS = { pause: "正在暂停…", resume: "正在继续…", stop: "正在终止…", retire: "正在收尾…", archive: "正在归档…",
-  unarchive: "正在取消归档…", delete: "正在删除…", "task-rm": "正在删除…", "backlog-rm": "正在删除…", request: "正在提交…", abandon: "正在放弃…" };
+  unarchive: "正在取消归档…", delete: "正在删除…", save: "正在保存…", "task-rm": "正在删除…", "backlog-rm": "正在删除…", request: "正在提交…", abandon: "正在放弃…" };
 const beginOp = (key, op) => { pendingOps.set(key, { label: PENDING_WORDS[op] ?? "处理中…", doneAt: null }); pendingVersion++; };
+// Something new being added from a dialog (a Topic, a Task draft, a backlog item): a row with a spinner
+// stands where it will appear until the panel has read it back.
+const ADD_WORDS = { topic: "正在新建 Topic", task: "正在添加 Task", backlog: "正在添加 backlog" };
+let addSeq = 0;
+const beginAdd = (what, topic, text) => {
+  const key = `new:${++addSeq}`;
+  pendingOps.set(key, { label: ADD_WORDS[what], doneAt: null, adding: { what, topic, text } });
+  pendingVersion++;
+  return key;
+};
 const endOp = (key, ok) => {
   const p = pendingOps.get(key);
   if (!ok || !p) pendingOps.delete(key); else p.doneAt = Date.now();
@@ -398,13 +408,21 @@ export default class Dispatch extends View {
       this.backlogBox = field(p.item?.text, 8, "记录想法或待办，可以写多行");
       this.programs = p.programs ?? []; this.programsAt = 0; this.programsBusy = false;
       this.pick = p.ownerLive ? "owner" : null;
+      // Discussions attached to the Task: { path } kept in the Topic folder, or { source } picked but not yet copied.
+      this.attached = (p.task?.context ?? []).map((path) => ({ path, name: baseName(path), preview: null }));
+      this.picking = false;
+      const files = io(p.on ?? null);
+      for (const a of this.attached) cx.spawn(async (cx) => {
+        const text = await files.readText(a.path);
+        a.preview = text == null ? { lines: [], size: "文件已不在" } : discussionPreview(text); cx.notify();
+      });
       if (this.role === "dispatch") this.refreshPrograms(cx, p.on ?? null);
       return;
     }
     if (this.role !== "panel") return;
     this.runs = []; this.topics = []; this.states = {}; this.error = null; this.repo = null; this.on = null; this.ctxKey = null; this.place = null; this.liveKey = null;
     this.open = null; this.fold = new Map(); this.groupFold = new Map(); this.bgMore = new Map(); this.showOld = false; this.showArchived = false; this.loading = false; this.token = 0; this.lastAgent = null;
-    this.stats = { calls: {}, runs: {}, finished: {}, pending: {} }; this.statsFor = new Set(); this.statsBusy = false;
+    this.stats = { calls: {}, runs: {}, finished: {}, pending: {} }; this.statsFor = new Map(); this.statsBusy = false;
     this.bg = { runs: {}, sessions: {} };
     this.quota = {}; // agent -> { q, at, busy }
     this.programs = []; this.programsAt = 0; this.programsBusy = false;
@@ -461,7 +479,7 @@ export default class Dispatch extends View {
   // A new repo: forget what was read and opened for the last one.
   startOver() {
     this.open = null; this.error = null; this.statsError = null;
-    this.stats = { calls: {}, runs: {}, finished: {}, pending: {} }; this.statsFor = new Set(); this.bg = { runs: {}, sessions: {} }; this.quota = {};
+    this.stats = { calls: {}, runs: {}, finished: {}, pending: {} }; this.statsFor = new Map(); this.bg = { runs: {}, sessions: {} }; this.quota = {};
     this.programs = []; this.programsAt = 0; this.programsBusy = false;
     this.fold.clear(); this.groupFold.clear(); this.bgMore.clear(); this.showOld = false; this.showArchived = false; this.lastAgent = null;
   }
@@ -534,10 +552,11 @@ export default class Dispatch extends View {
   }
 
   // Spend and the main agent's background tasks, a slower read than meta.json: live runs (model.js
-  // activeRuns: helpers or main agent still going) every poll, ended runs once (they no longer change).
+  // activeRuns: helpers or main agent still going) every poll, other runs when their state.json or calls change.
   refreshStats(cx, files, token) {
     if (this.statsBusy) return;
-    const want = this.runs.filter((r) => r.live || !this.statsFor.has(r.dir));
+    const keys = new Map(this.runs.map((r) => [r.dir, statsKey(r, this.states[r.dir])]));
+    const want = this.runs.filter((r) => r.live || this.statsFor.get(r.dir) !== keys.get(r.dir));
     if (!want.length) return;
     this.statsBusy = true;
     cx.spawn(async (cx) => {
@@ -552,7 +571,7 @@ export default class Dispatch extends View {
         if (s.error) return;
         Object.assign(this.stats.calls, s.calls); Object.assign(this.stats.runs, s.runs); Object.assign(this.stats.finished, s.finished ?? {});
         for (const r of want) this.stats.pending[r.dir] = s.pending?.[r.dir] ?? {};
-        for (const r of want) if (!r.live) this.statsFor.add(r.dir);
+        for (const r of want) this.statsFor.set(r.dir, keys.get(r.dir));
       } finally {
         if (token === this.token) { this.statsBusy = false; cx.notify(); }
       }
@@ -679,7 +698,7 @@ export default class Dispatch extends View {
   // Forms only need serializable metadata; render/group/summary keep the original model objects.
   topicProps(topic) {
     return topic ? { id: topic.id, title: topic.title, implicit: topic.implicit, archived: topic.archived, pausedAt: topic.pausedAt,
-      deleting: topic.deleting, follows: topic.follows ?? [], messages: topic.messages,
+      deleting: topic.deleting, follows: topic.follows ?? [], messages: topic.messages, dir: topicDir(topic),
       owner: topic.owner, tasks: topic.tasks.map((task) => ({ id: task.id, title: task.title, run: task.runDir, dependsOn: [...(task.dependsOn ?? [])] })),
       runs: topic.runs.map((r) => ({ id: r.id, dir: r.dir, hd: r.hd })) } : null;
   }
@@ -698,7 +717,7 @@ export default class Dispatch extends View {
 
   openForm(role, topic, extra = {}) {
     const ownerLive = Boolean(topic?.owner?.terminal) && (agents() ?? []).some((a) => a.address === topic.owner.terminal);
-    openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 560, height: role === "dispatch" ? 760 : role === "task" ? 640 : role === "abandon" ? 500 : 430,
+    openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 560, height: role === "dispatch" ? 760 : role === "task" ? 720 : role === "abandon" ? 500 : 430,
       props: { role, topic: this.topicProps(topic), repo: this.topicRepo(topic), hd: this.topicHD(topic),
         on: this.ctx?.on ?? null, space: (spaces() ?? []).find((s) => s.active)?.id,
         ownerLive, programs: this.programs, ...extra } });
@@ -752,7 +771,8 @@ export default class Dispatch extends View {
     const done = () => { body.children(items); this.scrollToJump(cx); return this.renderOthers(t, body, others); };
     const { mine, others } = this.split();
     if (this.error) items.push(note(t, this.error, t.ansi1).mt(8));
-    if (!mine.length) {
+    items.push(...this.addingRows(t, "topic").map((row) => row.mt(8).rounded(8).border_1().border_color(t.border)));
+    if (!mine.length && !this.addingRows(t, "topic").length) {
       items.push(v_flex().mt(8).p(8).gap(6)
         .child(note(t, this.repo ? `${baseName(this.repo)} 里还没有 Topic。` : "打开一个空间，就能看到它的 Topic。", t.foreground))
         .child(note(t, "新建 Topic 后添加 Task 草稿，或用 cc-herdr-dispatch 系列 skill 开始工作。历史运行也会显示在这里。")));
@@ -875,6 +895,7 @@ export default class Dispatch extends View {
         this.anchors.set(`${topic.id}|${task.id}`, items.length + parts.length);
         parts.push(this.renderTask(t, topic, task, this.assigned));
       }
+      parts.push(...this.addingRows(t, "task", topic.id));
       if (!topic.implicit && !topic.archived && !topic.deleting) parts.push(h_flex().px(12).py(8)
         .child(action(`add-task-${topic.id}`, "+ Task", "task", t, () => this.openForm("task", topic), { color: t.accent })));
       if (!topic.implicit) parts.push(this.renderBacklog(t, topic));
@@ -1115,6 +1136,7 @@ export default class Dispatch extends View {
         .child(div().flex_1().text_size(S().label).text_color(t.muted).child(`backlog · ${topic.backlog.length} 条`))
         .when(editable, (el) => el.child(action(`add-${key}`, "+ 添加", "task", t,
           (_e, cx) => { cx.stop_propagation(); this.openForm("backlog", topic); }))));
+    box.children(this.addingRows(t, "backlog", topic.id));
     if (folded) return box;
     box.children(topic.backlog.map((item) => {
       const state = item.status === "refining" ? "细化中" : item.status === "refined" ? "已细化" : "待细化";
@@ -1141,6 +1163,15 @@ export default class Dispatch extends View {
     }));
     if (!topic.backlog.length) box.child(note(t, "先记下想法，再交给主 agent 细化成 Task 草稿。").px(12).py(8));
     return box;
+  }
+
+  // Rows for what is being added (beginAdd): a spinner and the new item's text.
+  addingRows(t, what, topic = null) {
+    return [...pendingOps.entries()].filter(([, op]) => op.adding?.what === what && op.adding.topic === topic)
+      .map(([key, op]) => h_flex().id(`adding-${key}`).px(12).py(7).gap(7).items_center()
+        .child(icon("ring", 11, t.muted).spin(900))
+        .child(div().flex_1().min_w(0).truncate().tooltip(op.adding.text).text_size(S().small).text_color(t.muted).child(op.adding.text.split("\n")[0]))
+        .child(div().flex_none().text_size(S().label).text_color(t.muted).child(`${op.label}…`)));
   }
 
   // What is under way on a Topic, a Task or a backlog item, from a manual operation: its { label }, or null.
@@ -2167,7 +2198,9 @@ export default class Dispatch extends View {
       else body.child(note(t, `${task.id} · ${task.title}`, t.foreground));
       if (p.next) body.child(note(t, `接 ${p.next.from}：派发时新建这个 Task，并记为接在 ${p.next.from} 之后。`));
       body.child(kinds).child(editor("说明", "task-detail", this.detailBox, role === "dispatch" ? 100 : 130));
-      if (role === "task" && task?.request) body.child(note(t, "修改职责或说明会撤销当前派发请求。", t.ansi3));
+      if (role === "task") body.child(this.renderAttached(t, p));
+      else if (task?.context?.length) body.child(note(t, `附带讨论：${task.context.map(baseName).join("、")} · 派发后执行的 agent 先读它`));
+      if (role === "task" && task?.request) body.child(note(t, "修改职责、说明或附带的讨论会撤销当前派发请求。", t.ansi3));
       if (role === "dispatch") {
         if (p.dependencyHint) body.child(note(t, p.dependencyHint, t.ansi3));
         body.child(note(t, "执行者", t.foreground));
@@ -2186,6 +2219,11 @@ export default class Dispatch extends View {
       if (this.sending || !ready) return;
       this.sending = true; this.failed = null; cx.notify();
       const files = io(p.on ?? null);
+      // The panel shows the addition (or the saving) at once, not when its next read finds it.
+      const op = role === "newtopic" ? beginAdd("topic", null, title)
+        : role === "backlog" ? p.item ? (beginOp(`item:${topic.id}|${p.item.id}`, "save"), `item:${topic.id}|${p.item.id}`) : beginAdd("backlog", topic.id, text)
+        : role === "task" && !task || p.next ? beginAdd("task", topic.id, title)
+        : (beginOp(`task:${topic.id}|${task.id}`, role === "dispatch" ? "request" : "save"), `task:${topic.id}|${task.id}`);
       cx.spawn(async (cx) => {
         try {
           const invoke = async (op, args = []) => {
@@ -2198,7 +2236,19 @@ export default class Dispatch extends View {
           } else if (role === "backlog") {
             await invoke(p.item ? "backlog-edit" : "backlog-add", [...(p.item ? ["--item", p.item.id] : []), `--text=${text}`]);
           } else if (role === "task") {
-            await invoke(task ? "task-edit" : "task-add", [...(task ? ["--task", task.id] : []), `--title=${title}`, "--kind", this.kind, `--detail=${detail}`]);
+            // Picked discussions are copied into the Topic folder first, where a removed drive cannot take them.
+            const dir = topicDir(topic), paths = [];
+            for (const a of this.attached) {
+              if (a.path) { paths.push(a.path); continue; }
+              const ref = importPath(dir, task ?? { id: "new" }, a.source);
+              const copy = await files.sh(IMPORT_SCRIPT, [`${dir}/imports`, a.source, ref]);
+              if (copy.code !== 0) throw new Error(`导入讨论失败：${(copy.stderr ?? "").trim() || "无法复制文件"}`);
+              Object.assign(a, { path: ref, source: null });
+              paths.push(ref);
+            }
+            const changed = JSON.stringify(paths) !== JSON.stringify(task?.context ?? []);
+            const context = changed ? paths.length ? paths.map((path) => `--context=${path}`) : task ? ["--clear-context"] : [] : [];
+            await invoke(task ? "task-edit" : "task-add", [...(task ? ["--task", task.id] : []), `--title=${title}`, "--kind", this.kind, `--detail=${detail}`, ...context]);
           } else {
             // A next step is written as a new Task following the finished one, then dispatched like any draft.
             const id = p.next ? outputValue(await invoke("task-add", [`--title=${title}`, "--kind", this.kind, `--detail=${detail}`, "--depends", p.next.from]), "TASK")
@@ -2216,8 +2266,10 @@ export default class Dispatch extends View {
               run("tab.new", { space: p.space, folder: p.repo, argv: program.run, task: message });
             }
           }
+          endOp(op, true);
           close();
         } catch (e) {
+          endOp(op, false);
           this.failed = String(e?.message ?? e); this.sending = false; cx.notify();
         }
       });
@@ -2230,6 +2282,43 @@ export default class Dispatch extends View {
       dialogButton("cancel", "取消", t, close),
       dialogButton("go", this.sending ? "处理中…" : label, t, submit, "primary", ready && !this.sending),
     ], close);
+  }
+
+  // The new-Task (or draft) dialog's discussions: each with its size and headings, and 导入讨论 to add one.
+  renderAttached(t, p) {
+    const pick = (_e, cx) => {
+      if (this.picking || this.sending) return;
+      this.picking = true; this.failed = null; cx.notify();
+      const files = io(p.on ?? null);
+      cx.spawn(async (cx) => {
+        try {
+          const picked = await files.sh(OPEN_SCRIPT, ["选择要导入的讨论文件"], DIALOG_WAIT);
+          const source = picked.code === 0 ? (picked.stdout ?? "").trim() : "";
+          if (!source || this.attached.some((a) => a.source === source)) return;
+          const text = await files.readText(source);
+          if (text == null) { this.failed = `读不到 ${baseName(source)}，请选一份文本文件（如 .md）。`; return; }
+          this.attached.push({ source, name: baseName(source), preview: discussionPreview(text) });
+        } finally {
+          this.picking = false; cx.notify();
+        }
+      });
+    };
+    const box = v_flex().flex_none().gap(6)
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_1().text_size(S().small).text_color(t.foreground).child("附带的讨论"))
+        .child(action("attach-discussion", this.picking ? "正在选择…" : "导入讨论", "download", t, pick,
+          { enabled: !this.picking && !this.sending })));
+    if (!this.attached.length) return box.child(note(t, "可导入在别处整理的讨论文件，派发时执行这个 Task 的 agent 会先读它。"));
+    return box.children(this.attached.map((a, i) => v_flex().id(`attached-${i}`).flex_none().px(10).py(8).gap(4).rounded(6).border_1().border_color(t.border)
+      .child(h_flex().gap(8).items_center()
+        .child(icon("file", 12, t.muted))
+        .child(div().flex_1().min_w(0).truncate().tooltip(a.path ?? a.source).text_size(S().small).child(a.name))
+        .when(Boolean(a.preview), (el) => el.child(div().flex_none().text_size(S().label).text_color(t.muted).child(a.preview.size)))
+        .child(h_flex().id(`detach-${i}`).size(20).flex_none().justify_center().items_center().rounded(4).cursor_pointer()
+          .hover((s) => s.bg(t.hover)).tooltip("不附带这份讨论")
+          .on_click((_e, cx) => { this.attached.splice(i, 1); cx.notify(); }).child(icon("close", 11, t.muted))))
+      .children((a.preview?.lines ?? []).map((line) => div().truncate().tooltip(line).text_size(S().label).text_color(t.muted).child(line)))
+      .when(Boolean(a.preview?.more), (el) => el.child(div().text_size(S().label).text_color(t.muted).child("…")))));
   }
 
   renderAbandon(t, p, close, extra = null) {

@@ -64,7 +64,7 @@ Topic 是一个问题或目标，Task 是其中一次 skill 工作（`research`�
 
 绑定成功后，先运行一次 `python3 $HD topic peers --run "$RD"`，发现同仓库未归档、未删除的 Topic 及其负责人、Task、结论与产物；`topic list` 仍只用于从本终端名下选择 Topic。涉及其他 Topic 时按下面「跨 Topic 协同」处理。
 
-- 带 `--topic <id> --task <tid> [--request <rid>]`：核对请求、Task 的 kind 与运行目录类型，再绑定。成功输出 `TOPIC=`、`TASK=`、`DETAIL=`；`DETAIL` 是 JSON 编码的 Task 说明，按 JSON 解码后作为本次需求，照常保留对应 skill 的范围核对和用户确认点（含 dev 派卡前的确认）。
+- 带 `--topic <id> --task <tid> [--request <rid>]`：核对请求、Task 的 kind 与运行目录类型，再绑定。成功输出 `TOPIC=`、`TASK=`、`DETAIL=`；`DETAIL` 是 JSON 编码的 Task 说明，按 JSON 解码后作为本次需求（Task 附带了导入的讨论时，末尾列出这些文件，开始前先读完，作为背景与上下文），照常保留对应 skill 的范围核对和用户确认点（含 dev 派卡前的确认）。
 - 只有 `--parent <父运行目录>` 时，父运行的控制终端、Topic 负责人或用户可在同一 Topic 启动子运行。新 Task 的 `parent_task` 指向父 Task。
 - 只有 `--topic <id>` 时，由 Topic 负责人或用户在该 Topic 建新 Task 并绑定。用户在 herdr 外创建 Topic 时可用 `--owner` 指定负责人。Topic 尚无负责人时，首个在 herdr 中成功启动工作的终端成为负责人。
 - **归到哪个 Topic**：`--topic`、`--task`、`--parent` 都没收到（用户直接手动启动 skill）时，先运行 `python3 $HD topic list`，列出本终端名下未归档的 Topic 及其 Task（`TOPIC <id>\t<标题>`，下面每行 `<task>\t<kind>\t<运行目录>\t<标题>\t<结论>`）。本次对象来自其中某个 Topic 时（例如要审查的提交、要修的问题、要测的改动出自该 Topic 某个 Task 的运行），带 `--topic <id>` 启动；拿不准就看那几个运行目录里的产物再定。都对不上才新建。开场跟用户说一句归到了哪个 Topic（或新建了 Topic）。
