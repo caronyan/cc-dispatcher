@@ -80,7 +80,7 @@ test("panel text keeps technical nouns in English", async () => {
       Object.keys(banned).filter((w) => line.includes(w)).map((w) => `${f}:${i + 1} 用了「${w}」，改写成 ${banned[w]}`)));
   assert.deepEqual(hits, []);
   const main = readFileSync(new URL("main.js", dir), "utf8");
-  for (const word of ["新建 Topic", "新建 Task 草稿", "派发 Task", "当前主 agent", "主 agent 已离线",
+  for (const word of ["新建 Topic", "新建 Task 草稿", "派发 Task", "负责人（", "负责人已不在",
     "已排队", "已送达", "改派…", "撤销", "重发", "细化中", "已细化", "摘要", "受影响的 Task", "个 agent 在干活", "项等你"]) {
     assert.ok(main.includes(word), `面板缺少中文文案：${word}`);
   }

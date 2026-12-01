@@ -552,7 +552,7 @@ export function buildRuns(entries, terminals, controls = {}, archived = {}, asks
 const epochMs = (at) => at == null ? null : (Number(at) || 0) * 1000;
 const requestView = (r) => objectJSON(r) ? {
   id: r.id, type: r.type, target: r.target, agent: r.agent ?? null,
-  at: epochMs(r.at) ?? 0, deliveredAt: epochMs(r.delivered_at),
+  at: epochMs(r.at) ?? 0, deliveredAt: epochMs(r.delivered_at), deliveredTo: r.delivered_to ?? null,
 } : null;
 
 /** Explicit Topics and historical, single-run Topics share the same panel shape. */
@@ -563,6 +563,9 @@ export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
     const topic = {
       id: raw.id, title: raw.title ?? raw.id, implicit: false, archived: epochMs(raw.archived),
       pausedAt: epochMs(raw.paused_at), deleting: Boolean(raw.deleting), owner: raw.owner ?? null,
+      ownerChanges: Array.isArray(raw.owner_changes) ? raw.owner_changes.filter(objectJSON) : [],
+      ownerNotes: objectJSON(raw.owner_notes) ? raw.owner_notes : null,
+      imported: objectJSON(raw.imported) ? raw.imported : null,
       createdAt: epochMs(raw.created_at) ?? 0, tasks: [], backlog: [], runs: [], updatedAt: 0,
       follows: Array.isArray(raw.follows) ? raw.follows.filter((id) => typeof id === "string") : [],
       messages: { unacked: 0, openIn: 0, answersUnacked: 0, openOut: 0 },
@@ -617,6 +620,7 @@ export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
       id: `run:${baseName(run.dir)}`, title: baseName(run.dir), implicit: true,
       archived: run.archived ?? null, pausedAt: run.control?.state === "paused" ? epochMs(run.control.at) : null,
       deleting: false, owner: null, createdAt: run.startedAt || 0, tasks: [task], backlog: [], runs: [run], updatedAt: 0,
+      ownerChanges: [], ownerNotes: null, imported: null,
       follows: [], messages: { unacked: 0, openIn: 0, answersUnacked: 0, openOut: 0 },
       approvals: parseApprovals(null),
     });
@@ -638,6 +642,8 @@ export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
     }
     for (const task of topic.tasks) task.group = taskGroup(task, topic);
     topic.updatedAt = Math.max(topic.createdAt, topic.archived || 0, topic.pausedAt || 0, lastMessageAt,
+      epochMs(topic.ownerNotes?.at) || 0, epochMs(topic.imported?.at) || 0,
+      ...topic.ownerChanges.map((change) => epochMs(change.at) || 0),
       ...[...topic.approvals.open, ...topic.approvals.history].flatMap((item) => [item.createdAt, item.decidedAt || 0]),
       ...topic.tasks.flatMap((t) => [t.createdAt, t.startedAt || 0, t.finishedAt || 0, t.abandonedAt || 0, t.request?.at || 0, t.request?.deliveredAt || 0]),
       ...topic.backlog.flatMap((b) => [b.updatedAt, b.request?.at || 0, b.request?.deliveredAt || 0]),
@@ -768,7 +774,7 @@ export function dependencyChoices(topics, srcTopic, srcTask) {
       if (topic.id === srcTopic.id && task.id === srcTask.id) continue;
       const ref = topic.id === srcTopic.id ? task.id : `${topic.id}:${task.id}`;
       const committed = blocked.refs.has(ref), pendingBlock = blocked.pending.has(ref);
-      const group = taskGroup(task, topic), request = requestState(task), control = task.run?.control;
+      const group = taskGroup(task, topic), request = requestState(task, topic), control = task.run?.control;
       const status = task.abandonedAt != null ? "abandoned" : task.finishedAt != null ? "done"
         : control?.state === "stopped" || control?.retired ? "stopped"
         : ["paused", "stopping", "handoff"].includes(control?.state) ? control.state
@@ -906,7 +912,7 @@ export function nextDraft(task, kind, artifact) {
 
 export function topicTimeline(topic) {
   const lines = (text) => String(text ?? "").split("\n").map((x) => x.replace(/^\s*[-*•]\s*/, "").trim()).filter(Boolean);
-  return [...(topic?.tasks ?? [])].map((task) => {
+  const nodes = [...(topic?.tasks ?? [])].map((task) => {
     const state = taskContexts.get(task)?.state ?? {}, group = taskGroup(task, topic);
     const cards = Object.entries(state.tasks ?? {}).filter(([id, c]) => objectJSON(c) && !c.check && id !== "survey" && !/-check-r\d+$/.test(id));
     const waiting = task.run ? pendingItems(task.run, Object.fromEntries(cards), state.pending_decisions).filter((x) => !x.answer).map((x) => x.title) : [];
@@ -919,7 +925,17 @@ export function topicTimeline(topic) {
       done: lines(task.summaryDone), open: [...new Set([...lines(task.summaryOpen), ...waiting, ...unmerged])],
       artifact: task.artifact ?? null,
     };
-  }).sort((a, b) => (a.status === "queued") - (b.status === "queued") || a.at - b.at || a.id.localeCompare(b.id, undefined, { numeric: true }));
+  });
+  for (const [i, change] of (topic?.ownerChanges ?? []).entries()) nodes.push({
+    id: `owner:${i}`, type: "owner", from: change.from, to: change.to,
+    title: `负责人 ${change.from?.agent ? agentLabel(mainKey(change.from.agent)) : "无"} → ${agentLabel(mainKey(change.to?.agent))}`,
+    at: epochMs(change.at) ?? 0,
+  });
+  if (topic?.imported) nodes.push({
+    id: "import", type: "import", title: `导入自 ${topic.imported.from_title}`,
+    file: topic.imported.file, at: epochMs(topic.imported.at) ?? 0,
+  });
+  return nodes.sort((a, b) => (a.status === "queued") - (b.status === "queued") || a.at - b.at || a.id.localeCompare(b.id, undefined, { numeric: true }));
 }
 
 /**
@@ -1003,7 +1019,25 @@ export function taskGroup(task, topic) {
   return "active";
 }
 
-export const requestState = (task) => task?.request ? (task.request.deliveredAt == null ? "queued" : "delivered") : null;
+export const requestState = (task, topic) => task?.request
+  ? task.request.deliveredAt == null || (topic && task.request.target === "owner" && task.request.deliveredTo != null
+    && task.request.deliveredTo !== topic.owner?.terminal) ? "queued" : "delivered" : null;
+
+/** Bound, unfinished Tasks still controlled by the Topic's owner, including unknown controllers. */
+export function ownerUnfinished(topic, runs = []) {
+  const terminal = topic?.owner?.terminal;
+  if (!terminal) return [];
+  return (topic.tasks ?? []).filter((task) => {
+    const run = task.run ?? runs.find((r) => r.dir === task.runDir);
+    if (!run && !task.runDir) return false;
+    const state = taskContexts.get(task)?.state ?? run?.state ?? {};
+    if (task.abandonedAt != null || task.finishedAt != null || state.finished != null
+      || run?.control?.state === "stopped" || run?.control?.retired) return false;
+    const controller = run?.control?.owner || run?.owner || run?.parent;
+    return !controller || controller === terminal;
+  }).map((task) => ({ id: task.id, title: task.title, run: task.run?.dir ?? task.runDir }))
+    .sort((a, b) => a.id.localeCompare(b.id));
+}
 
 /** "2 working · 1 report bad · 3 done" in urgency order. */
 export function summary(counts) {
@@ -1926,6 +1960,32 @@ export function agentIn(term) {
   return name(term.program?.key) ?? name(term.foreground?.argv?.[0] ?? term.argv?.[0]);
 }
 
+/** The recorded terminal must still run the recorded program; its address alone is not enough. */
+export function ownerPresence(owner, agents) {
+  if (!owner?.terminal || !owner.agent) return "absent";
+  const term = (agents ?? []).find((a) => a.address === owner.terminal);
+  const foreground = term?.foreground?.argv?.[0] ?? term?.argv?.[0];
+  const agent = agentIn(foreground ? { ...term, program: null } : term);
+  if (!agent || mainKey(agent) !== mainKey(owner.agent)) return "absent";
+  const state = typeof term.status === "string" ? term.status : term.status?.state;
+  return ["idle", "done"].includes(state) ? "idle" : ["working", "blocked", "error"].includes(state) ? "busy" : "online";
+}
+
+/** The new owner learns the whole Topic before asking the person what to do next. */
+export function topicTakeoverPrompt(topic, hd, repo, live, skipNotes = false) {
+  const word = (s) => /^[\w./:@-]+$/.test(s) ? s : `'${String(s).replace(/'/g, "'\\''")}'`;
+  const cmd = hd ? `python3 ${word(hd)}` : "python3 <cc-dispatcher>/shared/scripts/hd_dispatch.py";
+  const args = `--topic ${word(topic.id)}${repo ? ` --repo ${word(repo)}` : ""}`;
+  return [
+    `在 herdr 中接手 Topic「${topic.title}」（${topic.id}）的负责人。用户已在面板上决定交接。`,
+    `先运行 \`${cmd} topic takeover ${args}${live ? " --force" : ""}\`。`,
+    skipNotes ? "用户已选择直接交接；逐个读完输出中已存在的 READ 文件，NOTES_PENDING 不阻止这次接手，缺的整理说明之后再补。"
+      : "逐个读完输出中的 READ 文件；如有 NOTES_PENDING，先等整理完成或问我是否直接接手。",
+    `再运行 \`${cmd} topic peers ${args}\`，了解各 Task 的结论、已完成、遗留和产物；对其中的运行执行 \`${cmd} ask --list --run <运行目录>\`，查看未答待决项。`,
+    "向我复述背景、当前方案、已定决定和遗留问题，然后问我下一步做什么。",
+  ].join("\n");
+}
+
 /** Whether a run's main agent still runs: its parent terminal (the newest dispatcher or adopter) runs an agent. */
 export const mainLive = (r, terminals) => Boolean(r?.parent && agentIn((terminals ?? []).find((x) => x.address === r.parent)));
 
@@ -2020,6 +2080,7 @@ export const IMPORT_SCRIPT = 'mkdir -p "$1" && cp "$2" "$3"';
 
 /** A file name for a Task's exported discussion: its title without characters file systems refuse. */
 export const discussionName = (task) => `${String(task.title ?? task.id).replace(/[\\/:*?"<>|\s]+/g, " ").trim().slice(0, 60) || task.id}-讨论.md`;
+export const topicExportName = (topic) => `${String(topic.title ?? topic.id).replace(/[\\/:*?"<>|\s]+/g, " ").trim().slice(0, 60) || topic.id}-topic.md`;
 
 /** Where an imported discussion is kept: <topic folder>/imports/<task>-<time>-<file name>. */
 export const importPath = (dir, task, file, now = Date.now()) =>
@@ -2038,9 +2099,9 @@ export function discussionPreview(text, max = 5) {
     size: `${lines.length} 行 · ${chars >= 1000 ? `${(chars / 1000).toFixed(1)}k` : chars} 字` };
 }
 
-/** The note asking the Topic's main agent to write the Task's discussion to `path`. */
+/** The note asking the Topic's owner to write the Task's discussion to `path`. */
 export const exportNote = (task, path) => [
-  `[导出讨论] 请把 Task「${task.title}」（${task.id}）的讨论整理成一份交接文件，写到 ${path}，让另一台电脑上的主 agent 读完就能接着讨论。`,
+  `[导出讨论] 请把 Task「${task.title}」（${task.id}）的讨论整理成一份交接文件，写到 ${path}，让另一台电脑上的负责人读完就能接着讨论。`,
   "依据你在这个 Task 里的讨论和它的产出，按这几节写：",
   "1. 背景与约束（后来补充或改过的标出来）",
   "2. 当前方案：完整的最新版本，不只写改动",
@@ -2051,20 +2112,20 @@ export const exportNote = (task, path) => [
   "不写只在本机有意义的东西（终端、空间编号）和密钥、密码之类的敏感信息；提到代码时写清是哪个项目的哪部分。写完告诉我文件位置。",
 ].join("\n");
 
-/** The note asking the Topic's main agent to take in a discussion imported from another computer. */
+/** The note asking the Topic's owner to take in a discussion imported from another computer. */
 export const importNote = (task, path) => [
   `[导入讨论] 这是 Task「${task.title}」（${task.id}）在另一台电脑上的讨论：${path}。`,
   "请读完，对照这个 Task 现在的方案和结论告诉我：新增或不同的背景、改过的结论和决定、两边冲突的地方和你的建议。",
   "先不要改方案和产出文件，等我确认后再合并，然后接着在这个 Task 里讨论。",
 ].join("\n");
 
-// Why a Topic's message is still waiting for its main agent (hd_dispatch.py topic deliver MESSAGE_WAITING).
+// Why a Topic's message is still waiting for its owner (hd_dispatch.py topic deliver MESSAGE_WAITING).
 const WAIT_WORDS = {
   draft: "它的输入框里有文字（你没发出的话，或灰色的建议），为了不打乱你的输入先不发。清空输入框后会自动送到。",
   busy: "它正在忙，空下来后会自动送到。",
   offline: "它的终端现在不在线，回来后会自动送到。",
-  agent: "它的终端里现在不是原来的主 agent，暂时送不到。",
-  topic: "这个 Topic 暂停了，或主 agent 正在做别的运行，之后会自动送到。",
+  agent: "它的终端里现在不是原来的负责人，暂时送不到。",
+  topic: "这个 Topic 暂停了，或负责人正在做别的运行，之后会自动送到。",
 };
 
 /** The notification after a discussion export or import was posted: arrived, or still waiting and why. */
@@ -2072,7 +2133,7 @@ export function discussionNotice(way, path, topicId, deliverOut) {
   const value = (key) => (deliverOut.match(new RegExp(`^${key}=(.*)$`, "m")) ?? [])[1] ?? "";
   const arrived = value("MESSAGE_DELIVERED").split(",").includes(topicId);
   const why = value("MESSAGE_WAITING").split(",").map((x) => x.split(":")).find(([id]) => id === topicId)?.[1];
-  if (!arrived && why) return { title: "消息已记下，主 agent 还没收到", level: "warning", body: WAIT_WORDS[why] ?? WAIT_WORDS.busy, timeout: 15000 };
-  return { title: way === "export" ? "已请主 agent 导出讨论" : "已把讨论交给主 agent", level: "success",
+  if (!arrived && why) return { title: "消息已记下，负责人还没收到", level: "warning", body: WAIT_WORDS[why] ?? WAIT_WORDS.busy, timeout: 15000 };
+  return { title: way === "export" ? "已请负责人导出讨论" : "已把讨论交给负责人", level: "success",
     body: way === "export" ? `写好后在 ${path}` : "它读完会列出两边的不同，等你确认再合并。" };
 }

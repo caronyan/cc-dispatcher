@@ -1,6 +1,6 @@
 // What the panel reads from disk. Takes its I/O as arguments ({ sh, py, readText }) so
 // herdr/tests/loader.test.mjs can run it under node; main.js passes Herdr's exec/readTextFile.
-import { LIST_SCRIPT, EXISTS_SCRIPT, DIFF_SCRIPT, CONTROL_SCRIPT, TOPIC_SCRIPT, QUOTA_SCRIPT, parseJSON, parseMetaDump, parseControls, parseArchived, parseAsks, parseTopics, parseStates, parseMessageSummaries, ANSWER_SCRIPT, ARCHIVE_SCRIPT, buildRuns, buildTopics, topicDir, runRoots, prettyReport, taskPath } from "./model.js";
+import { LIST_SCRIPT, EXISTS_SCRIPT, DIFF_SCRIPT, CONTROL_SCRIPT, TOPIC_SCRIPT, QUOTA_SCRIPT, parseJSON, parseMetaDump, parseControls, parseArchived, parseAsks, parseTopics, parseStates, parseMessageSummaries, ANSWER_SCRIPT, ARCHIVE_SCRIPT, buildRuns, buildTopics, topicDir, runRoots, prettyReport, taskPath, mainKey } from "./model.js";
 import { STATS_PY, statsRequest } from "./stats.js";
 import { BG_PY, bgRequest, LIVE_SCRIPT, parseLive } from "./bg.js";
 
@@ -71,6 +71,15 @@ export async function controlRun({ sh }, r, op) {
 export async function topicCmd({ sh }, hd, args) {
   const res = await sh(TOPIC_SCRIPT, [hd ?? "", ...args]);
   return { ok: res.code === 0, out: [res.stdout, res.stderr].filter(Boolean).join("\n").trim(), code: res.code };
+}
+
+/** Read the same Claude prompt as terminal_delivery_check; unknown screens cannot confirm empty input. */
+export async function loadOwnerDraft({ sh }, owner) {
+  if (!owner?.terminal) return null;
+  const res = await sh('PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; export PATH\nhc read "$1"', [owner.terminal]);
+  if (res.code !== 0 || mainKey(owner.agent) !== "claude") return null;
+  const prompts = [...(res.stdout ?? "").matchAll(/\u276f ([^\r\n]*)/g)];
+  return prompts.length ? Boolean(prompts[prompts.length - 1][1].trim()) : null;
 }
 
 /** Explicit Topic summaries, or the first existing conclusion document for a historical run. */

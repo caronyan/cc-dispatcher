@@ -84,7 +84,7 @@ test("buildTopics binds parent and child runs to independent Tasks, preserves dr
   assert.equal(topic.tasks[2].fromBacklog, "b1");
   assert.equal(topic.tasks[2].detail, "lines\nhere");
   assert.equal(topic.tasks[0].startedAt, 11000);
-  assert.deepEqual(topic.tasks[2].request, { id: "r123456", type: "dispatch", target: "owner", agent: "codex", at: 11000, deliveredAt: 12000 });
+  assert.deepEqual(topic.tasks[2].request, { id: "r123456", type: "dispatch", target: "owner", agent: "codex", at: 11000, deliveredAt: 12000, deliveredTo: null });
   assert.equal(topic.backlog[0].updatedAt, 14000);
   assert.deepEqual(topic.backlog[0].taskIds, ["k3"]);
   assert.deepEqual([topic.archived, topic.pausedAt, topic.deleting, topic.updatedAt], [30000, 25000, true, 30000]);
@@ -292,10 +292,11 @@ test("Task abandonment controls and confirmation follow the command contract", a
   });
 
   await t.test("a Task exports its discussion through its main agent and imports one from another computer", async () => {
-    const topic = { ...buildTopics([], { a: topicRecord({ k1: { kind: "research", title: "方案: A/B", created_at: 5 } }, { owner: { terminal: "t1" } }) })[0],
+    const topic = { ...buildTopics([], { a: topicRecord({ k1: { kind: "research", title: "方案: A/B", created_at: 5 } }, { owner: { terminal: "t1", agent: "claude" } }) })[0],
       dir: "/r/.cc-dispatch/topics/topic-a" };
     const task = topic.tasks[0];
-    const saved = { exec: context.exec, notify: context.notify }, scripts = [], notes = [], waits = [];
+    const saved = { exec: context.exec, notify: context.notify, agents: context.agents }, scripts = [], notes = [], waits = [];
+    context.agents = () => [{ address: "t1", state: "live", program: { key: "claude" } }];
     let chosen = "/Volumes/U/方案-讨论.md";
     context.exec = async (_program, argv, opts) => { scripts.push(argv.slice(1)); waits.push(opts?.timeout); return { code: chosen ? 0 : 1, stdout: chosen ? `${chosen}\n` : "" }; };
     context.notify = (n) => notes.push(n);
@@ -369,7 +370,7 @@ test("Task abandonment controls and confirmation follow the command contract", a
     assert.equal(opened[2][2].next, undefined);
 
     const saved = { blockProps: context.blockProps, agents: context.agents };
-    context.agents = () => [{ address: "t1", program: { key: "claude", name: "Claude" } }];
+    context.agents = () => [{ address: "t1", state: "live", program: { key: "claude", name: "Claude" } }];
     const next = { from: "k1", ...model.nextDraft(task, "review", "/r/plan.md") };
     const props = { role: "dispatch", topic: { id: "topic-a", owner: { terminal: "t1", agent: "claude" } }, next, repo: "/r", hd: "/hd.py", ownerLive: true };
     context.blockProps = () => props;
