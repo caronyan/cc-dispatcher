@@ -103,6 +103,35 @@ class TopicAbandon(unittest.TestCase):
         self.assertEqual(self.snapshot(self.w.run_dir), run_before)
         self.assertEqual(self.w.hc_state(), hc_before)
 
+    def test_a_task_its_main_agent_works_alone_stays_listed_until_it_ends(self):
+        self.bind()
+        listed = lambda: [l for l in self.w.hd("runs", "--repo", str(self.w.repo)).stdout.splitlines()
+                          if l.startswith("RUN=") and self.w.run_dir.name in l]
+        self.assertIn("task open", listed()[0])
+        self.abandon()
+        self.assertEqual(listed(), [])
+
+    def test_an_abandoned_task_is_not_dispatched_again(self):
+        self.bind()
+        self.w.patch(self.w.dispatch("a")["name"], status="done", turn=1)
+        self.abandon()
+        p = self.w.root / "again.md"
+        p.write_text("more")
+        r = self.w.hd("run", "--run", str(self.w.run_dir), "--call", "b", "--mode", "write", "--effort", "high",
+                      "--dir", str(self.w.repo), "--prompt", str(p), "--schema", str(self.w.schema))
+        self.assertEqual((r.returncode, self.w.kv(r).get("FAILURE")), (3, "TASK_ABANDONED"))
+        self.assertIsNotNone(self.data()["tasks"][self.task]["abandoned_at"])
+        self.assertTrue(self.hd.read_json(self.w.run_dir / "state.json", {}).get("finished"))
+
+    def test_a_handoff_of_an_adopted_run_is_abandoned_cleanly(self):
+        self.bind()
+        self.w.patch(self.w.dispatch("a")["name"], status="done", turn=1)
+        owned = {"state": "running", "owner": "t1", "adopted": {"from": "t0", "at": 1}}
+        self.hd.set_control(self.w.run_dir, state="handoff", prev=owned, owner="t1", adopted=owned["adopted"])
+        self.abandon()
+        control = self.hd.control(self.w.run_dir)
+        self.assertEqual((control["state"], control["owner"], control["retired"]["from"]), ("running", "t1", "handoff"))
+
     def test_working_helper_refuses_without_changes_and_force_closes_it(self):
         self.bind()
         meta = self.w.dispatch()

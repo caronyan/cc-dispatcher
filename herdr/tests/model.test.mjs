@@ -11,7 +11,7 @@ import {
   ARCHIVE_SEP, parseArchived, canArchive, archivedAway, cardView, parkedWhy, handoffAsks,
   agentIn, mainLive, needsTakeover, takeoverPrompt, takeoverBanner, skillOf, canTakeOverTask, taskTakeoverPrompt, taskHandoff,
   ASKS_SEP, ANSWERS_SEP, parseAsks, pendingItems, pendingMap, itemLine, answerRecord, answerText, LIST_SCRIPT,
-  TOPIC_SEP, BACKLOG_SEP, STATE_SEP, parseTopics, parseStates, buildTopics, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState,
+  TOPIC_SEP, BACKLOG_SEP, STATE_SEP, parseTopics, parseStates, buildTopics, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicKey,
 } from "../cc-dispatch/mods/cc-dispatch/model.js";
 
 const RUN = "/r/.cc-dispatch/review-0107";
@@ -50,7 +50,7 @@ test("Topic and state sections preserve the existing parsers, including when old
     assert.deepEqual(parse(old + topics), parse(old));
     assert.deepEqual(parse(topics), parse(""));
   }
-  assert.deepEqual(parseTopics(topics), { [topic.id]: { topic, backlog: { items: [{ id: "b1", text: "idea" }] } } });
+  assert.deepEqual(parseTopics(topics), { [topicKey(topic, "/r")]: { topic, backlog: { items: [{ id: "b1", text: "idea" }] } } });
   assert.deepEqual(parseStates(topics), { [RUN]: { topic: topic.id, task: "k1" } });
   const onlyAsk = section(ASKS_SEP, `${RUN}/asks.json`, { q: { kind: "question", title: "Pick" } });
   assert.deepEqual(parseAsks(onlyAsk + topics), parseAsks(onlyAsk));
@@ -209,6 +209,8 @@ test("Task abandonment controls and confirmation follow the command contract", a
 
   const { default: vm } = await import("node:vm");
   const model = await import("../cc-dispatch/mods/cc-dispatch/model.js");
+  const uiRecord = (tasks = {}, extra = {}) => topicRecord(tasks, { repo: "/r", ...extra });
+  const taskKey = (topic, id = "k1") => `${topicKey(topic)}|${id}`;
   const node = () => {
     const target = { attrs: {}, nodes: [] };
     const proxy = new Proxy(target, {
@@ -241,7 +243,8 @@ test("Task abandonment controls and confirmation follow the command contract", a
   const colors = { ansi1: "red", accent: "blue", foreground: "white", background: "black" };
   const pending = [], cx = { notify() {}, sleep: async () => {}, spawn(fn) { pending.push(fn(cx)); } };
   const close = () => { closed++; };
-  const p = { topic: { id: "topic-a" }, task: { id: "k1", title: "卡住的 Task" }, repo: "/r", hd: "/hd.py" };
+  const p = { topic: { id: "topic-a", repo: "/r", dir: "/r/.cc-dispatch/topics/topic-a" },
+    task: { id: "k1", title: "卡住的 Task" }, repo: "/r", on: null, hd: "/hd.py" };
   const dialog = () => {
     const view = new context.TaskView();
     view.init({}, cx);
@@ -254,6 +257,7 @@ test("Task abandonment controls and confirmation follow the command contract", a
   };
   const panel = new context.TaskView();
   Object.assign(panel, {
+    repo: "/r", ctx: { folder: "/r", on: null },
     fold: new Map(), bgMore: new Map(), programs: [], topics: [], states: {}, stats: { runs: {} },
     controlButtons: () => [], mainAgentOf: () => null, renderControl: () => null,
     renderTakeover: () => null, renderCall: node, itemsOf: () => [{ answer: null }],
@@ -272,10 +276,10 @@ test("Task abandonment controls and confirmation follow the command contract", a
       [{ run: "dev-missing" }, { deleting: true }, false, false],
       [{ run: "dev-missing" }, { implicit: true }, false, false],
     ]) {
-      const topic = buildTopics([], { a: topicRecord({ k1: taskData }, topicData) })[0];
+      const topic = buildTopics([], { a: uiRecord({ k1: taskData }, topicData) })[0];
       if (topicData.implicit) topic.implicit = true;
-      panel.fold.set("topic-a|k1", folded);
-      const button = byId(panel.renderTask(colors, topic, topic.tasks[0]), "abandon-topic-a|k1");
+      panel.fold.set(taskKey(topic), folded);
+      const button = byId(panel.renderTask(colors, topic, topic.tasks[0]), `abandon-${taskKey(topic)}`);
       assert.equal(Boolean(button), expected, JSON.stringify({ taskData, topicData, folded }));
       if (button) {
         let opened;
@@ -286,25 +290,26 @@ test("Task abandonment controls and confirmation follow the command contract", a
         assert.equal(opened[2].task.id, "k1");
       }
     }
-    assert.ok(!byId(panel.renderTask(colors, buildTopics([], { a: topicRecord({ k1: { run: "dev-missing" } }) })[0], buildTopics([], { a: topicRecord({ k1: { run: "dev-missing" } }) })[0].tasks[0]), "abandon-topic-a|k1").nodes.some((x) => x === "放弃"),
+    const topic = buildTopics([], { a: uiRecord({ k1: { run: "dev-missing" } }) })[0];
+    assert.ok(!byId(panel.renderTask(colors, topic, topic.tasks[0]), `abandon-${taskKey(topic)}`).nodes.some((x) => x === "放弃"),
       "放弃不再是单独的文字按钮，并入 Task 的终止方块");
     panel.controlButtons = stub;
   });
 
   await t.test("a Task exports its discussion through its main agent and imports one from another computer", async () => {
-    const topic = { ...buildTopics([], { a: topicRecord({ k1: { kind: "research", title: "方案: A/B", created_at: 5 } }, { owner: { terminal: "t1", agent: "claude" } }) })[0],
-      dir: "/r/.cc-dispatch/topics/topic-a" };
-    const task = topic.tasks[0];
+    const topic = buildTopics([], { a: uiRecord({ k1: { kind: "research", title: "方案: A/B", created_at: 5 } }, { owner: { terminal: "t1", agent: "claude" } }) })[0];
+    const task = topic.tasks[0], key = taskKey(topic);
     const saved = { exec: context.exec, notify: context.notify, agents: context.agents }, scripts = [], notes = [], waits = [];
+    const savedPanel = { refresh: panel.refresh, runs: panel.runs, ctx: panel.ctx };
     context.agents = () => [{ address: "t1", state: "live", program: { key: "claude" } }];
     let chosen = "/Volumes/U/方案-讨论.md";
     context.exec = async (_program, argv, opts) => { scripts.push(argv.slice(1)); waits.push(opts?.timeout); return { code: chosen ? 0 : 1, stdout: chosen ? `${chosen}\n` : "" }; };
     context.notify = (n) => notes.push(n);
-    panel.topicRepo = () => "/r"; panel.refresh = () => {}; panel.runs = [];
-    panel.fold.set("topic-a|k1", false);
+    panel.refresh = () => {}; panel.runs = [];
+    panel.fold.set(key, false);
     const card = () => panel.renderTask(colors, topic, task);
     calls.length = 0; response = { ok: true, out: "MESSAGE=m1" };
-    await click(byId(card(), "export-topic-a|k1"));
+    await click(byId(card(), `export-${key}`));
     assert.equal(scripts[0][0], model.SAVE_SCRIPT);
     assert.equal(waits[0], 600_000, "系统对话框等人选，不能按默认的 30 秒被掐掉");
     assert.equal(scripts[0][3], "方案 A B-讨论.md", "建议的文件名去掉文件系统不认的字符");
@@ -321,7 +326,7 @@ test("Task abandonment controls and confirmation follow the command contract", a
     assert.match(waiting.body, /输入框/);
     scripts.length = 0;
     chosen = "/Volumes/U/方案-讨论.md";
-    await click(byId(card(), "import-topic-a|k1"));
+    await click(byId(card(), `import-${key}`));
     assert.equal(scripts[0][0], model.OPEN_SCRIPT);
     assert.equal(scripts[1][0], model.IMPORT_SCRIPT);
     const kept = scripts[1][4];
@@ -331,48 +336,49 @@ test("Task abandonment controls and confirmation follow the command contract", a
     assert.ok(msg[7].includes(kept) && msg[msg.indexOf("--ref") + 1] === kept, "交给主 agent 的是留下的那份");
     const sent = calls.length;
     chosen = "";
-    await click(byId(card(), "import-topic-a|k1"));
+    await click(byId(card(), `import-${key}`));
     assert.equal(calls.length, sent, "在系统对话框里取消，什么也不发");
-    panel.ctx = { on: "remote-box" };
-    assert.equal(byId(card(), "export-topic-a|k1"), undefined, "系统对话框只在本机，远程空间不提供");
-    panel.ctx = null;
-    const ownerless = { ...topic, owner: null };
-    assert.equal(typeof byId(panel.renderTask(colors, ownerless, task), "export-topic-a|k1").attrs.on_click, "undefined", "没有主 agent 的 Topic 不能导出导入");
+    panel.ctx = { ...savedPanel.ctx, on: "remote-box" };
+    assert.equal(byId(card(), `export-${key}`), undefined, "系统对话框只在本机，远程空间不提供");
+    panel.ctx = savedPanel.ctx;
+    const ownerless = { ...topic, repo: model.topicRepo(topic), dir: model.topicDir(topic), owner: null };
+    assert.equal(typeof byId(panel.renderTask(colors, ownerless, task), `export-${key}`).attrs.on_click, "undefined", "没有主 agent 的 Topic 不能导出导入");
+    Object.assign(panel, savedPanel);
     Object.assign(context, saved);
   });
 
   await t.test("a finished Task offers next steps; one opens the dispatch dialog with its output, or the draft already written for it", async () => {
-    const topic = buildTopics([], { a: topicRecord({
+    const topic = buildTopics([], { a: uiRecord({
       k1: { kind: "research", title: "调研", run: "research-x", started_at: 30, finished_at: 40, summary_line: "方案定了", artifact: "/r/plan.md" },
     }) })[0];
-    const task = topic.tasks[0];
-    panel.topicRepo = () => "/r";
+    const task = topic.tasks[0], key = taskKey(topic);
     const opened = [];
     panel.openForm = (...args) => opened.push(args);
-    panel.fold.delete("topic-a|k1");
+    panel.fold.delete(key);
     let card = panel.renderTask(colors, topic, task);
-    assert.ok(byId(card, "artifact-topic-a|k1"), "最新完成且没人接的 Task 默认展开，能看到产出");
-    byId(card, "next-topic-a|k1-review").attrs.on_click({}, cx);
+    assert.ok(byId(card, `artifact-${key}`), "最新完成且没人接的 Task 默认展开，能看到产出");
+    byId(card, `next-${key}-review`).attrs.on_click({}, cx);
     assert.equal(opened[0][0], "dispatch");
     assert.equal(opened[0][2].next.from, "k1");
     assert.equal(opened[0][2].next.kind, "review");
     assert.match(opened[0][2].next.detail, /^输入：\/r\/plan\.md/);
-    byId(card, "next-topic-a|k1-other").attrs.on_click({}, cx);
+    byId(card, `next-${key}-other`).attrs.on_click({}, cx);
     assert.equal(opened[1][2].next.from, "k1", "其他…也带着这一步的产出");
-    const withDraft = buildTopics([], { a: topicRecord({
+    const withDraft = buildTopics([], { a: uiRecord({
       k1: { kind: "research", title: "调研", run: "research-x", started_at: 30, finished_at: 40, artifact: "/r/plan.md" },
       k2: { kind: "review", title: "审查方案", depends_on: ["k1"], created_at: 41 },
     }) })[0];
-    panel.fold.set("topic-a|k1", false);
+    panel.fold.set(taskKey(withDraft), false);
     card = panel.renderTask(colors, withDraft, withDraft.tasks[0]);
-    byId(card, "next-topic-a|k1-review").attrs.on_click({}, cx);
+    byId(card, `next-${taskKey(withDraft)}-review`).attrs.on_click({}, cx);
     assert.equal(opened[2][2].task.id, "k2", "已有同职责的草稿接在它后面时，派发那个草稿，不重复新建");
     assert.equal(opened[2][2].next, undefined);
 
     const saved = { blockProps: context.blockProps, agents: context.agents };
     context.agents = () => [{ address: "t1", state: "live", program: { key: "claude", name: "Claude" } }];
     const next = { from: "k1", ...model.nextDraft(task, "review", "/r/plan.md") };
-    const props = { role: "dispatch", topic: { id: "topic-a", owner: { terminal: "t1", agent: "claude" } }, next, repo: "/r", hd: "/hd.py", ownerLive: true };
+    const props = { role: "dispatch", topic: { ...panel.topicProps(topic), owner: { terminal: "t1", agent: "claude" } },
+      next, repo: "/r", on: null, hd: "/hd.py", ownerLive: true };
     context.blockProps = () => props;
     const view = dialog();
     view.titleBox.text = next.title; view.detailBox.text = next.detail;
@@ -411,7 +417,7 @@ test("Task abandonment controls and confirmation follow the command contract", a
 
   await t.test("the summary timeline renders in its own dialog, where the panel's program list is absent", () => {
     const view = new context.TaskView();
-    const topic = buildTopics([], { a: topicRecord({
+    const topic = buildTopics([], { a: uiRecord({
       k1: { kind: "dev", title: "实现", run: "dev-x", agent: "codex", started_at: 30, finished_at: 40, summary_done: "做完了" },
       k2: { kind: "review", title: "审查", agent: "agy", created_at: 5 },
     }) })[0];
@@ -466,10 +472,11 @@ test("Task abandonment controls and confirmation follow the command contract", a
 
   await t.test("a run's background tasks render inside its Task, beside the helper rows", () => {
     const { topic, task } = groupedTask();
-    panel.fold.set("topic-a|k1", false);
+    const key = taskKey(topic);
+    panel.fold.set(key, false);
     const bgTask = { id: "b1", session: "s1", kind: "shell", title: "npm test", status: "completed", started: 1000, ended: 5000, output: "/o" };
     const rendered = panel.renderTask(colors, topic, task, { [task.run.dir]: [bgTask] });
-    assert.ok(byId(rendered, "bg-topic-a|k1|s1|b1"), "后台任务应显示在所属 Task 里");
+    assert.ok(byId(rendered, `bg-${key}|s1|b1`), "后台任务应显示在所属 Task 里");
     assert.ok(texts(rendered).includes("npm test"));
     assert.ok(texts(rendered).includes("shell cmd"));
     assert.ok(!texts(rendered).some((x) => x.includes("后台")), "标签写 shell cmd，不写“后台命令”");
@@ -477,15 +484,15 @@ test("Task abandonment controls and confirmation follow the command contract", a
     panel.renderCall = (_t, c) => node().id(`call-${c.key}`);
     const ids = elements(panel.renderTask(colors, topic, task, { [task.run.dir]: [bgTask] })).map((el) => String(el.attrs.id ?? ""));
     panel.renderCall = stub;
-    const area = ids.indexOf("bg-topic-a|k1"), firstCall = ids.findIndex((id) => id.startsWith("call-"));
+    const area = ids.indexOf(`bg-${key}`), firstCall = ids.findIndex((id) => id.startsWith("call-"));
     assert.ok(area >= 0, "后台命令在 Task 里有自己的区域");
     assert.ok(firstCall > area, "后台命令区域在子 agent 行之前，紧跟 Task 标题");
-    assert.ok(!byId(panel.renderTask(colors, topic, task, {}), "bg-topic-a|k1|s1|b1"));
+    assert.ok(!byId(panel.renderTask(colors, topic, task, {}), `bg-${key}|s1|b1`));
   });
 
   await t.test("a Task whose run has no helper spins only while its main agent works on that run alone", () => {
     const runs = buildRuns([], [], { [RUN]: { state: "running", owner: "t-main" } }, {}, {}, { [RUN]: { topic: "topic-a" } });
-    const topic = buildTopics(runs, { a: topicRecord({ k1: { run: "review-0107", kind: "dev" } }) },
+    const topic = buildTopics(runs, { a: uiRecord({ k1: { run: "review-0107", kind: "dev" } }) },
       { [RUN]: { topic: "topic-a" } })[0];
     const task = topic.tasks[0];
     const saved = { runs: panel.runs, mainAgentOf: panel.mainAgentOf, agents: context.agents };
@@ -498,7 +505,7 @@ test("Task abandonment controls and confirmation follow the command contract", a
       panel.runs = [...runs, ...buildRuns([], [], { "/r/.cc-dispatch/other": { state: "running", owner: "t-main" } }, {}, {}, { "/r/.cc-dispatch/other": {} })];
       assert.equal(panel.taskStage(topic, task), "idle", "主 agent 同时管着别的运行时，看不出在做哪个，不转圈");
       const rendered = panel.renderTask(colors, topic, task);
-      assert.equal(byId(rendered, "mark-topic-a|k1").attrs.tooltip, "等待主 agent");
+      assert.equal(byId(rendered, `mark-${taskKey(topic)}`).attrs.tooltip, "等待主 agent");
     } finally {
       panel.runs = saved.runs; panel.mainAgentOf = saved.mainAgentOf; context.agents = saved.agents;
     }
@@ -508,18 +515,18 @@ test("Task abandonment controls and confirmation follow the command contract", a
     const { topic, task } = groupedTask({
       control: { state: "paused" }, task: { abandoned_at: 20, abandon_reason: "不再继续" },
     });
-    panel.fold.set("topic-a|k1", false);
+    panel.fold.set(taskKey(topic), false);
     panel.controlButtons = () => assert.fail("已放弃的 Task 不应继续显示运行控制按钮");
     panel.renderControl = () => assert.fail("已放弃的 Task 不应继续显示旧运行控制");
     const rendered = panel.renderTask(colors, topic, task);
     assert.equal(panel.taskStage(topic, task), "abandoned");
-    assert.equal(byId(rendered, "mark-topic-a|k1").attrs.tooltip, "已放弃");
-    assert.ok(byId(rendered, "tasksum-topic-a|k1"), "Task 行有摘要按钮");
+    assert.equal(byId(rendered, `mark-${taskKey(topic)}`).attrs.tooltip, "已放弃");
+    assert.ok(byId(rendered, `tasksum-${taskKey(topic)}`), "Task 行有摘要按钮");
     assert.ok(!texts(rendered).some((x) => /放弃原因|产物：/.test(x)), "说明、放弃原因和产物收进 Task 摘要，不在卡片里");
     assert.equal(model.topicTimeline(topic).find((n) => n.id === "k1").line, "已放弃：不再继续");
     assert.equal(panel.topicActive(topic), false);
     assert.equal(panel.topicControlButtons(colors, topic).length, 0);
-    assert.equal(panel.archiveButton(colors, topic)[0].attrs.id, "archive-topic-a");
+    assert.equal(panel.archiveButton(colors, topic)[0].attrs.id, `archive-${topicKey(topic)}`);
   });
 
   await t.test("empty reasons disable confirmation, including after a conflict", () => {
@@ -571,9 +578,12 @@ test("Task abandonment controls and confirmation follow the command contract", a
     ]);
     assert.equal(closed, 1);
     const missingMarker = dialog();
+    // k1 stays pending until the panel reads back its successful abandonment.
+    const otherTask = { ...p, task: { id: "k2", title: "另一个卡住的 Task" } };
     missingMarker.reasonBox.text = "不再继续";
     response = { ok: true, out: "没有成功标记" };
-    await click(byId(missingMarker.renderAbandon(colors, p, close), "go"));
+    await click(byId(missingMarker.renderAbandon(colors, otherTask, close), "go"));
+    assert.equal(calls.at(-1).args[calls.at(-1).args.indexOf("--task") + 1], "k2");
     assert.equal(closed, 1);
     assert.equal(missingMarker.failed, "没有成功标记");
   });
@@ -590,10 +600,11 @@ test("Task abandonment controls and confirmation follow the command contract", a
     Object.assign(view, { token: 0, loading: false, place: null, fold: new Map(), groupFold: new Map(), bgMore: new Map() });
     const go = async (folder) => { view.ctx = { on: null, folder }; view.token++; view.loading = false; view.refresh(cx2); await settle(); };
     await go("/r");
-    view.open = "run-a"; view.fold.set("topic-a", true);
+    const key = topicKey(p.topic);
+    view.open = "run-a"; view.fold.set(key, true);
     await go("/r/.cc-dispatch-wt/peek");  // a dialog or peek took focus, then gave it back
     assert.equal(view.open, "run-a", "关掉弹窗不应清空面板");
-    assert.ok(view.fold.get("topic-a"));
+    assert.ok(view.fold.get(key));
     repo = "/other";
     await go("/other");
     assert.equal(view.open, null);
@@ -616,10 +627,11 @@ test("Task abandonment controls and confirmation follow the command contract", a
     panel.mainAgentOf = () => null;
 
     const scrolled = [], jobs = [], cx3 = { notify() {}, spawn(fn) { jobs.push(fn); } };
-    Object.assign(panel, { scroll: { scroll_to_item: (i) => scrolled.push(i) }, anchors: new Map([[`${topic.id}|${task.id}`, 4]]) });
-    panel.fold.set(`${topic.id}|${task.id}`, true);
+    const key = taskKey(topic, task.id);
+    Object.assign(panel, { scroll: { scroll_to_item: (i) => scrolled.push(i) }, anchors: new Map([[key, 4]]) });
+    panel.fold.set(key, true);
     panel.jumpTo(topic, task, cx3);
-    assert.equal(panel.fold.get(`${topic.id}|${task.id}`), false, "跳过去时展开");
+    assert.equal(panel.fold.get(key), false, "跳过去时展开");
     panel.scrollToJump(cx3); panel.scrollToJump(cx3); panel.scrollToJump(cx3);
     assert.deepEqual(scrolled, [4, 4], "先露出末尾，再把开头放到顶上，之后不再滚动");
   });
@@ -1381,7 +1393,7 @@ test("adding a Topic, a Task or a backlog item shows a row with a spinner until 
   const submit = main.slice(main.indexOf("    const submit = (_e, cx) => {\n      if (this.sending || !ready) return;"), main.indexOf("  renderAbandon("));
   for (const what of ['beginAdd("topic"', 'beginAdd("backlog"', 'beginAdd("task"']) assert.ok(submit.includes(what), `form submit must call ${what}`);
   assert.match(submit, /endOp\(op, true\)/); assert.match(submit, /endOp\(op, false\)/);
-  for (const where of ['addingRows(t, "task", topic.id)', 'addingRows(t, "backlog", topic.id)', 'addingRows(t, "topic")']) assert.ok(main.includes(where), `panel must draw ${where}`);
+  for (const where of ['addingRows(t, "task", topic)', 'addingRows(t, "backlog", topic)', 'addingRows(t, "topic")']) assert.ok(main.includes(where), `panel must draw ${where}`);
 });
 
 test("a discussion picked in the new-Task dialog shows its size and headings, is copied into the Topic and saved with the draft", () => {

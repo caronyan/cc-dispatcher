@@ -403,7 +403,8 @@ class TopicApprovals(unittest.TestCase):
         self.hd.write_json(self.w.run_dir / "control.json", {"state": "running"})
         folder = self.w.run_dir / "agents" / "helper"
         folder.mkdir(parents=True)
-        self.hd.write_json(folder / "meta.json", {"parent": "t3", "started_at": 0})
+        self.hd.write_json(folder / "meta.json", {"call": "helper", "agent_dir": str(folder),
+                                                 "parent": "t3", "started_at": 0})
         self.invoke("task-edit", "--topic", self.target, "--task", "k1", "--title", "Allowed",
                     terminal="t3")
         self.assertEqual(self.data()["tasks"]["k1"]["title"], "Allowed")

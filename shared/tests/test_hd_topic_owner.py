@@ -147,7 +147,8 @@ class TopicOwner(unittest.TestCase):
         for name, parent, at in (("old", "t1", 1), ("new", "t3", 2)):
             folder = run / "agents" / name
             folder.mkdir(parents=True)
-            self.hd.write_json(folder / "meta.json", {"parent": parent, "started_at": at})
+            self.hd.write_json(folder / "meta.json", {"call": name, "agent_dir": str(folder),
+                                                     "parent": parent, "started_at": at})
         self.assertEqual(self.hd.owner_unfinished_tasks(self.w.repo, self.data(), "t1"), [])
         self.assertEqual(self.hd.owner_unfinished_tasks(self.w.repo, self.data(), "t3")[0][0], tid)
         shutil.rmtree(run)
@@ -419,7 +420,8 @@ class TopicOwner(unittest.TestCase):
         tid, run = self.stub_task(controller="t3")
         folder = run / "agents" / "helper"
         folder.mkdir(parents=True)
-        self.hd.write_json(folder / "meta.json", {"parent": "t3", "started_at": 1})
+        self.hd.write_json(folder / "meta.json", {"call": "helper", "agent_dir": str(folder),
+                                                 "parent": "t3", "started_at": 1})
         _, rid = self.request_task()
         self.assertTrue(self.hd.topic_deliverable(self.w.repo, self.topic)[0])
         self.w.patch("parent", status="idle", screen="\u276f ")
@@ -537,6 +539,27 @@ class TopicOwner(unittest.TestCase):
         result = self.notes_request(code=3)
         self.assertEqual((result["FAILURE"], result["REASON"]), ("NOTES_UNAVAILABLE", "tasks"))
         self.assertFalse(self.w.hc_state()["terminals"]["parent"].get("sent"))
+
+    def test_owner_input_distinguishes_suggestions_drafts_and_unknown_screens_without_writes(self):
+        before = self.data()
+        for screen, styled, expected in (
+                ("\u276f next step", "\u276f \x1b[2mnext step\x1b[22m", "false"),
+                ("\u276f draft", "\u276f draft", "true"),
+                ("\u276f draft suggestion", "\u276f draft\x1b[2m suggestion\x1b[22m", "true"),
+                ("\u276f ", None, "false"),
+                ("unknown screen", None, "unknown"),
+                ("\u276f draft", None, "unknown")):
+            with self.subTest(expected=expected, styled=styled), mock.patch.object(
+                    self.hd, "styled_screen", return_value=styled):
+                self.w.patch("parent", status="idle", screen=screen)
+                start = len(self.w.hc_state()["calls"])
+                output = self.invoke("owner-input", "--terminal", "t1", "--agent", "claude")
+                self.assertEqual(output, f"DRAFT={expected}\n")
+                calls = self.w.hc_state()["calls"][start:]
+                self.assertTrue(all(call[0] == "read" for call in calls), calls)
+                self.assertEqual(self.data(), before)
+        self.assertEqual(self.invoke("owner-input", "--terminal", "t2", "--agent", "codex"),
+                         "DRAFT=unknown\n")
 
     def test_failed_notes_send_leaves_no_requested_record(self):
         self.w.patch("parent", status="idle", screen="\u276f ", refuse=True)

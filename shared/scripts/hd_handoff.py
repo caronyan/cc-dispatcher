@@ -14,6 +14,7 @@ whose terminal is long gone. Any agent that can run the cc-herdr-dispatch skills
 """
 import json
 import os
+import shlex
 import subprocess
 import tempfile
 import time
@@ -332,8 +333,9 @@ def read(pkg) -> dict:
 
 # ---- a helper's package ----------------------------------------------------------------------------
 
-def helper_package(meta: dict, run: Path, why: str, digest: dict, screen: str = "", progress: str = None) -> Path:
-    """Write the package a frozen helper leaves: <agent_dir>/handoff/r<round>/."""
+def helper_package(meta: dict, run: Path, why: str, digest: dict, screen: str = "", progress: str = None,
+                   destination: Path = None) -> Path:
+    """Build the package for <agent_dir>/handoff/r<round>/, optionally in a staging directory."""
     k = meta["round"]
     fz = meta.get("frozen") or {}
     agent_dir = Path(meta["agent_dir"])
@@ -396,7 +398,7 @@ def helper_package(meta: dict, run: Path, why: str, digest: dict, screen: str = 
     prompt = (f"你接手的是另一个子 agent 没做完的工作（任务 {meta['call']}，原因：{why_words(why)}）。"
               f"先读交接说明 {pkg / 'handoff.md'}，它包含原任务、进度、工作区现状和上一位最后做的事；"
               f"然后按其中\"先做这几件事\"接着完成原任务。工作目录、回报文件和 schema 不变。")
-    return write(pkg, data, md, prompt, diff=wt.get("diff", ""), progress=progress)
+    return write(destination or pkg, data, md, prompt, diff=wt.get("diff", ""), progress=progress)
 
 
 # ---- a dispatcher's package ------------------------------------------------------------------------
@@ -438,10 +440,12 @@ def dispatcher_package(run: Path, pkg: Path, why: str, frm: dict, calls: list, n
         "",
         f"1. 加载 skill `{skill}`（读它的 SKILL.md 和其中引用的 herdr.md），按它的规则做主 agent。`$HD` 是 `{hd}`，`$RD` 是 `{run}`。",
         f"2. 读完下面上一位写的交接说明、子 agent 表和 state.json。",
-        f"3. 运行 `python3 {hd} adopt --run {run} --from {pkg}`：把子 agent 记到你的终端名下。"
+        f"3. 运行 `python3 {shlex.quote(str(hd))} adopt --run {shlex.quote(str(run))} "
+        f"--from {shlex.quote(str(pkg))}`：把子 agent 记到你的终端名下。"
         "已经用 `takeover` 接手的（输出 `TAKEOVER=adopted`）跳过这步。",
         "4. 用几句话向用户复述：在做什么、做到哪、哪些子 agent 还在跑、你打算的下一步；用户确认之前不派发、不 `send`、不合并、不清理。",
-        (f"5. 用户确认后，先运行一次 `collect`，再运行 `python3 {hd} resume --run {run}` 让暂停的子 agent 接着做，然后照常 `wait`。"
+        (f"5. 用户确认后，先运行一次 `collect`，再运行 `python3 {shlex.quote(str(hd))} resume "
+         f"--run {shlex.quote(str(run))}` 让暂停的子 agent 接着做，然后照常 `wait`。"
          if why == "recover" else "5. 用户确认后，先运行一次 `collect`，再照常 `wait`。"),
         "",
         "## 上一位主 agent 写的交接说明",

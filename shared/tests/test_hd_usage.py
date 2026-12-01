@@ -91,6 +91,10 @@ class Usage(unittest.TestCase):
         self.assertIsNone(self.hook())  # already handing off
         (self.run_dir / "control.json").write_text(json.dumps({"state": "running", "owner": "t5"}))
         self.assertIsNone(self.hook())  # adopted by another main agent
+        (self.run_dir / "control.json").unlink()
+        (self.run_dir / "state.json").write_text(json.dumps({"finished": 1}))
+        self.assertIsNone(self.hook())  # finished, with no control.json left
+        (self.run_dir / "state.json").unlink()
         (self.run_dir / "control.json").write_text(json.dumps({"state": "running"}))
         (self.root / "quota.json").unlink()
         self.assertIsNone(self.hook())  # nothing known

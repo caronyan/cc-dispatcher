@@ -168,6 +168,46 @@ export function parseAsks(text) {
 
 // Keep source paths and grouping context without adding fields to the public Topic / Task shapes.
 const topicDirs = new WeakMap(), taskContexts = new WeakMap(), runTerminals = new WeakMap();
+const cleanPath = (path) => typeof path === "string" && path ? path.replace(/\/+$/, "") || "/" : null;
+const dispatchRoot = (repo) => `${repo === "/" ? "" : repo}/.cc-dispatch`;
+const repoFromDir = (dir, suffix) => {
+  const match = cleanPath(dir)?.match(suffix);
+  return match ? cleanPath(match[1] || "/") : null;
+};
+const topicDirRepo = (dir) => repoFromDir(dir, /^(.*)\/\.cc-dispatch\/topics\/[^/]+$/);
+const runDirRepo = (dir) => repoFromDir(dir, /^(.*)\/\.cc-dispatch\/[^/]+$/);
+const runRepo = (run) => runDirRepo(run?.dir) ?? cleanPath(run?.repo);
+const implicitDir = (topic) => cleanPath(topic?.dir ?? topic?.runs?.[0]?.dir);
+const addUnique = (index, key, value) => index.set(key, index.has(key) ? null : value);
+
+/** Local identity comes from the scanned path before any serialized or inferred source. */
+export function topicRepo(topic) {
+  const source = topicDirRepo(topicDirs.get(topic))
+    ?? (topic?.implicit ? runDirRepo(implicitDir(topic)) : topicDirRepo(topic?.dir));
+  if (source != null) return source;
+  if (!topic?.implicit && cleanPath(topic?.repo) != null) return cleanPath(topic.repo);
+  const repos = new Set((topic?.runs ?? []).map(runRepo).filter((repo) => repo != null));
+  if (repos.size === 1) return repos.values().next().value;
+  return topic?.implicit && !repos.size ? cleanPath(topic?.repo) : null;
+}
+
+export function topicKey(topic, repo = topicRepo(topic)) {
+  return JSON.stringify(topic?.implicit
+    ? [cleanPath(repo), "run", implicitDir(topic)]
+    : [cleanPath(repo), topic.id]);
+}
+
+/** A missing source never authorizes choosing the first record with the same ID. */
+export function findTopic(topics, id, repo = null) {
+  const source = cleanPath(repo);
+  let found = null;
+  for (const topic of topics ?? []) {
+    if (topic?.id !== id || (source != null && topicRepo(topic) !== source)) continue;
+    if (found) return null;
+    found = topic;
+  }
+  return found;
+}
 
 const APPROVAL_STATES = ["open", "approved", "failed", "rejected", "answered", "withdrawn"];
 export const APPROVAL_WORDS = {
@@ -238,9 +278,10 @@ export function parseTopics(text) {
     const path = chunk.slice(0, nl).trim(), topic = parseJSON(chunk.slice(nl + 1));
     if (!path || !objectJSON(topic) || typeof topic.id !== "string" || !topic.id) continue;
     const backlog = back ? parseJSON(back.slice(back.indexOf("\n") + 1)) : null;
-    out[topic.id] = { topic, backlog: objectJSON(backlog) ? backlog : { items: [] } };
-    if (approval != null) out[topic.id].approvals = parseApprovals(approval.slice(approval.indexOf("\n") + 1));
-    topicDirs.set(topic, path.replace(/\/topic\.json$/, ""));
+    topicDirs.set(topic, cleanPath(path.replace(/\/topic\.json$/, "")));
+    const key = topicKey(topic);
+    out[key] = { topic, backlog: objectJSON(backlog) ? backlog : { items: [] } };
+    if (approval != null) out[key].approvals = parseApprovals(approval.slice(approval.indexOf("\n") + 1));
   }
   return out;
 }
@@ -267,16 +308,16 @@ export function parseMessageSummaries(text) {
     const nl = chunk.indexOf("\n"), path = chunk.slice(0, nl).trim();
     const match = path.match(/^(.*)\/\.cc-dispatch\/messages\/([^/]+)\.summary\.json$/);
     const summary = nl >= 0 ? parseJSON(chunk.slice(nl + 1)) : null;
-    if (match && objectJSON(summary)) out.push({ repo: match[1], topic: match[2], summary });
+    if (match && objectJSON(summary)) out.push({ repo: cleanPath(match[1] || "/"), topic: match[2], summary });
   }
   return out;
 }
 
 /** The scanned Topic directory, with a fallback for Topics constructed outside the scanner. */
 export function topicDir(topic) {
-  if (topic?.implicit) return topic.runs?.[0]?.dir ?? null;
-  const repo = topic?.repo ?? topic?.runs?.[0]?.repo ?? (topic?.runs?.[0]?.dir ? repoOf(topic.runs[0].dir) : null);
-  return topicDirs.get(topic) ?? topic?.dir ?? (repo ? `${repo}/.cc-dispatch/topics/${topic.id}` : null);
+  if (topic?.implicit) return implicitDir(topic);
+  const repo = topicRepo(topic);
+  return cleanPath(topicDirs.get(topic) ?? topic?.dir) ?? (repo != null ? `${dispatchRoot(repo)}/topics/${topic.id}` : null);
 }
 
 /** Archive (or take back out) an ended run: `sh -c ARCHIVE_SCRIPT _ archive|unarchive <run dir>`. */
@@ -309,7 +350,7 @@ export const runDirOf = (metaPath) => metaPath.replace(/\/agents\/[^/]+\/meta\.j
 export const parentOf = (runDir) => runDir.replace(/\/[^/]+\/?$/, "");
 export const baseName = (p) => String(p ?? "").replace(/\/+$/, "").split("/").pop() ?? "";
 /** <repo>/.cc-dispatch/<run> → <repo>. */
-export const repoOf = (runDir) => parentOf(parentOf(runDir));
+export const repoOf = (runDir) => runDirRepo(runDir) ?? parentOf(parentOf(runDir));
 
 /** The skill a run folder belongs to, the way hd_dispatch.py names it. */
 export function kindOf(runDir) {
@@ -491,21 +532,53 @@ export function runMains(calls) {
   return out;
 }
 
+function runIndex(runs) {
+  const dirs = new Map(), names = new Map(), repos = new Map();
+  for (const run of runs) {
+    addUnique(dirs, cleanPath(run.dir), run);
+    addUnique(names, baseName(run.dir), run);
+    const repo = runRepo(run);
+    if (!repos.has(repo)) repos.set(repo, []);
+    repos.get(repo).push(run);
+  }
+  return { dirs, names, repos };
+}
+
+function boundRunDir(topic, name) {
+  if (typeof name !== "string" || !name) return null;
+  const repo = topicRepo(topic);
+  if (name.startsWith("/")) {
+    const dir = cleanPath(name);
+    return repo == null || runDirRepo(dir) === repo ? dir : null;
+  }
+  return repo == null ? null : `${dispatchRoot(repo)}/${name}`;
+}
+
+function boundRun(index, topic, name) {
+  const dir = boundRunDir(topic, name);
+  if (dir != null) return index.dirs.get(dir) ?? null;
+  return topicRepo(topic) == null && typeof name === "string" && !name.includes("/")
+    ? index.names.get(name) ?? null : null;
+}
+
 export function buildRuns(entries, terminals, controls = {}, archived = {}, asks = {}, states = {}, topics = {}) {
   const byRun = new Map();
-  // topic.json's binding of each run (hd_dispatch.py topic start): its agent, session and start, all a run
-  // whose main agent works alone has, since no helper's meta.json records them.
-  const bound = new Map();
-  for (const { topic } of Object.values(topics ?? {})) {
-    const root = topicDirs.get(topic) ? parentOf(parentOf(topicDirs.get(topic))) : null;
-    if (root) for (const t of Object.values(topic.tasks ?? {})) if (objectJSON(t) && t.run) bound.set(`${root}/${t.run}`, t);
-  }
   for (const { path, meta } of entries ?? []) {
     const dir = runDirOf(path);
     if (!byRun.has(dir)) byRun.set(dir, []);
     byRun.get(dir).push(buildCall(meta, dir, terminals));
   }
   for (const dir of Object.keys(states ?? {})) if (!byRun.has(dir)) byRun.set(dir, []);
+  // Legacy basename bindings are usable only when a single full run directory matches.
+  const index = runIndex([...byRun.keys()].map((dir) => ({ dir }))), bound = new Map();
+  for (const { topic } of Object.values(topics ?? {})) {
+    if (!objectJSON(topic)) continue;
+    for (const task of Object.values(topic.tasks ?? {})) {
+      if (!objectJSON(task)) continue;
+      const run = boundRun(index, topic, task.run);
+      if (run) addUnique(bound, run.dir, task);
+    }
+  }
   const runs = [...byRun].map(([dir, calls]) => {
     calls.sort((a, b) => a.call.localeCompare(b.call));
     const control = controls?.[dir] && (controls[dir].state !== "running" || controls[dir].retired) ? controls[dir] : null;
@@ -558,6 +631,12 @@ const requestView = (r) => objectJSON(r) ? {
 /** Explicit Topics and historical, single-run Topics share the same panel shape. */
 export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
   const list = [], claimed = new Set(), allRuns = runs ?? [];
+  const index = runIndex(allRuns), summaryRepos = new Map();
+  for (const entry of summaries) {
+    const repo = cleanPath(entry.repo);
+    if (!summaryRepos.has(repo)) summaryRepos.set(repo, []);
+    summaryRepos.get(repo).push(entry);
+  }
   for (const { topic: raw, backlog, approvals } of Object.values(topics ?? {})) {
     if (!objectJSON(raw) || !raw.id) continue;
     const topic = {
@@ -571,19 +650,18 @@ export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
       messages: { unacked: 0, openIn: 0, answersUnacked: 0, openOut: 0 },
       approvals: approvals ?? parseApprovals(null),
     };
-    const dir = topicDirs.get(raw);
+    const dir = topicDir(raw), repo = topicRepo(raw);
     if (dir) topicDirs.set(topic, dir);
     for (const [id, t] of Object.entries(raw.tasks ?? {})) {
       if (!objectJSON(t)) continue;
       // topic.json holds the binding; a main agent rewriting state.json can drop its copy of it.
-      const run = allRuns.find((r) => baseName(r.dir) === t.run
-        && (!dir || parentOf(r.dir) === parentOf(parentOf(dir)))) ?? null;
+      const run = boundRun(index, raw, t.run);
       const task = {
         id, title: t.title ?? id, kind: t.kind ?? run?.kind ?? "dev", detail: t.detail ?? "",
         context: Array.isArray(t.context) ? t.context.filter((x) => typeof x === "string") : [],
         dependsOn: Array.isArray(t.depends_on) ? [...t.depends_on] : [], parentTask: t.parent_task ?? null,
         fromBacklog: t.from_backlog ?? null, run,
-        runDir: run?.dir ?? (t.run && dir ? `${parentOf(parentOf(dir))}/${t.run}` : t.run ?? null), agent: t.agent ?? null,
+        runDir: run?.dir ?? (repo != null ? boundRunDir(raw, t.run) : t.run ?? null), agent: t.agent ?? null,
         handoffs: Array.isArray(t.handoffs) ? t.handoffs.filter((h) => h && typeof h === "object").map((h) => ({ from: h.from ?? null, to: h.to ?? null, at: epochMs(h.at) })) : [],
         request: requestView(t.request), summaryLine: t.summary_line ?? null, artifact: t.artifact ?? null,
         createdAt: epochMs(t.created_at) ?? 0, startedAt: epochMs(t.started_at), finishedAt: epochMs(t.finished_at),
@@ -591,7 +669,7 @@ export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
         summaryDone: t.summary_done ?? null, summaryOpen: t.summary_open ?? null,
         group: "queued",
       };
-      taskContexts.set(task, { state: run ? states[run.dir] ?? {} : {}, runs: allRuns });
+      taskContexts.set(task, { state: run ? states[run.dir] ?? {} : {}, runs: run ? index.repos.get(runRepo(run)) : [] });
       topic.tasks.push(task);
       if (run) {
         claimed.add(run.dir);
@@ -615,7 +693,7 @@ export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
       startedAt: run.startedAt || null, finishedAt: null, abandonedAt: null, abandonReason: null,
       summaryDone: null, summaryOpen: null, group: "active",
     };
-    taskContexts.set(task, { state: states[run.dir] ?? {}, runs: allRuns });
+    taskContexts.set(task, { state: states[run.dir] ?? {}, runs: index.repos.get(runRepo(run)) });
     list.push({
       id: `run:${baseName(run.dir)}`, title: baseName(run.dir), implicit: true,
       archived: run.archived ?? null, pausedAt: run.control?.state === "paused" ? epochMs(run.control.at) : null,
@@ -625,11 +703,19 @@ export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
       approvals: parseApprovals(null),
     });
   }
+  const summaryTopics = new Map();
+  let hasKnown = false;
   for (const topic of list) {
-    const dir = topicDir(topic), repo = dir?.replace(/\/\.cc-dispatch\/topics\/[^/]+$/, "");
+    const repo = topicRepo(topic);
+    if (repo != null) hasKnown = true;
+    if (!summaryTopics.has(repo)) summaryTopics.set(repo, new Map());
+    addUnique(summaryTopics.get(repo), topic.id, topic);
+  }
+  for (const topic of list) {
+    const repo = topicRepo(topic);
     let lastMessageAt = 0;
-    if (!topic.implicit) for (const entry of summaries) {
-      if (repo && entry.repo !== repo) continue;
+    const summarySource = summaryTopics.get(repo).get(topic.id) === topic && (repo != null || !hasKnown);
+    if (!topic.implicit && summarySource) for (const entry of summaryRepos.get(repo) ?? []) {
       const s = entry.summary, sender = topic.id === "user" ? null : s.by_sender?.[topic.id];
       const count = (n) => Math.max(0, Number(n) || 0);
       if (entry.topic === topic.id) {
@@ -640,7 +726,10 @@ export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
       topic.messages.openOut += count(sender?.open);
       if (entry.topic === topic.id || sender) lastMessageAt = Math.max(lastMessageAt, epochMs(s.last_at) || 0);
     }
-    for (const task of topic.tasks) task.group = taskGroup(task, topic);
+    for (const task of topic.tasks) {
+      task.group = taskGroup(task, topic);
+      taskContexts.get(task).group = task.group;
+    }
     topic.updatedAt = Math.max(topic.createdAt, topic.archived || 0, topic.pausedAt || 0, lastMessageAt,
       epochMs(topic.ownerNotes?.at) || 0, epochMs(topic.imported?.at) || 0,
       ...topic.ownerChanges.map((change) => epochMs(change.at) || 0),
@@ -652,57 +741,138 @@ export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
   return list.sort((a, b) => (b.updatedAt - a.updatedAt) || b.id.localeCompare(a.id));
 }
 
-/** Resolve local and cross-Topic dependencies from the same repository's snapshots. */
-export function dependsState(topics, srcTopic, ref) {
+const dependencySnapshots = new WeakMap();
+const dependencyRef = (id, value) => {
+  const parts = String(value ?? "").split(":");
+  return parts.length === 1 ? [id, parts[0]] : parts.length === 2 ? parts : ["", ""];
+};
+
+function dependencySnapshot(topics) {
+  const cacheable = topics != null && typeof topics === "object";
+  let snapshot = cacheable ? dependencySnapshots.get(topics) : null;
+  if (snapshot) return snapshot;
   const list = Array.isArray(topics) ? topics : Object.values(topics ?? {});
-  const src = typeof srcTopic === "string" ? list.find((t) => t.id === srcTopic) : srcTopic;
-  const repo = (t) => topicDir(t)?.replace(/\/\.cc-dispatch\/topics\/[^/]+$/, "") ?? t?.repo;
-  const sourceRepo = repo(src);
-  const find = (id) => list.find((t) => t.id === id && (!sourceRepo || !repo(t) || repo(t) === sourceRepo));
-  const parse = (id, value) => {
-    const parts = String(value ?? "").split(":");
-    return parts.length === 1 ? [id, parts[0]] : parts.length === 2 ? parts : ["", ""];
-  };
-  const [topic, task] = parse(src?.id ?? srcTopic, ref), target = find(topic);
-  const item = target?.tasks.find((t) => t.id === task);
-  const result = { state: "missing", topic, task, title: item?.title ?? "", path: [] };
-  if (!item) return result;
-  // Iterative depth-first walk, like the script: chains of any length fit, each task is expanded once.
-  const visited = new Set();
-  const visit = (t, k) => {
-    const path = [], stack = [];
-    const enter = (topic, task) => {
-      const key = `${topic.id}:${task.id}`, start = path.indexOf(key);
-      if (start >= 0) return [...path.slice(start), key];
-      if (!visited.has(key)) {
-        visited.add(key);
-        path.push(key);
-        stack.push({ topic, deps: (task.dependsOn ?? [])[Symbol.iterator]() });
-      }
-      return null;
-    };
-    let cycle = enter(t, k);
-    while (stack.length && !cycle) {
-      const top = stack.at(-1), step = top.deps.next();
-      if (step.done) { stack.pop(); path.pop(); continue; }
-      const [id, tid] = parse(top.topic.id, step.value), next = find(id), child = next?.tasks.find((x) => x.id === tid);
-      if (child) cycle = enter(next, child);
+  const ids = new Map(), repos = new Map(), choices = new Map(), sources = new WeakMap();
+  let hasKnown = false;
+  for (const topic of list) {
+    if (!objectJSON(topic)) continue;
+    const repo = topicRepo(topic);
+    sources.set(topic, repo);
+    if (repo != null) hasKnown = true;
+    addUnique(ids, topic.id, topic);
+    if (!repos.has(repo)) repos.set(repo, new Map());
+    addUnique(repos.get(repo), topic.id, topic);
+    if (!choices.has(repo)) choices.set(repo, new Map());
+    const machines = choices.get(repo), on = topic.on ?? null;
+    if (!machines.has(on)) machines.set(on, new Map());
+    addUnique(machines.get(on), topic.id, topic);
+  }
+  snapshot = { ids, repos, choices, sources, hasKnown, graphs: new Map(), unresolved: new Map() };
+  if (cacheable) dependencySnapshots.set(topics, snapshot);
+  return snapshot;
+}
+
+function dependencySource(snapshot, srcTopic) {
+  const source = typeof srcTopic === "string" ? snapshot.ids.get(srcTopic) : srcTopic;
+  if (!objectJSON(source)) return null;
+  if (!snapshot.sources.has(source)) snapshot.sources.set(source, topicRepo(source));
+  const repo = snapshot.sources.get(source);
+  if (repo == null && (snapshot.hasKnown || snapshot.ids.get(source.id) === null)) return null;
+  return { source, repo };
+}
+
+function dependencyGraph(snapshot, sourceRepo) {
+  if (snapshot.graphs.has(sourceRepo)) return snapshot.graphs.get(sourceRepo);
+  const peers = new Map(), nodes = new Map(), missing = new Map();
+  for (const topic of snapshot.repos.get(sourceRepo)?.values() ?? []) {
+    if (!topic) continue;
+    peers.set(topic.id, topic);
+    for (const task of topic.tasks ?? []) {
+      const key = `${topic.id}:${task.id}`;
+      if (!nodes.has(key)) nodes.set(key, { key, topic, task, status: 0, cycle: null, result: null });
     }
-    return cycle;
+  }
+  for (const node of nodes.values()) {
+    node.edges = (node.task.dependsOn ?? []).map((ref) => {
+      const [id, task] = dependencyRef(node.topic.id, ref);
+      return nodes.get(`${id}:${task}`);
+    }).filter(Boolean);
+  }
+  // A stack and path index avoid recursion and repeated walks through shared dependency chains.
+  const path = [], positions = new Map();
+  const enter = (node, stack) => {
+    node.status = 1;
+    positions.set(node, path.length); path.push(node);
+    stack.push({ node, next: 0 });
   };
-  const cycle = visit(target, item);
-  if (cycle) return { ...result, state: "cycle", path: cycle };
-  const state = taskContexts.get(item)?.state ?? item.run?.state ?? {};
-  // Same order as the script's depends_state: retiring writes state.finished too, so it is checked first.
-  result.state = item.abandonedAt != null ? "abandoned" : item.finishedAt != null ? "done"
-    : item.run?.control?.state === "stopped" || item.run?.control?.retired ? "stopped"
-    : state.finished != null ? "done" : "pending";
+  for (const root of nodes.values()) {
+    if (root.status) continue;
+    const stack = [];
+    enter(root, stack);
+    while (stack.length) {
+      const frame = stack.at(-1), node = frame.node;
+      if (node.cycle || frame.next === node.edges.length) {
+        if (node.cycle?.positions.has(node.key)) node.cycleEntry = node.key;
+        node.status = 2; stack.pop(); path.pop(); positions.delete(node);
+        if (node.cycle && stack.length) {
+          stack.at(-1).node.cycle = node.cycle;
+          stack.at(-1).node.cycleEntry = node.cycleEntry;
+        }
+        continue;
+      }
+      const child = node.edges[frame.next++];
+      if (child.status === 0) enter(child, stack);
+      else if (child.status === 1) {
+        const cycle = path.slice(positions.get(child)).map((item) => item.key);
+        node.cycle = { path: cycle, positions: new Map(cycle.map((key, index) => [key, index])) };
+        node.cycleEntry = child.key;
+      } else if (child.cycle) {
+        node.cycle = child.cycle; node.cycleEntry = child.cycleEntry;
+      }
+    }
+  }
+  const graph = { peers, nodes, missing };
+  snapshot.graphs.set(sourceRepo, graph);
+  return graph;
+}
+
+/** Resolve dependencies once per loaded snapshot, retaining each repository's own task index. */
+export function dependsState(topics, srcTopic, ref) {
+  const snapshot = dependencySnapshot(topics);
+  const scope = dependencySource(snapshot, srcTopic);
+  const [topic, task] = dependencyRef(scope?.source.id ?? (typeof srcTopic === "string" ? srcTopic : srcTopic?.id), ref);
+  const key = `${topic}:${task}`;
+  if (!scope) {
+    if (!snapshot.unresolved.has(key)) snapshot.unresolved.set(key, { state: "missing", topic, task, title: "", path: [] });
+    return snapshot.unresolved.get(key);
+  }
+  const graph = dependencyGraph(snapshot, scope.repo);
+  const node = graph.nodes.get(key);
+  if (node?.result) return node.result;
+  if (!node && graph.missing.has(key)) return graph.missing.get(key);
+  const item = node?.task;
+  const result = { state: "missing", topic, task, title: item?.title ?? "", path: [] };
+  if (!node) { graph.missing.set(key, result); return result; }
+  if (node.cycle) {
+    const cycle = node.cycle, index = cycle.positions.get(node.cycleEntry) ?? 0;
+    const path = [...cycle.path.slice(index), ...cycle.path.slice(0, index)];
+    result.state = "cycle"; result.path = [...path, path[0]];
+  } else {
+    const state = taskContexts.get(item)?.state ?? item.run?.state ?? {};
+    // Same precedence as the script: a task's own finish wins over retirement's state.finished.
+    result.state = item.abandonedAt != null ? "abandoned" : item.finishedAt != null ? "done"
+      : item.run?.control?.state === "stopped" || item.run?.control?.retired ? "stopped"
+      : state.finished != null ? "done" : "pending";
+  }
+  node.result = result;
   return result;
 }
 
 export function dependencyText(topics, srcTopic, dep) {
-  const topic = topics.find((t) => t.id === dep.topic);
-  return { pending: `等 ${topic?.title ?? dep.topic}·${dep.title || dep.task}`,
+  const snapshot = dependencySnapshot(topics), scope = dependencySource(snapshot, srcTopic);
+  const graph = scope ? dependencyGraph(snapshot, scope.repo) : null;
+  const topic = graph?.peers.get(dep.topic), task = graph?.nodes.get(`${dep.topic}:${dep.task}`)?.task;
+  return { pending: `等 ${topic?.title ?? dep.topic}·${task?.title || dep.task}`,
     stopped: "依赖已终止", abandoned: "依赖已放弃", missing: "依赖已删除",
     cycle: `依赖成环：${dep.path.join(" → ")} · 请编辑依赖` }[dep.state] ?? "";
 }
@@ -723,10 +893,10 @@ export function taskRefs(srcTopic, refs) {
 }
 
 const dependencyPeers = (topics, srcTopic) => {
-  const repo = (topic) => topicDir(topic)?.replace(/\/\.cc-dispatch\/topics\/[^/]+$/, "") ?? topic?.repo;
-  const sourceRepo = repo(srcTopic), sourceOn = srcTopic?.on ?? null;
-  return (topics ?? []).filter((topic) => !topic.implicit
-    && (!sourceRepo || repo(topic) === sourceRepo) && (topic.on ?? null) === sourceOn);
+  const snapshot = dependencySnapshot(topics), scope = dependencySource(snapshot, srcTopic);
+  if (!scope) return [];
+  const sourceOn = scope.source.on ?? null;
+  return [...(snapshot.choices.get(scope.repo)?.get(sourceOn)?.values() ?? [])].filter((topic) => topic && !topic.implicit);
 };
 
 function reverseEdges(peers, srcTopic, srcTask) {
@@ -817,21 +987,27 @@ export function messageStatus(item) {
 }
 
 /** Incoming user questions also carry their answers; keep one row per message. */
-export function messageGroups(data, topics = []) {
+export function messageGroups(data, topics = [], repo = null) {
   const groups = new Map(), seen = new Set();
+  const snapshot = dependencySnapshot(topics), source = snapshot.ids.get(data?.topic);
+  const sourceRepo = cleanPath(repo) ?? cleanPath(data?.repo) ?? (source ? snapshot.sources.get(source) : null);
+  const peers = sourceRepo != null ? snapshot.repos.get(sourceRepo)
+    : !snapshot.hasKnown && source !== null ? snapshot.repos.get(null) : null;
   for (const [direction, items] of [["incoming", data?.incoming], ["outgoing", data?.answers], ["outgoing", data?.outgoing]]) {
     for (const item of items ?? []) {
       if (!objectJSON(item)) continue;
-      const key = `${item.to}|${item.id}`;
+      const key = JSON.stringify([sourceRepo, item.from?.user ? "user" : "topic", item.from?.topic ?? null, item.to, item.id]);
       if (seen.has(key)) continue;
       seen.add(key);
-      const id = direction === "incoming" ? item.from?.user ? "user" : item.from?.topic : item.to;
-      const title = id === "user" ? "用户" : topics.find((t) => t.id === id)?.title
+      const user = direction === "incoming" && item.from?.user;
+      const id = direction === "incoming" ? user ? "user" : item.from?.topic : item.to;
+      const groupKey = JSON.stringify([sourceRepo, user ? "user" : "topic", id ?? null]);
+      const title = user ? "用户" : peers?.get(id)?.title
         ?? (direction === "incoming" ? item.from?.title : id && `${id}（已删除）`) ?? id ?? "未知 Topic";
-      if (!groups.has(id)) groups.set(id, { id, title, items: [] });
+      if (!groups.has(groupKey)) groups.set(groupKey, { key: groupKey, id, title, items: [] });
       const state = questionState(item), incoming = direction === "incoming";
       const own = item.from?.user || (!incoming && item.from?.topic === data.topic);
-      groups.get(id).items.push({ item, direction, status: messageStatus(item),
+      groups.get(groupKey).items.push({ item, direction, status: messageStatus(item),
         canWithdraw: Boolean(own && state === "open"),
         // The person turns down what another Topic's agent sent: a note, or a question still open.
         canReject: Boolean(incoming && item.from?.topic && !item.from?.user && ["note", "question"].includes(item.kind)
@@ -998,6 +1174,8 @@ export function reportGist(v) {
 
 /** A Task needs the person before it can be considered done, even after helpers have reported. */
 export function taskGroup(task, topic) {
+  const cached = taskContexts.get(task)?.group;
+  if (cached) return cached;
   if (task?.abandonedAt != null) return "done";
   const run = task?.run;
   if (!run && !task?.runDir) return "queued";
@@ -1971,11 +2149,12 @@ export function ownerPresence(owner, agents) {
   return ["idle", "done"].includes(state) ? "idle" : ["working", "blocked", "error"].includes(state) ? "busy" : "online";
 }
 
+const shellWord = (s) => /^[\w./:@-]+$/.test(s) ? s : `'${String(s).replace(/'/g, "'\\''")}'`;
+
 /** The new owner learns the whole Topic before asking the person what to do next. */
 export function topicTakeoverPrompt(topic, hd, repo, live, skipNotes = false) {
-  const word = (s) => /^[\w./:@-]+$/.test(s) ? s : `'${String(s).replace(/'/g, "'\\''")}'`;
-  const cmd = hd ? `python3 ${word(hd)}` : "python3 <cc-dispatcher>/shared/scripts/hd_dispatch.py";
-  const args = `--topic ${word(topic.id)}${repo ? ` --repo ${word(repo)}` : ""}`;
+  const cmd = hd ? `python3 ${shellWord(hd)}` : "python3 <cc-dispatcher>/shared/scripts/hd_dispatch.py";
+  const args = `--topic ${shellWord(topic.id)}${repo ? ` --repo ${shellWord(repo)}` : ""}`;
   return [
     `在 herdr 中接手 Topic「${topic.title}」（${topic.id}）的负责人。用户已在面板上决定交接。`,
     `先运行 \`${cmd} topic takeover ${args}${live ? " --force" : ""}\`。`,
@@ -2009,9 +2188,9 @@ export const skillOf = (r) => `cc-herdr-dispatch-${r?.kind && r.kind !== "probe"
  * the run on: the skill, the run folder and the one command that takes it over (hd_dispatch.py takeover).
  */
 export function takeoverPrompt(r) {
-  const hd = r?.hd ? `python3 ${r.hd}` : "python3 <cc-dispatcher>/shared/scripts/hd_dispatch.py";
+  const hd = r?.hd ? `python3 ${shellWord(r.hd)}` : "python3 <cc-dispatcher>/shared/scripts/hd_dispatch.py";
   return `用 ${skillOf(r)} skill 接手 herdr 里一次主 agent 已经不在的运行，运行目录 ${r.dir}。`
-    + `按 shared/herdr.md「接手运行」做：先运行 \`${hd} takeover --run ${r.dir}\`，照它的输出做，再向我复述现状。`
+    + `按 shared/herdr.md「接手运行」做：先运行 \`${hd} takeover --run ${shellWord(r.dir)}\`，照它的输出做，再向我复述现状。`
     + "我确认之前，不要派发、发送、合并或清理。";
 }
 
@@ -2032,10 +2211,10 @@ export function canTakeOverTask(task, topic) {
  * since the old one may have written nothing (an API key ran dry), then carry on as its skill says.
  */
 export function taskTakeoverPrompt(r, task, live, done = false) {
-  const hd = r?.hd ? `python3 ${r.hd}` : "python3 <cc-dispatcher>/shared/scripts/hd_dispatch.py";
+  const hd = r?.hd ? `python3 ${shellWord(r.hd)}` : "python3 <cc-dispatcher>/shared/scripts/hd_dispatch.py";
   return [
     `用 ${skillOf(r)} skill 接手 herdr 里 Task「${task.title}」（${task.id}）的运行，运行目录 ${r.dir}。用户已在面板上决定由你接手。`,
-    `按 shared/herdr.md「接手运行」做：先运行 \`${hd} takeover --run ${r.dir}${live ? " --force" : ""}\`，照它的输出做。`,
+    `按 shared/herdr.md「接手运行」做：先运行 \`${hd} takeover --run ${shellWord(r.dir)}${live ? " --force" : ""}\`，照它的输出做。`,
     "原来的主 agent 可能没写交接材料（比如它的额度或 API 余额用完了）：以运行目录里的 state.json、log.md、agents/ 下的回报、worktree 和 git 现状为准，自己查清做到哪一步、还剩什么。",
     done ? "这个 Task 已经完成：读它的结论和产物，向我简短复述后问我接下来要继续做什么；再派发或继续时脚本会把它重新打开。"
       : "向我简短复述现状后，按这个 skill 的流程接着做，原有的确认点照常保留。",

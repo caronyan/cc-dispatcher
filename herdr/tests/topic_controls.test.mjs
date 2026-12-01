@@ -45,7 +45,7 @@ test("a bound active Task still offers whole-Topic controls", () => {
   const topic = queuedTopic({ k1: { run: "dev-active", kind: "dev" } });
   assert.deepEqual(
     Array.from(view.topicControlButtons(colors, topic), (node) => node.nodeId),
-    ["pause-queued", "stop-queued"],
+    [`pause-${model.topicKey(topic)}`, `stop-${model.topicKey(topic)}`],
   );
 });
 
@@ -54,7 +54,7 @@ test("queued dispatches must offer whole-Topic pause and stop", () => {
   assert.equal(topic.tasks[0].group, "queued");
   assert.deepEqual(
     Array.from(view.topicControlButtons(colors, topic), (node) => node.nodeId),
-    ["pause-queued", "stop-queued"],
+    [`pause-${model.topicKey(topic)}`, `stop-${model.topicKey(topic)}`],
     "The owner can become idle before delivery; the queued Topic needs pause/stop.",
   );
 });
@@ -66,7 +66,7 @@ test("backlog refinement alone must offer whole-Topic pause and stop", () => {
   }]);
   assert.deepEqual(
     Array.from(view.topicControlButtons(colors, topic), (node) => node.nodeId),
-    ["pause-queued", "stop-queued"],
+    [`pause-${model.topicKey(topic)}`, `stop-${model.topicKey(topic)}`],
     "An unbound Topic still has an automatic delivery queue to pause or cancel.",
   );
 });

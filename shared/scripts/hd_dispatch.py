@@ -170,6 +170,7 @@ RUN_CONTROL=paused (at its timeout) or RUN_CONTROL=stopped STOP_REPORT=<path>.
 """
 import argparse
 import contextlib
+import contextvars
 import fcntl
 import io
 import json
@@ -278,8 +279,10 @@ def hc(*args, check=False):
     return r
 
 
-def hc_json(*args):
+def hc_json(*args, observation=False):
     r = hc(*args, "--json")
+    if observation:
+        return terminal_result(r)
     try:
         return json.loads(r.stdout) if r.stdout.strip() else None
     except json.JSONDecodeError:
@@ -337,6 +340,8 @@ def activate_run(run: Path):
         task = data.get("tasks", {}).get(state.get("task")) or {}
         if state.get("topic") != topic or task.get("run") != run.name:
             fail("task belongs to another run", failure="TASK_TAKEN", code=3)
+        if task.get("abandoned_at") is not None:
+            fail(f"task was abandoned: {topic}/{state.get('task')}", failure="TASK_ABANDONED", code=3)
         if data.get("messages_pending"):
             close_topic_messages(repo, topic, data)
             data.pop("messages_pending", None)
@@ -349,8 +354,19 @@ def activate_run(run: Path):
         write_json(run / "state.json", state)
 
 
+def agents_root(run: Path) -> Path:
+    root = Path(run).resolve() / "agents"
+    try:
+        contained = root.resolve() == root
+    except (OSError, RuntimeError, ValueError):
+        contained = False
+    if not contained:
+        fail("INVALID_CALL: the agents directory leaves the run")
+    return root
+
+
 def run_tag(run: Path) -> str:
-    f = run / "agents" / "tag"
+    f = agents_root(run) / "tag"
     if not f.exists():
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text("h" + secrets.token_hex(3) + "\n")
@@ -358,23 +374,55 @@ def run_tag(run: Path) -> str:
 
 
 def meta_path(run: Path, call: str) -> Path:
-    return run / "agents" / call / "meta.json"
+    if (not isinstance(call, str) or not call or call in (".", "..")
+            or any(ch in call for ch in ("/", "\\", "\0"))):
+        fail(f"INVALID_CALL: {call!r} must be a single call name")
+    root = agents_root(run)
+    directory = root / call
+    path = directory / "meta.json"
+    try:
+        contained = (directory.resolve().parent == root
+                     and path.resolve().parent == directory.resolve())
+    except (OSError, RuntimeError, ValueError):
+        contained = False
+    if not contained:
+        fail(f"INVALID_CALL: {call!r} leaves the run's agents directory")
+    return path
+
+
+def validate_meta(run: Path, call: str, meta: dict):
+    directory = meta_path(run, call).parent.resolve()
+    try:
+        matches = (isinstance(meta, dict) and meta.get("call") == call
+                   and isinstance(meta.get("agent_dir"), str)
+                   and Path(meta["agent_dir"]).resolve() == directory)
+    except (OSError, RuntimeError, ValueError):
+        matches = False
+    if not matches:
+        fail(f"INVALID_CALL: {call!r} metadata belongs to another call or directory")
 
 
 def load(run: Path, call: str) -> dict:
     p = meta_path(run, call)
     if not p.exists():
         fail(f"UNKNOWN_CALL: {call} (no {p})")
-    return json.loads(p.read_text())
+    meta = json.loads(p.read_text())
+    validate_meta(run, call, meta)
+    return meta
 
 
 def save(run: Path, meta: dict):
-    meta_path(run, meta["call"]).write_text(json.dumps(meta, ensure_ascii=False, indent=1))
+    validate_meta(run, meta["call"], meta)
+    write_json(meta_path(run, meta["call"]), meta)
 
 
 def calls(run: Path):
-    root = run / "agents"
-    return sorted(p.parent.name for p in root.glob("*/meta.json")) if root.exists() else []
+    root = agents_root(run)
+    names = []
+    for directory in root.iterdir() if root.exists() else []:
+        if directory.is_dir() and meta_path(run, directory.name).is_file():
+            names.append(directory.name)
+    return sorted(names)
 
 
 # agy reports `blocked` (auth) for a few seconds while it starts and then goes on working by itself:
@@ -382,16 +430,54 @@ def calls(run: Path):
 AGY_BLOCK_GRACE = 30
 
 
+def terminal_result(result):
+    """Accept a successful observation or hc's structured missing-terminal error."""
+    for payload in (result.stdout, result.stderr):
+        try:
+            observed = json.loads(payload)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(observed, dict):
+            continue
+        error = observed.get("error")
+        if ((isinstance(error, dict) and error.get("kind") == "not_found")
+                or (result.returncode == 0 and error == "not found")):
+            return {"state": "gone"}
+        if (result.returncode == 0 and not error
+                and observed.get("state") in ("live", "finished", "gone")):
+            return observed
+    return None
+
+
 def observe(meta: dict) -> dict:
-    """The helper's state now: state live|finished|gone, status, turn."""
-    g = hc_json("get", meta["name"])
-    if not g or "error" in g:
-        return {"state": "gone", "status": None, "turn": meta.get("acked_turn", 0)}
+    """The helper's state now: state live|finished|gone|unknown, status, turn."""
+    g = terminal_result(hc("get", meta["name"], "--json"))
+    if g is None:
+        return {"state": "unknown", "status": None, "turn": meta.get("acked_turn", 0)}
     status = (g.get("status") or {}).get("state")
     if (status == "blocked" and meta.get("agent") == "agy"
             and time.time() * 1000 - (g.get("status_ms") or 0) < AGY_BLOCK_GRACE * 1000):
         status = "working"
     return {"state": g.get("state"), "status": status, "turn": g.get("turn") or 0, "address": g.get("address")}
+
+
+def close_terminal(meta: dict) -> bool:
+    """Keep tracking the terminal until a close succeeds or its absence is confirmed."""
+    target = meta.get("address") or meta["name"]
+    killed = hc("kill", target)
+    removed = hc("rm", target)
+    if killed.returncode == 0 or removed.returncode == 0:
+        return True
+    observed = terminal_result(hc("get", target, "--json"))
+    return bool(observed and observed["state"] in ("finished", "gone"))
+
+
+def current_call(run: Path, meta: dict):
+    """Read under the run lock; a result belongs only to the worker that produced it."""
+    current = load(run, meta["call"])
+    if all(current.get(key) == meta.get(key) for key in ("round", "name", "address")):
+        return current
+    return None
 
 
 def is_lost(meta: dict, o: dict) -> bool:
@@ -446,9 +532,7 @@ def set_control(run: Path, **c):
     c.setdefault("at", int(time.time()))
     if "owner" not in c and control(run).get("owner"):  # the main agent that adopted the run stays its owner
         c["owner"] = control(run)["owner"]
-    tmp = run / "control.json.tmp"
-    tmp.write_text(json.dumps(c, ensure_ascii=False, indent=1))
-    tmp.replace(run / "control.json")
+    write_json(run / "control.json", c)
 
 
 def not_mine(c: dict) -> bool:
@@ -459,6 +543,22 @@ def not_mine(c: dict) -> bool:
 
 ADOPTED = ("RUN_ADOPTED: another main agent ({owner}) took this run over; leave it alone: "
            "do not dispatch, send, collect, wait on or clean up anything in it")
+_TOPIC_RUN_CONTROL = contextvars.ContextVar("topic_run_control", default=None)
+
+
+def refuse_if_adopted(run: Path):
+    """Exit 3 with RUN_CONTROL=adopted when another main agent took the run over."""
+    c = control(run)
+    if not_mine(c):
+        authority = _TOPIC_RUN_CONTROL.get()
+        if authority:
+            repo, topic = authority
+            bound = topic_binding_snapshot(repo, run)
+            if repo_of_run(run) == repo and bound and bound[0] == topic:
+                return
+        print(ADOPTED.format(owner=c["owner"]))
+        out(run_control="adopted")
+        sys.exit(3)
 
 
 def refuse_unless_running(run: Path):
@@ -477,12 +577,11 @@ def refuse_unless_running(run: Path):
             task = data.get("tasks", {}).get(state.get("task")) or {}
             if state.get("topic") != topic or task.get("run") != run.name:
                 fail("task belongs to another run", failure="TASK_TAKEN", code=3)
+            if task.get("abandoned_at") is not None:
+                fail(f"task was abandoned: {topic}/{state.get('task')}", failure="TASK_ABANDONED", code=3)
+    refuse_if_adopted(run)
     c = control(run)
     st = c["state"]
-    if not_mine(c):
-        print(ADOPTED.format(owner=c["owner"]))
-        out(run_control="adopted")
-        sys.exit(3)
     if st == "handoff":
         print("RUN_HANDOFF: this run is being handed to another main agent; dispatch nothing more "
               "(the next one adopts it; `resume` cancels the handoff)")
@@ -819,6 +918,26 @@ def agent_on(g) -> str | None:
     return main_key(prog) or main_key(app) or app or prog or None
 
 
+def main_presence(info) -> str:
+    """Only a trusted exit or an explicit shell proves that the main agent is absent."""
+    if not isinstance(info, dict):
+        return "unknown"
+    if info.get("state") in ("finished", "gone"):
+        return "absent"
+    if info.get("state") != "live":
+        return "unknown"
+    foreground = info.get("foreground") or {}
+    if not isinstance(foreground, dict):
+        return "unknown"
+    argv = foreground.get("argv") or info.get("argv") or []
+    if (not isinstance(argv, list) or not argv or not isinstance(argv[0], str)
+            or not Path(argv[0]).name):
+        return "unknown"
+    if Path(argv[0]).name.lstrip("-") in SHELLS:
+        return "absent"
+    return "live" if isinstance(agent_on(info), str) else "unknown"
+
+
 # The agents a helper can run as. Fixed on purpose: each needs its own way to start, isolate and resume.
 #   isolation sandbox: Codex's workspace-write sandbox keeps it in its folder (read mode: off the repo).
 #   isolation weak:    nothing but the task file's rules keeps it there; the panel marks it.
@@ -1033,14 +1152,22 @@ def agy_ready(model: str) -> str | None:
 
 @contextlib.contextmanager
 def run_topic_guard(run: Path):
-    """Hold the Topic lock of `run`'s Topic (none for a run outside a Topic). Topic pause and stop take the
-    same lock, so whatever starts or wakes a helper under it lands wholly before or after them."""
+    """Bound runs take Topic then run, as Topic pause/resume do. An unbound run can acquire its first
+    Topic while holding the run lock: it cannot be a target of that Topic's controls until binding."""
     topic = run_topic(run)
-    if not topic:
-        yield
-        return
-    with topic_lock(repo_of_run(run), topic):
-        yield
+    repo = repo_of_run(run)
+    while True:
+        with contextlib.ExitStack() as locks:
+            if topic:
+                locks.enter_context(topic_lock(repo, topic))
+            locks.enter_context(run_lock(run))
+            bound = topic_binding_snapshot(repo, run)
+            if bound and bound[0] != topic:
+                # A start bound the run while we waited. Release the run lock before taking its Topic.
+                topic = bound[0]
+                continue
+            yield
+            return
 
 
 def topic_hold(run: Path):
@@ -1063,7 +1190,14 @@ def run_topic_held(fn):
 
     @functools.wraps(fn)
     def wrapped(a):
-        with run_topic_guard(Path(a.run).resolve()):
+        run = Path(a.run).resolve()
+        refuse_if_adopted(run)
+        call = getattr(a, "call", None)
+        if call is not None:
+            path = meta_path(run, call)
+            if path.exists():
+                load(run, call)
+        with run_topic_guard(run):
             return fn(a)
     return wrapped
 
@@ -1072,15 +1206,15 @@ def run_topic_held(fn):
 def cmd_run(a):
     run = Path(a.run).resolve()
     refuse_unless_running(run)
+    agent_dir = meta_path(run, a.call).parent
+    if meta_path(run, a.call).exists():
+        old = load(run, a.call)
+        if observe(old)["state"] == "live":
+            fail(f"ALREADY_RUNNING: {a.call} is live as {old['name']}; use send, or cleanup first")
     remember_repo(repo_of_run(run))
     activate_run(run)
     need_env()
     tag = run_tag(run)
-    agent_dir = run / "agents" / a.call
-    if meta_path(run, a.call).exists():
-        old = json.loads(meta_path(run, a.call).read_text())
-        if observe(old)["state"] == "live":
-            fail(f"ALREADY_RUNNING: {a.call} is live as {old['name']}; use send, or cleanup first")
     agent = DEFAULT_AGENT.get(run_kind(run), "codex") if a.agent == "auto" else a.agent
     model = None  # Codex and Claude helpers run on their own default model
     if agent == "agy":
@@ -1151,7 +1285,7 @@ def cmd_send(a):
         rep.rename(rep.with_name(f"report.r{meta['round'] - 1}.json"))
     task = compose(meta, Path(a.prompt).read_text(), meta["round"])
     r = hc_json("send", meta["name"], SEND_MSG.format(task=task))
-    meta["report_check"] = meta["failure"] = meta["retry"] = None
+    meta["report_check"] = meta["failure"] = meta["retry"] = meta["working_since"] = None
     save(run, meta)
     relabel(meta, round=meta["round"], report=None, failure=None, retry=None)
     ok = bool(r and r.get("started"))
@@ -1198,7 +1332,7 @@ def backup_report(meta: dict, round_no=None):
 
 
 def grandchildren(meta: dict) -> list:
-    """Terminals a helper started itself: helpers are not to start agents."""
+    """Close the terminals a helper started itself (helpers are not to start agents) and name them."""
     if not meta.get("address"):
         return []
     ls = hc_json("ls") or {}
@@ -1206,56 +1340,69 @@ def grandchildren(meta: dict) -> list:
     for t in ls.get("terminals", []):
         g = hc_json("get", t["address"]) or {}
         if g.get("parent") == meta["address"]:
+            hc("kill", t["address"])
+            hc("rm", t["address"])
             found.append(f"{t['address']}({' '.join(g.get('argv', [])[:2])})")
     return found
 
 
 def collect_one(run: Path, meta: dict, o: dict):
     key = news_key(o)
-    print(f"== CALL={meta['call']} NAME={meta['name']} STATE={o['state']} STATUS={o['status']} "
-          f"TURN={o['turn']} ROUND={meta['round']}")
-    print(f"REPORT={meta['report']}")
     line = report_line(meta)
-    print(line)
     first = line.splitlines()[0] if line else ""
-    meta["report_check"] = {"REPORT_OK": "ok", "REPORT_BAD": "bad"}.get(first, "missing")
-    backup_report(meta)
-    meta["failure"] = None
+    verdict = {"REPORT_OK": "ok", "REPORT_BAD": "bad"}.get(first, "missing")
+    failure, screen = None, ""
     if o["status"] in ("error", "blocked") or o["state"] in ("finished", "gone"):
         screen = hc("read", meta["name"], "--lines", "60").stdout if o["state"] != "gone" else ""
-        meta["failure"] = classify(screen) if o["status"] == "error" else ("blocked" if o["status"] == "blocked" else "exited")
-        if is_lost(meta, o):
+        failure = classify(screen) if o["status"] == "error" else ("blocked" if o["status"] == "blocked" else "exited")
+    usage = helper_usage(meta)
+    with run_topic_guard(run):
+        refuse_if_adopted(run)
+        current = current_call(run, meta)
+        if current is None or control(run)["state"] in ("paused", "stopped", "handoff"):
+            return
+        if "rollouts" in meta:
+            current["rollouts"] = meta["rollouts"]
+        meta = current
+        meta.update(report_check=verdict, failure=failure)
+        print(f"== CALL={meta['call']} NAME={meta['name']} STATE={o['state']} STATUS={o['status']} "
+              f"TURN={o['turn']} ROUND={meta['round']}")
+        print(f"REPORT={meta['report']}")
+        print(line)
+        backup_report(meta)
+        if failure and is_lost(meta, o):
             meta["failure"] = "lost"
             meta["lost"] = {"round": meta["round"], "at": int(time.time())}
             event(meta, "lost")
-        out(failure=meta["failure"])
+        if meta["failure"]:
+            out(failure=meta["failure"])
         if screen:
             print("----- screen tail -----")
             print(tail(screen, 15))
-    r = meta.get("retry") or {}
-    retried = r.get("n") if r.get("round") == meta["round"] and r.get("n") else None
-    if retried:
-        out(retried=f"{r['n']}({r.get('kind')})")
-    if r:
-        r["key"] = None
-    extra = grandchildren(meta)
-    if extra:
-        out(nested=",".join(extra))
-    meta["acked"] = key
-    event(meta, "settle", state=o["state"], status=o["status"], turn=o["turn"], report=meta["report_check"],
-          failure=meta["failure"], retried=retried, nested=extra or None)
-    usage = helper_usage(meta)
-    if usage:
-        event(meta, "codex", **usage)
-    save(run, meta)
-    if o["state"] != "gone":
-        relabel(meta, report=meta["report_check"], failure=meta["failure"], retry=None)
-    if meta["failure"] == "context_limit" and meta.get("open", True):
-        # Its session cannot go on: keep what it did now, while the terminal and logs are there.
-        out(handoff=freeze(run, meta, 0, "context_limit"))
-    elif (meta.get("agent") == "agy" and meta.get("fallback") == "codex" and meta["failure"] in FALLBACK_ON
-          and meta["report_check"] != "ok"):
-        fall_back(run, meta)
+        r = meta.get("retry") or {}
+        retried = r.get("n") if r.get("round") == meta["round"] and r.get("n") else None
+        if retried:
+            out(retried=f"{r['n']}({r.get('kind')})")
+        if r:
+            r["key"] = None
+        extra = grandchildren(meta)
+        if extra:
+            out(nested=",".join(extra))
+        meta["acked"] = key
+        event(meta, "settle", state=o["state"], status=o["status"], turn=o["turn"], report=meta["report_check"],
+              failure=meta["failure"], retried=retried, nested=extra or None)
+        if usage:
+            event(meta, "codex", **usage)
+        save(run, meta)
+        if o["state"] != "gone":
+            relabel(meta, report=meta["report_check"], failure=meta["failure"], retry=None)
+        if control(run)["state"] == "running":
+            if meta["failure"] == "context_limit" and meta.get("open", True):
+                # Its session cannot go on: keep what it did while the terminal and logs are there.
+                out(handoff=freeze(run, meta, 0, "context_limit"))
+            elif (meta.get("agent") == "agy" and meta.get("fallback") == "codex" and meta["failure"] in FALLBACK_ON
+                  and meta["report_check"] != "ok"):
+                fall_back(run, meta)
 
 
 def fall_back(run: Path, meta: dict):
@@ -1300,51 +1447,65 @@ def retry_step(run: Path, meta: dict, o: dict, key: str) -> bool:
     """Handle a settled state `key` the dispatching Claude has not seen. True while it is being retried
     (scheduled, or just told to carry on), so it is not reported; False to report it."""
     delays = retry_delays()
-    r = meta.get("retry") or {}
+    expected_retry = meta.get("retry")
+    r = dict(expected_retry or {})
     if r.get("round") != meta["round"]:
         r = {"round": meta["round"], "n": 0}
     now = int(time.time())
-    if r.get("key") == key:  # scheduled for this very state
+    scheduled = r.get("key") == key
+    if scheduled:
         if now < r["at"]:
             return True
-        if r["kind"] == "network" and not online():
+        offline = r["kind"] == "network" and not online()
+        kind = None
+    else:
+        offline = False
+        kind = retry_kind(meta, o)
+    with run_topic_guard(run):
+        refuse_if_adopted(run)
+        current = current_call(run, meta)
+        if current is None:
+            return False
+        # The probe may have raced another collector, a pause, or a completed handover.
+        if control(run)["state"] != "running" or topic_hold(run):
+            return bool(r.get("kind"))
+        if current.get("retry") != expected_retry:
+            meta.update(current)
+            return bool((current.get("retry") or {}).get("key"))
+        meta.update(current)
+        if scheduled and offline:
             r["at"] = now + NET_RECHECK
             meta["retry"] = r
             save(run, meta)
             return True
-        task = Path(meta["agent_dir"]) / f"task-{meta['round']}.md"
-        with run_topic_guard(run):
-            # A pause or stop of the run or its Topic since this meta was read: send nothing.
-            if (control(run)["state"] != "running" or topic_hold(run)
-                    or ((load(run, meta["call"]).get("retry") or {}).get("key")) != key):
-                return True
+        if scheduled:
+            task = Path(meta["agent_dir"]) / f"task-{meta['round']}.md"
             res = hc_json("send", meta["name"], RETRY_MSG.format(why=RETRY_WHY[r["kind"]], task=task))
-        event(meta, "send", why="retry", kind=r["kind"], n=r["n"], task=str(task), sent=bool(res and res.get("started")))
-        if res and res.get("started"):
-            r["key"], r["sent_at"] = None, now
-        elif r.get("send_fails", 0) < 2:
-            r["send_fails"], r["at"] = r.get("send_fails", 0) + 1, now + 15
-        else:
+            event(meta, "send", why="retry", kind=r["kind"], n=r["n"], task=str(task), sent=bool(res and res.get("started")))
+            if res and res.get("started"):
+                r["key"], r["sent_at"] = None, now
+            elif r.get("send_fails", 0) < 2:
+                r["send_fails"], r["at"] = r.get("send_fails", 0) + 1, now + 15
+            else:
+                return False
+            meta["retry"] = r
+            save(run, meta)
+            return True
+        if kind == "network":
+            r.update(kind=kind, key=key, at=now + NET_RECHECK, send_fails=0)
+            meta["retry"] = r
+            event(meta, "offline", n=r["n"])
+            save(run, meta)
+            relabel(meta, retry=None, net="down", failure=None)
+            return True
+        if not kind or r["n"] >= len(delays):
             return False
+        r.update(n=r["n"] + 1, kind=kind, key=key, at=now + delays[r["n"]], send_fails=0)
         meta["retry"] = r
+        event(meta, "retry", kind=kind, n=r["n"], max=len(delays), at=r["at"])
         save(run, meta)
+        relabel(meta, retry=f"{kind} {r['n']}/{len(delays)}", failure=None)
         return True
-    kind = retry_kind(meta, o)
-    if kind == "network":
-        r.update(kind=kind, key=key, at=now + NET_RECHECK, send_fails=0)
-        meta["retry"] = r
-        event(meta, "offline", n=r["n"])
-        save(run, meta)
-        relabel(meta, retry=None, net="down", failure=None)
-        return True
-    if not kind or r["n"] >= len(delays):
-        return False
-    r.update(n=r["n"] + 1, kind=kind, key=key, at=now + delays[r["n"]], send_fails=0)
-    meta["retry"] = r
-    event(meta, "retry", kind=kind, n=r["n"], max=len(delays), at=r["at"])
-    save(run, meta)
-    relabel(meta, retry=f"{kind} {r['n']}/{len(delays)}", failure=None)
-    return True
 
 
 def retrying_line(retrying: list) -> str:
@@ -1367,10 +1528,16 @@ def mark_net(run: Path, working: list) -> bool:
         return False
     down = not online()
     for meta, o in working:
-        if o["state"] == "live" and bool(meta.get("net_down")) != down:
-            meta["net_down"] = int(time.time()) if down else None
-            save(run, meta)
-            relabel(meta, net="down" if down else None)
+        with run_topic_guard(run):
+            refuse_if_adopted(run)
+            current = current_call(run, meta)
+            if current is None or control(run)["state"] != "running":
+                continue
+            if o["state"] == "live" and bool(current.get("net_down")) != down:
+                current["net_down"] = int(time.time()) if down else None
+                save(run, current)
+                relabel(current, net="down" if down else None)
+            meta.update(current)
     return down
 
 
@@ -1419,10 +1586,12 @@ def held_line(run: Path):
 
 def cmd_collect(a):
     run = Path(a.run).resolve()
+    if a.call is not None:
+        load(run, a.call)
     nudge(repo_of_run(run))
     if held_line(run):
         return
-    if a.call:
+    if a.call is not None:
         meta = load(run, a.call)
         collect_one(run, meta, observe(meta))
     news, working, retrying = pending(run)
@@ -1466,19 +1635,25 @@ def cmd_wait(a):
             return
         now = time.time()
         for meta, o in working:
-            seen = meta.get("working_since")
-            if not seen or seen[0] != o["turn"]:
-                meta["working_since"] = [o["turn"], int(now)]
-                save(run, meta)
-            elif now - seen[1] > a.stall and meta.get("stall_reported") != o["turn"]:
-                meta["stall_reported"] = o["turn"]
-                event(meta, "stall", minutes=int((now - seen[1]) / 60), turn=o["turn"])
-                save(run, meta)
-                print(f"STALL CALL={meta['call']} NAME={meta['name']} working {int((now - seen[1]) / 60)} min "
-                      f"in turn {o['turn']}")
-                print(tail(hc("read", meta["name"], "--lines", "0").stdout, 8))
-                out(working=",".join(m["call"] for m, _ in working), retrying=retrying_line(retrying), **net_kv())
-                return
+            with run_topic_guard(run):
+                refuse_if_adopted(run)
+                current = current_call(run, meta)
+                if current is None or control(run)["state"] != "running":
+                    continue
+                meta = current
+                seen = meta.get("working_since")
+                if not seen or seen[0] != o["turn"]:
+                    meta["working_since"] = [o["turn"], int(now)]
+                    save(run, meta)
+                elif now - seen[1] > a.stall and meta.get("stall_reported") != o["turn"]:
+                    meta["stall_reported"] = o["turn"]
+                    event(meta, "stall", minutes=int((now - seen[1]) / 60), turn=o["turn"])
+                    save(run, meta)
+                    print(f"STALL CALL={meta['call']} NAME={meta['name']} working {int((now - seen[1]) / 60)} min "
+                          f"in turn {o['turn']}")
+                    print(tail(hc("read", meta["name"], "--lines", "0").stdout, 8))
+                    out(working=",".join(m["call"] for m, _ in working), retrying=retrying_line(retrying), **net_kv())
+                    return
         if not working:
             out(wait="nothing_running")
             return
@@ -1508,9 +1683,12 @@ def cmd_diagnose(a):
     print(tail(screen, 25))
 
 
+@run_topic_held
 def cmd_cleanup(a):
     run = Path(a.run).resolve()
-    for c in ([a.call] if a.call else calls(run)):
+    refuse_if_adopted(run)
+    failed = []
+    for c in ([a.call] if a.call is not None else calls(run)):
         meta = load(run, c)
         if meta.get("report_check") is None and Path(meta["report"]).is_file():
             # A report read without wait or collect is still the round's verdict; record it before the terminal goes.
@@ -1518,13 +1696,18 @@ def cmd_cleanup(a):
             meta["report_check"] = {"REPORT_OK": "ok", "REPORT_BAD": "bad"}.get(line.splitlines()[0] if line else "", "missing")
             event(meta, "settle", state="gone", status=None, turn=None, report=meta["report_check"])
         backup_report(meta)
-        hc("kill", meta.get("address") or meta["name"])
-        hc("rm", meta.get("address") or meta["name"])
+        if not close_terminal(meta):
+            save(run, meta)
+            out(cleanup_failed=c, failure="other")
+            failed.append(c)
+            continue
         meta["open"] = False
         meta.pop("lost", None)  # dealt with
         save(run, meta)
         event(meta, "cleanup")
         out(removed=c)
+    if failed:
+        sys.exit(3)
 
 
 # ---- freeze: stop a helper and keep everything another agent needs to carry on -------------------------
@@ -1582,31 +1765,49 @@ def helper_digest(meta: dict) -> dict:
     return lib.codex_digest(paths)
 
 
+def handoff_current(run: Path, meta: dict) -> dict:
+    """Revalidate under run_topic_guard before a handoff's terminal or file writes."""
+    refuse_if_adopted(run)
+    current = current_call(run, meta)
+    if current is None:
+        fail(f"STALE_HANDOFF: {meta['call']} changed while its helper was being frozen", code=3)
+    return current
+
+
 def freeze(run: Path, meta: dict, ask: int, why: str) -> Path:
     """Stop the helper and keep its state: a progress note it writes (asked, up to `ask` s), its screen,
     a snapshot of its worktree, its session logs and report; close its terminal; write its handoff
     package. Returns the package folder. Idempotent per round."""
     k = meta["round"]
-    fz = meta.get("frozen") or {}
     pkg = Path(meta["agent_dir"]) / "handoff" / f"r{k}"
-    if fz.get("round") == k and (pkg / "handoff.json").exists():
-        return pkg
+    with run_topic_guard(run):
+        current = handoff_current(run, meta)
+        if (current.get("frozen") or {}).get("round") == k and (pkg / "handoff.json").exists():
+            return pkg
     lib = handoff_lib()
     o = observe(meta)
     progress = Path(meta["report"]).parent / f"progress-r{k}.md"
-    progress.parent.mkdir(parents=True, exist_ok=True)
-    progress.unlink(missing_ok=True)
+    with run_topic_guard(run):
+        current = handoff_current(run, meta)
+        if (current.get("frozen") or {}).get("round") == k and (pkg / "handoff.json").exists():
+            return pkg
+        progress.parent.mkdir(parents=True, exist_ok=True)
+        progress.unlink(missing_ok=True)
     screen, asked = "", False
     if o["state"] == "live":
         target = meta.get("address") or meta["name"]
         kind = classify(hc("read", target, "--lines", "60").stdout) if o["status"] == "error" else None
         if o["status"] == "working":
-            interrupt(meta)
+            with run_topic_guard(run):
+                interrupt(handoff_current(run, meta))
             time.sleep(1)
             o = observe(meta)
         if ask > 0 and o["status"] != "blocked" and kind not in NO_ASK and meta.get("failure") not in NO_ASK:
-            res = hc_json("send", target, FREEZE_MSG.format(progress=progress))
-            asked = bool(res and res.get("started"))
+            with run_topic_guard(run):
+                current = handoff_current(run, meta)
+                res = hc_json("send", current.get("address") or current["name"],
+                              FREEZE_MSG.format(progress=progress))
+                asked = bool(res and res.get("started"))
             turn, deadline = o["turn"], time.time() + ask
             while asked and time.time() < deadline:
                 hc("wait", target, "--timeout", str(int(min(15, max(1, deadline - time.time())))))
@@ -1615,32 +1816,75 @@ def freeze(run: Path, meta: dict, ask: int, why: str) -> Path:
                     break
                 time.sleep(2)
             if observe(meta).get("status") == "working":
-                interrupt(meta)
+                with run_topic_guard(run):
+                    interrupt(handoff_current(run, meta))
         screen = hc("read", target, "--lines", "200").stdout
-        (Path(meta["agent_dir"]) / f"screen-r{k}.txt").write_text(screen)
+        with run_topic_guard(run):
+            current = handoff_current(run, meta)
+            (Path(current["agent_dir"]) / f"screen-r{k}.txt").write_text(screen)
     note = progress.read_text() if progress.exists() else None
-    ref = commit = None
-    if meta["mode"] != "read":
-        ref = f"refs/cc-dispatch/{run.name}/{meta['call']}/r{k}"
-        commit = lib.snapshot(meta["dir"], ref, f"cc-dispatch freeze {run.name} {meta['call']} r{k}: {why}")
-    digest = helper_digest(meta)
-    backup_report(meta)
-    meta["frozen"] = {"round": k, "why": why, "at": int(time.time()), "asked": asked, "progress": bool(note),
-                      "snapshot": commit, "snapshot_ref": ref if commit else None,
-                      "screen": bool(screen), "package": str(pkg)}
-    if o["state"] != "gone":
-        hc("kill", meta.get("address") or meta["name"])
-        hc("rm", meta.get("address") or meta["name"])
-    meta["open"] = False
-    meta["acked"] = "gone"  # the closed terminal is not news for wait
-    save(run, meta)
-    lib.helper_package(meta, run, why, digest, screen=screen, progress=note)
-    event(meta, "freeze", why=why, asked=asked, progress=bool(note), snapshot=commit, package=str(pkg))
-    return pkg
+    ref = commit = pending_ref = pending_package = None
+    try:
+        if meta["mode"] != "read":
+            ref = f"refs/cc-dispatch/{run.name}/{meta['call']}/r{k}"
+            # Slow readers must never move a ref already named in another freeze's delivered package.
+            pending_ref = f"{ref}-pending-{secrets.token_hex(8)}"
+            commit = lib.snapshot(meta["dir"], pending_ref,
+                                  f"cc-dispatch freeze {run.name} {meta['call']} r{k}: {why}")
+        digest_meta = dict(meta)
+        digest = helper_digest(digest_meta)
+        with run_topic_guard(run):
+            current = handoff_current(run, meta)
+            if (current.get("frozen") or {}).get("round") == k and (pkg / "handoff.json").exists():
+                return pkg
+            if not close_terminal(current):
+                fail(f"FREEZE_FAILED: {meta['call']} terminal closure is unconfirmed", code=3)
+            backup_report(current)
+            if current.get("rollouts") == meta.get("rollouts") and "rollouts" in digest_meta:
+                current["rollouts"] = digest_meta["rollouts"]
+            current["frozen"] = {
+                "round": k, "why": why, "at": int(time.time()), "asked": asked, "progress": bool(note),
+                "snapshot": commit, "snapshot_ref": ref if commit else None,
+                "screen": bool(screen), "package": str(pkg),
+            }
+            current["open"] = False
+            current["acked"] = "gone"  # the closed terminal is not news for wait
+            pending_package = pkg.with_name(f".r{k}-pending-{secrets.token_hex(8)}")
+            previous_ref, published_ref, published_package = None, False, False
+            try:
+                lib.helper_package(current, run, why, digest, screen=screen, progress=note,
+                                   destination=pending_package)
+                if commit:
+                    previous_ref = (lib.git(current["dir"], "rev-parse", "--verify", ref) or "").strip()
+                    if lib.git(current["dir"], "update-ref", ref, commit, previous_ref) is None:
+                        fail(f"FREEZE_FAILED: {meta['call']} snapshot could not be published", code=3)
+                    published_ref = True
+                if pkg.exists():  # an incomplete package from a previous attempt
+                    shutil.rmtree(pkg)
+                pending_package.rename(pkg)
+                published_package = True
+                save(run, current)
+            except BaseException:
+                if published_ref:
+                    if previous_ref:
+                        lib.git(current["dir"], "update-ref", ref, previous_ref, commit)
+                    else:
+                        lib.git(current["dir"], "update-ref", "-d", ref, commit)
+                if published_package:
+                    shutil.rmtree(pkg, ignore_errors=True)
+                raise
+            event(current, "freeze", why=why, asked=asked, progress=bool(note), snapshot=commit, package=str(pkg))
+        return pkg
+    finally:
+        if pending_ref:
+            lib.git(meta["dir"], "update-ref", "-d", pending_ref)
+        if pending_package:
+            shutil.rmtree(pending_package, ignore_errors=True)
 
 
 def cmd_freeze(a):
     run = Path(a.run).resolve()
+    refuse_if_adopted(run)
     meta = load(run, a.call)
     pkg = freeze(run, meta, a.ask, a.why)
     fz = load(run, a.call)["frozen"]
@@ -1656,14 +1900,18 @@ def cmd_handover(a):
     """Freeze a helper (unless it is already) and start `--to` on the same task, worktree and report,
     as the call's next round, its first message the package's prompt."""
     run = Path(a.run).resolve()
-    refuse_unless_running(run)
-    activate_run(run)
-    if a.to not in AGENTS:
-        fail(f"UNKNOWN_AGENT: {a.to} (one of {', '.join(AGENTS)})")
-    meta = load(run, a.call)
-    old = meta.get("agent") or "codex"
-    if observe(meta)["state"] == "live":  # the panel shows it as being handed over while freeze runs
-        relabel(meta, handover=a.to)
+    with run_topic_guard(run):
+        meta = load(run, a.call)
+        refuse_unless_running(run)
+        activate_run(run)
+        if a.to not in AGENTS:
+            fail(f"UNKNOWN_AGENT: {a.to} (one of {', '.join(AGENTS)})")
+        old = meta.get("agent") or "codex"
+    observed = observe(meta)
+    with run_topic_guard(run):
+        current = handoff_current(run, meta)
+        if observed["state"] == "live":  # the panel shows it as being handed over while freeze runs
+            relabel(current, handover=a.to)
     pkg = freeze(run, meta, a.ask, a.why)  # slow (asks for a progress note): outside the Topic lock
     with run_topic_guard(run):  # a Topic pause or stop since then: the helper stays frozen, nothing starts
         refuse_unless_running(run)
@@ -1690,6 +1938,10 @@ def handover_launch(run: Path, a, pkg: Path, old: str):
     except ValueError as e:
         fail(f"BAD_HANDOFF: {e}")
     k = meta["round"]
+    if data.get("round") != k or (meta.get("frozen") or {}).get("round") != k:
+        fail(f"STALE_HANDOFF: {a.call} has advanced beyond the frozen round", code=3)
+    if meta.get("open", True) or not close_terminal(meta):
+        fail(f"FREEZE_FAILED: {a.call} terminal closure is unconfirmed", code=3)
     meta["round"] = k + 1
     rep = Path(meta["report"])
     if rep.exists():
@@ -1732,9 +1984,11 @@ def call_rows(run: Path) -> list:
     return rows
 
 
+@run_topic_held
 def cmd_handoff(a):
     """Stop this dispatcher's new work on the run and leave a package for the next main agent."""
     run = Path(a.run).resolve()
+    refuse_if_adopted(run)
     if not run.is_dir():
         fail(f"NO_RUN: {run}")
     c = control(run)
@@ -1826,6 +2080,7 @@ def reopen_lost_held(run: Path, only, fresh):
             (back if how == "resume" else new).append(call)
             if call not in held:
                 held.append(call)
+                set_control(run, state="paused", held=held)  # a later start() that fails exits; this one stays held
         else:
             failed.append(call)
     set_control(run, state="paused", held=held)
@@ -1838,19 +2093,21 @@ def lost_calls(run: Path) -> list:
 
 def main_of(run: Path, c: dict = None) -> dict:
     """The run's main agent: {terminal, agent, session, space, cwd} as the newest dispatch or adopt recorded
-    them, `live` (its terminal still runs an agent, not a bare shell) and `now` (what it runs)."""
+    them, its confirmed `presence` (live|absent|unknown), `live` and `now` (what it runs)."""
     c = c or control(run)
     metas = [load(run, x) for x in calls(run)]
     newest = max(metas, key=lambda m: max((m.get("adopted") or {}).get("at") or 0, m.get("started_at") or 0),
                  default={})
     term = c.get("owner") or newest.get("parent")
-    now = agent_on(hc_json("get", term)) if term else None
+    info = hc_json("get", term, observation=True) if term else {"state": "gone"}
+    presence = main_presence(info)
+    now = agent_on(info) if presence == "live" else None
     session = newest.get("session")
     if not session and main_key(newest.get("dispatcher_agent")) == "agy":  # its id may not reach its tools
         session = agy_conversation(str(run), newest.get("started_at") or 0)
     return {"terminal": term, "agent": newest.get("dispatcher_agent"), "session": session,
             "space": newest.get("space"), "cwd": newest.get("claude_cwd") or str(run.parent.parent),
-            "live": bool(now), "now": now}
+            "live": presence == "live", "now": now, "presence": presence}
 
 
 def resume_main(m: dict):
@@ -1887,11 +2144,13 @@ def print_prompt(pkg: Path):
     print("----- end -----")
 
 
+@run_topic_held
 def cmd_recover(a):
     """Reopen the helpers whose terminals vanished, in their own sessions when those can be found (else a new
     one on the same task and folder), all idle, with the run paused and them held; if the main agent's terminal
     is gone too, leave a package for whoever takes over (the main agent's own session reopened, or another)."""
     run = Path(a.run).resolve()
+    refuse_if_adopted(run)
     if not run.is_dir():
         fail(f"NO_RUN: {run}")
     c = control(run)
@@ -1934,12 +2193,26 @@ def earlier_mains(meta: dict, frm, me: dict) -> list:
     return mains
 
 
+@contextmanager
+def adopting_run(run):
+    repo = repo_of_run(run)
+    with run_topic_guard(run):
+        topic = run_topic(run)
+        path = topic_dir(repo, topic) / "topic.json" if topic else None
+        previous = read_json_strict(path, {}).get("owner") if path else None
+        yield
+        changed = path and read_json_strict(path, {}).get("owner") != previous
+    # Adoption may wake pending requests, which must observe terminals after releasing both locks.
+    if changed:
+        nudge(repo)
+
+
 def adopt_package(run: Path, data: dict, me: dict, c: dict) -> dict:
     """Record this main agent as every call's parent and put the run back in its state before the handoff,
-    owned by this terminal. → what to print (KEY=value)."""
+    owned by this terminal. Callers hold Topic then run through authorization and this write."""
     old = (data.get("from") or {}).get("terminal")
     topic = run_topic(run)
-    owner_changed, owner_kept = False, []
+    owner_kept = []
     if topic:
         repo = repo_of_run(run)
         with topic_lock(repo, topic):
@@ -1952,7 +2225,6 @@ def adopt_package(run: Path, data: dict, me: dict, c: dict) -> dict:
                         "terminal": me["parent"], "agent": me["dispatcher_agent"], "session": me["session"],
                         "space": me["space"], "cwd": me["claude_cwd"],
                     }, "task_takeover")
-                    owner_changed = True
             # The Task's executor becomes the new main agent; handoffs keeps who it went from and to.
             task = topic_data.get("tasks", {}).get(read_json(run / "state.json", {}).get("task"))
             if task is not None and task.get("run") == run.name and old != me["parent"]:
@@ -1982,8 +2254,6 @@ def adopt_package(run: Path, data: dict, me: dict, c: dict) -> dict:
               "agent": me["dispatcher_agent"] or "unknown"}
     if owner_kept:
         result["owner_kept"] = ",".join(owner_kept)
-    if owner_changed:
-        nudge(repo)
     return result
 
 
@@ -1994,14 +2264,19 @@ def cmd_adopt(a):
     me = dispatcher()
     if not me["parent"]:
         fail("NOT_IN_HERDR: adopt from the herdr terminal the new main agent runs in (HC_TERMINAL_ID is empty)", code=2)
-    try:
-        data = handoff_lib().read(a.frm)
-    except ValueError as e:
-        fail(f"BAD_HANDOFF: {e}", code=2)
-    if data.get("level") != "dispatcher":
-        fail(f"BAD_HANDOFF: {a.frm} is a helper's package (adopt takes a main agent's)", code=2)
-    if Path(data["run"]).resolve() != run:
-        fail(f"BAD_HANDOFF: {a.frm} is for {data['run']}, not {run}", code=2)
+    with adopting_run(run):
+        try:
+            data = handoff_lib().read(a.frm)
+        except ValueError as e:
+            fail(f"BAD_HANDOFF: {e}", code=2)
+        if data.get("level") != "dispatcher":
+            fail(f"BAD_HANDOFF: {a.frm} is a helper's package (adopt takes a main agent's)", code=2)
+        if Path(data["run"]).resolve() != run:
+            fail(f"BAD_HANDOFF: {a.frm} is for {data['run']}, not {run}", code=2)
+        adopt_held(run, data, me)
+
+
+def adopt_held(run: Path, data: dict, me: dict):
     c = control(run)
     if c["state"] != "handoff" and c.get("owner") != me["parent"]:
         fail(f"NOT_HANDED_OFF: {run.name} is {c['state']}; its main agent has not run handoff (or cancelled it)", code=3)
@@ -2032,6 +2307,11 @@ def cmd_takeover(a):
     if not me["parent"]:
         fail("NOT_IN_HERDR: take over from the herdr terminal the new main agent runs in (HC_TERMINAL_ID is empty)", code=2)
     ensure_home()
+    with adopting_run(run):
+        takeover_held(run, a, me)
+
+
+def takeover_held(run: Path, a, me: dict):
     c = control(run)
     skill = skill_of(run)
     if c["state"] == "stopping":
@@ -2046,6 +2326,11 @@ def cmd_takeover(a):
         return
     m = main_of(run, c)
     mine = m["terminal"] == me["parent"]
+    if m["presence"] == "unknown" and not mine and not a.force:
+        print(f"MAIN_UNKNOWN: cannot confirm the main agent's state ({m['terminal']}); retry, or use --force "
+              "only after the user approves taking it over")
+        out(takeover="refused", main="unknown", main_terminal=m["terminal"], skill=skill)
+        sys.exit(3)
     if m["live"] and not mine and not a.force:
         print(MAIN_LIVE.format(agent=m["now"], term=m["terminal"]))
         out(takeover="refused", main="live", main_terminal=m["terminal"], main_agent=m["now"], skill=skill)
@@ -2056,7 +2341,7 @@ def cmd_takeover(a):
     if mine:  # this terminal dispatched it (the main agent restarted in place): nothing to adopt
         out(takeover="self", run_control=control(run)["state"], skill=skill, **rec)
         return
-    why = "forced" if m["live"] else "recover" if lost else "takeover"
+    why = "forced" if m["live"] or m["presence"] == "unknown" else "recover" if lost else "takeover"
     pkg = leave_package(run, why, m, control(run))
     data = handoff_lib().read(pkg)
     out(takeover="adopted", via=why, **rec, **adopt_package(run, data, me, control(run)))
@@ -2135,6 +2420,12 @@ def topic_dir(repo, tid):
 def topic_lock(repo, tid):
     with file_lock(topic_dir(repo, tid).parent / f".{tid}.lock"):
         yield
+
+
+def run_lock(run):
+    """Kept beside the run directory, so removing the directory cannot replace a held lock."""
+    run = Path(run).resolve()
+    return file_lock(run.parent / f".{run.name}.lock")
 
 
 def depends_lock(repo):
@@ -2225,7 +2516,12 @@ def topic_owner(terminal=None):
 
 def owner_presence(owner: dict | None) -> str:
     terminal = (owner or {}).get("terminal")
-    info = hc_json("get", terminal) if terminal else None
+    if not terminal:
+        return "absent"
+    info = hc_json("get", terminal, observation=True)
+    presence = main_presence(info)
+    if presence != "live":
+        return presence
     expected = main_key((owner or {}).get("agent"))
     if (not agent_on(info) or not expected
             or main_key(program_of(info)) != expected):
@@ -2569,7 +2865,8 @@ def reconcile_block_requests(repo, topic, snapshots, keep, replace):
             if key in keep:
                 retained[key] = item["id"]
             elif edge[0] == replace:
-                withdraw_approval(repo, target, snapshots[target], store, item, journal, "来源 Task 已重新设置阻挡")
+                why = "来源 Task 已重新设置阻挡" if replace in snapshots[topic]["tasks"] else "来源 Task 已删除"
+                withdraw_approval(repo, target, snapshots[target], store, item, journal, why)
     return retained
 
 
@@ -2894,10 +3191,11 @@ def cmd_topic_task(a):
     # two concurrent edits from committing a cycle.
     blocks = getattr(a, "blocks", None)
     edit_depends = any(getattr(a, flag, None) is not None for flag in ("depends", "add_depends", "remove_depends"))
-    depends = depends_lock(repo) if edit_depends or blocks is not None else contextlib.nullcontext()
+    replace = a.task if a.topic_cmd == "task-rm" or (a.topic_cmd == "task-edit" and blocks is not None) else None
+    depends = depends_lock(repo) if edit_depends or replace is not None or blocks is not None else contextlib.nullcontext()
     refs = topic_ids(blocks) if blocks is not None else []
-    replace = a.task if a.topic_cmd == "task-edit" and blocks is not None else None
     with depends, task_dependency_topics(repo, a.topic, refs, replace) as snapshots:
+        require_topic_writer(a, repo, a.topic)
         data = snapshots[a.topic]
         topic_writable(data)
         if a.topic_cmd == "task-add":
@@ -2937,7 +3235,7 @@ def cmd_topic_task(a):
                                 deps.append(ref)
                             elif flag == "remove_depends":
                                 deps[:] = [d for d in deps if d not in matches]
-        user_replacement = replace is not None and not os.environ.get("HC_TERMINAL_ID")
+        user_replacement = blocks is not None and replace is not None and not os.environ.get("HC_TERMINAL_ID")
         if user_replacement:
             refs, keep = user_block_selection(repo, a.topic, tid, refs, snapshots)
         changed = (apply_task_blocks(a.topic, {tid: refs}, snapshots, replace is not None)
@@ -2958,6 +3256,7 @@ def cmd_topic_task(a):
 def cmd_topic_backlog(a):
     repo = topic_repo(a)
     with topic_lock(repo, a.topic):
+        require_topic_writer(a, repo, a.topic)
         topic_writable(load_topic(repo, a.topic))
         backlog = load_backlog(repo, a.topic)
         if a.topic_cmd == "backlog-add":
@@ -2989,7 +3288,7 @@ def topic_message(repo, data, request, task_id=None, item_ids=None):
     return (f"[cc-dispatch 面板] 请细化 Topic {data['id']}「{title}」的 backlog 条目 {','.join(item_ids)}："
             f"读 {topic_dir(repo, data['id'])}/backlog.json 里这些条目，拆成草稿 Task（每个有 title、kind、detail），"
             "结合已有 Task 和产物，主动识别每个草稿要等的 Task（depends_on）和要等它的 Task（blocks），用数组标记。"
-            f"用 python3 {Path(__file__).resolve()} topic refined --topic {data['id']} --ack {request['id']} "
+            f"用 python3 {shlex.quote(str(Path(__file__).resolve()))} topic refined --topic {data['id']} --ack {request['id']} "
             "--drafts '<json>' 一次提交。只建草稿，不要派发。")
 
 
@@ -2997,6 +3296,7 @@ def cmd_topic_request(a):
     request_type, ids = topic_request_args(a)
     repo = topic_repo(a)
     with topic_lock(repo, a.topic):
+        require_topic_writer(a, repo, a.topic)
         data = load_topic(repo, a.topic)
         topic_writable(data, active=not a.cancel)
         backlog = load_backlog(repo, a.topic) if ids is not None else None
@@ -3162,50 +3462,50 @@ def cmd_topic_start(a):
     if not canonical_topic_run(repo, run):
         fail("run must belong to the repository's .cc-dispatch directory", failure="NO_TOPIC", code=3)
     agent = dispatcher()["dispatcher_agent"]
-    bound = topic_binding(repo, run)
-    if bound and a.task and bound != (a.topic, a.task):
-        fail("run is already bound to another task", failure="TASK_TAKEN", code=3)
-    if a.task or bound:
-        topic_id, task_id = (a.topic, a.task) if a.task else bound
-        with topic_lock(repo, topic_id):
-            changed = bind_topic_run(repo, topic_id, task_id, load_topic(repo, topic_id), run, a.request,
-                                     agent, a.kind)
-        if changed:
-            nudge(repo)
-        return
-    parent_task = None
-    if a.topic:  # a new Task in a chosen Topic
-        topic_id, parent_task = a.topic, ""
-    elif a.parent:
-        parent = Path(a.parent).resolve()
-        if repo_of_run(parent) != repo:
-            a.topic_parser.error("--parent must belong to the same repository")
-        inherited = topic_binding(repo, parent)
-        if not inherited:
-            fail("parent run has no topic", failure="NO_TOPIC", code=3)
-        topic_id, parent_task = inherited
-    kind = a.kind or run_kind(run)
-    if kind not in TOPIC_KINDS or kind != run_kind(run):
-        fail("task kind does not match run", failure="KIND_MISMATCH", code=3)
-    if parent_task is not None:
-        with topic_lock(repo, topic_id):
-            data = load_topic(repo, topic_id)
-            topic_writable(data, active=True)
-            task_id = add_topic_task(data, a.title or run.name, kind, parent_task=parent_task or None)
-            changed = bind_topic_run(repo, topic_id, task_id, data, run, a.request, agent, a.kind)
-        if changed:
-            nudge(repo)
-        return
-    owner = topic_owner()
-    while True:
-        topic_id = new_topic_id()
-        with topic_lock(repo, topic_id):
-            if (topic_dir(repo, topic_id) / "topic.json").exists():
-                continue
-            data = new_topic_data(topic_id, a.title or run.name, owner)
-            task_id = add_topic_task(data, a.title or run.name, kind)
-            bind_topic_run(repo, topic_id, task_id, data, run, a.request, agent, a.kind)
-            return
+    with run_topic_guard(run):
+        # The run lock serializes every binding writer; snapshots avoid taking other Topics' locks.
+        bound = topic_binding_snapshot(repo, run)
+        if bound and a.task and bound != (a.topic, a.task):
+            fail("run is already bound to another task", failure="TASK_TAKEN", code=3)
+        if a.task or bound:
+            topic_id, task_id = (a.topic, a.task) if a.task else bound
+            with topic_lock(repo, topic_id):
+                changed = bind_topic_run(repo, topic_id, task_id, load_topic(repo, topic_id), run, a.request,
+                                         agent, a.kind)
+        else:
+            parent_task = None
+            if a.topic:  # a new Task in a chosen Topic
+                topic_id, parent_task = a.topic, ""
+            elif a.parent:
+                parent = Path(a.parent).resolve()
+                if repo_of_run(parent) != repo:
+                    a.topic_parser.error("--parent must belong to the same repository")
+                inherited = topic_binding(repo, parent)
+                if not inherited:
+                    fail("parent run has no topic", failure="NO_TOPIC", code=3)
+                topic_id, parent_task = inherited
+            kind = a.kind or run_kind(run)
+            if kind not in TOPIC_KINDS or kind != run_kind(run):
+                fail("task kind does not match run", failure="KIND_MISMATCH", code=3)
+            if parent_task is not None:
+                with topic_lock(repo, topic_id):
+                    data = load_topic(repo, topic_id)
+                    topic_writable(data, active=True)
+                    task_id = add_topic_task(data, a.title or run.name, kind, parent_task=parent_task or None)
+                    changed = bind_topic_run(repo, topic_id, task_id, data, run, a.request, agent, a.kind)
+            else:
+                owner = topic_owner()
+                while True:
+                    topic_id = new_topic_id()
+                    with topic_lock(repo, topic_id):
+                        if (topic_dir(repo, topic_id) / "topic.json").exists():
+                            continue
+                        data = new_topic_data(topic_id, a.title or run.name, owner)
+                        task_id = add_topic_task(data, a.title or run.name, kind)
+                        changed = bind_topic_run(repo, topic_id, task_id, data, run, a.request, agent, a.kind)
+                        break
+    if changed:
+        nudge(repo)
 
 
 def cmd_topic_list(a):
@@ -3251,8 +3551,11 @@ def cmd_topic_takeover(a):
                     out(blocking_task=f"{tid}\t{run}\t{clean_line(title)}")
                 fail("原负责人还有未完成的 Task，请先在面板上交接这些 Task。",
                      failure="OWNER_HAS_ACTIVE_TASKS", code=3)
-            if owner_presence(owner) != "absent" and not a.force:
-                fail("原负责人仍在线；用户确认后可用 --force 接手。", failure="OWNER_LIVE", code=3)
+            presence = owner_presence(owner)
+            if presence != "absent" and not a.force:
+                message = ("原负责人状态无法确认；请重试，或在用户确认后用 --force 接手。"
+                           if presence == "unknown" else "原负责人仍在线；用户确认后可用 --force 接手。")
+                fail(message, failure="OWNER_LIVE", code=3)
             set_topic_owner(data, topic_owner(), "takeover")
             save_topic(repo, a.topic, data)
             result = "adopted"
@@ -3300,9 +3603,25 @@ def cmd_topic_notes(a):
         if terminal and not a.as_user:
             fail("请由用户请求负责人整理讨论。", failure="NOT_OWNER", code=3)
         topic_writable(data)
-        info, reason = terminal_delivery_check(owner.get("terminal"), owner.get("agent"))
+        snapshot = data
+    observed, reason = terminal_delivery_check(owner.get("terminal"), owner.get("agent"))
+    with topic_lock(repo, a.topic):
+        data = delivery_topic_data(repo, a.topic)
+        if not data:
+            fail(f"topic not found: {a.topic}", failure="TOPIC_NOT_FOUND", code=3)
+        topic_writable(data)
+        if (data.get("owner") != snapshot.get("owner")
+                or data.get("owner_notes") != snapshot.get("owner_notes")
+                or data.get("created_at") != snapshot.get("created_at")):
+            reason = "busy"
         if not reason and owner_unfinished_tasks(repo, data, owner.get("terminal")):
             reason = "tasks"
+        info = None
+        if not reason:
+            info, reason = terminal_delivery_status(owner.get("terminal"), owner.get("agent"))
+            if info and terminal_delivery_identity(info, owner["terminal"]) != terminal_delivery_identity(
+                    observed, owner["terminal"]):
+                reason = "agent"
         if reason:
             out(reason=reason)
             fail("当前无法请负责人整理讨论。", failure="NOTES_UNAVAILABLE", code=3)
@@ -3342,12 +3661,19 @@ def topic_binding_snapshot(repo, run):
 
 def run_message_controller(run, c=None):
     c = c if c is not None else control(run)
-    if c.get("owner"):
-        return c["owner"]
-    metas = [load(run, name) for name in calls(run)]
-    newest = max(metas, key=lambda m: max((m.get("adopted") or {}).get("at") or 0,
-                                        m.get("started_at") or 0), default={})
-    return newest.get("parent")
+    source = run / "control.json"
+    controller = c.get("owner")
+    if not controller:
+        metas = [(meta_path(run, name), load(run, name)) for name in calls(run)]
+        source, newest = max(
+            metas, key=lambda entry: max((entry[1].get("adopted") or {}).get("at") or 0,
+                                         entry[1].get("started_at") or 0),
+            default=(source, {}))
+        controller = newest.get("parent")
+    if controller and not isinstance(controller, str):
+        raise FileUnreadable(f"{source} has an invalid controller address; repair or move it aside "
+                             "before retrying", damaged=True)
+    return controller
 
 
 def caller(args, repo):
@@ -3388,7 +3714,7 @@ def caller(args, repo):
 
 
 def require_topic_writer(a, repo, topic):
-    """Reuse message ownership without changing a command's missing-Topic errors or taking locks."""
+    """Check current ownership; handlers repeat this under their locks before their first write."""
     if not os.environ.get("HC_TERMINAL_ID"):
         return
     if not read_json_strict(topic_dir(repo, topic) / "topic.json", {}):
@@ -3398,6 +3724,16 @@ def require_topic_writer(a, repo, topic):
     except SystemExit:
         print("可改用 topic approval-request 提交跨 Topic 修改申请。")
         raise
+
+
+@contextmanager
+def topic_run_control(repo, topic):
+    """The Topic handler verified its writer under the Topic lock before starting this batch."""
+    token = _TOPIC_RUN_CONTROL.set((Path(repo).resolve(), topic))
+    try:
+        yield
+    finally:
+        _TOPIC_RUN_CONTROL.reset(token)
 
 
 def MSG_DIR(repo):
@@ -4390,25 +4726,33 @@ def cmd_topic_msg_ack(a):
     acked = []
     for mid in dict.fromkeys(part.strip() for part in a.ids.split(",") if part.strip()):
         topic = message_location(repo, mid)
-        with topic_lock(repo, topic):
-            data = load_messages(repo, topic)
-            item = next(item for item in data["items"] if item["id"] == mid)
-            if sent_by(item, identity) and item.get("answer") is not None:
-                record = item["answer"]
-            elif topic == identity["topic"]:
-                record = item
-            else:
-                fail("cannot acknowledge another topic's message", failure="NOT_OWNER", code=3)
-            if identity["user"] and record is item:
-                # The person has seen it; handling it stays with the main agent, which still receives it.
-                if item.get("user_seen") is not True:
-                    item["user_seen"] = True
+        while True:
+            source = identity["topic"]
+            with contextlib.ExitStack() as locks:
+                for target in sorted({source, topic}):
+                    locks.enter_context(topic_lock(repo, target))
+                identity = caller(a, repo)
+                if identity["topic"] != source:
+                    continue  # A run's binding moved while waiting; release and sort its new locks.
+                data = load_messages(repo, topic)
+                item = next(item for item in data["items"] if item["id"] == mid)
+                if sent_by(item, identity) and item.get("answer") is not None:
+                    record = item["answer"]
+                elif topic == identity["topic"]:
+                    record = item
+                else:
+                    fail("cannot acknowledge another topic's message", failure="NOT_OWNER", code=3)
+                if identity["user"] and record is item:
+                    # The person has seen it; handling it stays with the main agent, which still receives it.
+                    if item.get("user_seen") is not True:
+                        item["user_seen"] = True
+                        save_messages(repo, topic, data)
+                elif record.get("acked_at") is None:
+                    record["acked_at"] = time.time()
+                    record["acked_by"] = "user" if identity["user"] else "agent"
                     save_messages(repo, topic, data)
-            elif record.get("acked_at") is None:
-                record["acked_at"] = time.time()
-                record["acked_by"] = "user" if identity["user"] else "agent"
-                save_messages(repo, topic, data)
-            acked.append(mid)
+                acked.append(mid)
+                break
     out(acked=",".join(acked))
 
 
@@ -4449,14 +4793,16 @@ def cmd_topic_msg_reject(a):
                                 + (f"。拒绝意见：{reason}" if reason else "。")))
             save_messages(repo, topic, data)
             rejected.append(mid)
-    for target, text in notices:
-        with topic_lock(repo, target):
-            source = read_json(topic_dir(repo, target) / "topic.json", {})
-            if not source or any(source.get(key) is not None for key in ("archived", "deleting")):
-                continue
-            box = load_messages(repo, target)
-            box["items"].append(new_message(target, {"user": True}, "notice", text, []))
-            save_messages(repo, target, box)
+        # Each sender hears at once, so a later id that fails does not lose the notices already due.
+        for target, text in notices:
+            with topic_lock(repo, target):
+                source = read_json(topic_dir(repo, target) / "topic.json", {})
+                if not source or any(source.get(key) is not None for key in ("archived", "deleting")):
+                    continue
+                box = load_messages(repo, target)
+                box["items"].append(new_message(target, {"user": True}, "notice", text, []))
+                save_messages(repo, target, box)
+        notices.clear()
     out(rejected=",".join(rejected))
     nudge(repo)
 
@@ -4615,6 +4961,7 @@ def cmd_topic_abandon(a):
         fail("a reason is required to abandon a task", failure="REASON_REQUIRED", code=3)
     repo = topic_repo(a)
     with topic_lock(repo, a.topic):
+        require_topic_writer(a, repo, a.topic)
         data = load_topic(repo, a.topic)
         if data.get("deleting") is not None:
             fail(f"topic is being deleted: {a.topic}", failure="TOPIC_DELETING", code=3)
@@ -4736,6 +5083,7 @@ def clear_topic_requests(data, backlog):
 def cmd_topic_pause(a):
     repo = topic_repo(a)
     with topic_lock(repo, a.topic):
+        require_topic_writer(a, repo, a.topic)
         data = load_topic(repo, a.topic)
         if data.get("stopping_at") is not None:
             fail(f"topic is being stopped: {a.topic}", failure="TOPIC_STOPPING", code=3)
@@ -4744,15 +5092,18 @@ def cmd_topic_pause(a):
         save_topic(repo, a.topic, data)
         paused = data.setdefault("paused_runs", [])
         for run in topic_runs(repo, data):
-            if not run.is_dir() or control(run)["state"] != "running" or not any(
+            state = control(run)["state"]
+            if (not run.is_dir() or state not in ("running", "paused")
+                    or (state == "paused" and run.name not in paused) or not any(
                     task.get("run") == run.name and not topic_task_done(task, run)
-                    for task in data["tasks"].values()):
+                    for task in data["tasks"].values())):
                 continue
             # Recorded before pausing: a failure after cmd_pause must still leave the run for resume to find.
             if run.name not in paused:
                 paused.append(run.name)
                 save_topic(repo, a.topic, data)
-            cmd_pause(argparse.Namespace(run=str(run)))
+            with topic_run_control(repo, a.topic):
+                cmd_pause(argparse.Namespace(run=str(run)))
             if control(run)["state"] != "paused":
                 paused.remove(run.name)
                 save_topic(repo, a.topic, data)
@@ -4763,6 +5114,7 @@ def cmd_topic_resume(a):
     repo = topic_repo(a)
     resumed = []
     with topic_lock(repo, a.topic):
+        require_topic_writer(a, repo, a.topic)
         data = load_topic(repo, a.topic)
         if data.get("stopping_at") is not None:
             fail(f"topic is being stopped: {a.topic}", failure="TOPIC_STOPPING", code=3)
@@ -4772,7 +5124,10 @@ def cmd_topic_resume(a):
         for name in list(data.get("paused_runs") or []):
             run = bound.get(name)
             if run and run.is_dir() and control(run)["state"] == "paused":
-                cmd_resume(argparse.Namespace(run=str(run)))
+                with topic_run_control(repo, a.topic):
+                    cmd_resume(argparse.Namespace(run=str(run)))
+                if control(run)["state"] == "paused":
+                    continue
                 resumed.append(name)
             # activate_run updates this same Topic, so never save the pre-resume snapshot.
             data = load_topic(repo, a.topic)
@@ -4796,6 +5151,7 @@ def pid_alive(pid) -> bool:
 def cmd_topic_stop(a):
     repo = topic_repo(a)
     with topic_lock(repo, a.topic):
+        require_topic_writer(a, repo, a.topic)
         data = load_topic(repo, a.topic)
         # A stop whose process died leaves stopping_at behind; stopping again finishes and clears it.
         if data.get("stopping_at") is not None and pid_alive(data.get("stopping_pid")):
@@ -4811,7 +5167,8 @@ def cmd_topic_stop(a):
     stopped = []
     try:
         for run in runs:
-            cmd_stop(argparse.Namespace(run=str(run), wait=getattr(a, "wait", 180)))
+            with topic_run_control(repo, a.topic):
+                cmd_stop(argparse.Namespace(run=str(run), wait=getattr(a, "wait", 180)))
             if control(run)["state"] == "stopped":  # not one another live stop is still finishing
                 stopped.append(run.name)
     finally:
@@ -4826,7 +5183,9 @@ def cmd_topic_stop(a):
 def cmd_topic_archive(a):
     repo = topic_repo(a)
     with topic_lock(repo, a.topic):
+        require_topic_writer(a, repo, a.topic)
         data = load_topic(repo, a.topic)
+        topic_writable({**data, "archived": None}, active=True)
         runs = topic_runs(repo, data)
         reasons = [f"{tid} ({task['run']}): task unfinished" for tid, task in data["tasks"].items()
                    if task.get("run") and not topic_task_done(
@@ -4860,7 +5219,10 @@ def cmd_topic_archive(a):
 def cmd_topic_unarchive(a):
     repo = topic_repo(a)
     with topic_lock(repo, a.topic):
+        require_topic_writer(a, repo, a.topic)
         data = load_topic(repo, a.topic)
+        if data.get("deleting") is not None:
+            fail(f"topic {a.topic}: deleting", failure="TOPIC_DELETING", code=3)
         if data.get("messages_pending"):
             close_topic_messages(repo, a.topic, data)
             data.pop("messages_pending", None)
@@ -4874,6 +5236,7 @@ def cmd_topic_unarchive(a):
 def cmd_topic_delete(a):
     repo = topic_repo(a)
     with topic_lock(repo, a.topic):
+        require_topic_writer(a, repo, a.topic)
         data = load_topic(repo, a.topic)
         if data.get("archived") is None:
             fail(f"archive topic {a.topic} first", failure="NOT_ARCHIVED", code=3)
@@ -4923,7 +5286,8 @@ def topic_pending_requests(data, backlog):
     requests = []
     for tid, task in data["tasks"].items():
         req = task.get("request")
-        if (not task.get("run") and req and req.get("type") == "dispatch"
+        if (not task.get("run") and task.get("finished_at") is None
+                and task.get("abandoned_at") is None and req and req.get("type") == "dispatch"
                 and req.get("target") == "owner" and pending(req)):
             requests.append((req, tid, None))
     refining = {}
@@ -4937,28 +5301,100 @@ def topic_pending_requests(data, backlog):
     return sorted(requests, key=lambda entry: entry[0]["at"])
 
 
-def topic_owner_busy(repo, terminal):
-    if not terminal:
-        return False
+def delivery_topic_data(repo, topic):
+    path = topic_dir(repo, topic) / "topic.json"
+    data = read_json_strict(path, {})
+    if path.exists() and (not isinstance(data.get("tasks"), dict)
+                          or any(not isinstance(task, dict) for task in data["tasks"].values())
+                          or any(task.get("request") is not None and not isinstance(task["request"], dict)
+                                 for task in data["tasks"].values())
+                          or (data.get("owner") is not None and not isinstance(data["owner"], dict))):
+        raise FileUnreadable(f"{path} is damaged; repair or move it aside before retrying", damaged=True)
+    return data
+
+
+def delivery_backlog(repo, topic):
+    path = topic_dir(repo, topic) / "backlog.json"
+    data = read_json_strict(path, {"next_item": 1, "items": []})
+    if (not isinstance(data.get("items"), list)
+            or any(not isinstance(item, dict) for item in data["items"])
+            or any(item.get("request") is not None and not isinstance(item["request"], dict)
+                   for item in data["items"])):
+        raise FileUnreadable(f"{path} is damaged; repair or move it aside before retrying", damaged=True)
+    return data
+
+
+def delivery_file_version(path):
+    # Atomic replacements also distinguish a resend that leaves the request's JSON unchanged.
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise FileUnreadable(f"cannot stat {path}: {error}", damaged=False) from error
+    return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size
+
+
+def topic_request_snapshot(data, backlog, request, task_id, item_ids):
+    members = (data["tasks"][task_id] if task_id else
+               [item for item in backlog["items"]
+                if (item.get("request") or {}).get("id") == request["id"]])
+    return {"owner": data.get("owner"), "owner_changes": data.get("owner_changes"),
+            "created_at": data.get("created_at"), "title": data.get("title"),
+            "request": request, "task": task_id, "items": item_ids, "members": members}
+
+
+def topic_busy_owners(repo) -> set[str]:
+    busy = set()
     for path in sorted((Path(repo) / ".cc-dispatch" / "topics").glob("*/topic.json")):
         with topic_lock(repo, path.parent.name):
-            data = read_json(path, {})
+            data = delivery_topic_data(repo, path.parent.name)
             for task in data.get("tasks", {}).values():
                 if task.get("run"):
                     run = Path(repo) / ".cc-dispatch" / task["run"]
-                    if not topic_task_done(task, run) and run_message_controller(run) == terminal:
-                        return True
+                    with run_lock(run):
+                        if task.get("abandoned_at") is not None or task.get("finished_at") is not None:
+                            continue
+                        c = read_json_strict(run / "control.json", {})
+                        c = c if c.get("state") else {"state": "running"}
+                        if c.get("state") != "stopped" and not c.get("retired"):
+                            read_json_strict(run / "state.json", {})
+                        if not topic_task_done(task, run):
+                            try:
+                                if not c.get("owner"):
+                                    for name in calls(run):
+                                        meta_file = meta_path(run, name)
+                                        meta = read_json_strict(meta_file, {})
+                                        if (meta.get("call") != name
+                                                or not isinstance(meta.get("agent_dir"), str)
+                                                or Path(meta["agent_dir"]).resolve()
+                                                != meta_file.parent.resolve()):
+                                            raise FileUnreadable(f"{meta_file} is damaged; repair or move "
+                                                                 "it aside before retrying", damaged=True)
+                                controller = run_message_controller(run, c)
+                                if controller:
+                                    busy.add(controller)
+                            except FileUnreadable:
+                                raise
+                            except (OSError, ValueError, UnicodeError, TypeError, AttributeError) as error:
+                                raise FileUnreadable(f"cannot read controller of {run}: {error}",
+                                                     damaged=True) from error
                 request = task.get("request") or {}
+                terminal = (data.get("owner") or {}).get("terminal")
                 if (not task.get("run") and request.get("type") == "dispatch"
                         and request.get("target") == "owner" and request.get("delivered_at") is not None
-                        and (data.get("owner") or {}).get("terminal") == terminal
+                        and terminal
                         and request.get("delivered_to", (data.get("owner") or {}).get("terminal")) == terminal):
-                    return True
-    return False
+                    busy.add(terminal)
+    return busy
 
 
-def terminal_delivery_check(terminal, expected_agent):
-    """(info, None) when the terminal can take text now, else (None, why): offline, busy, agent or draft."""
+def topic_owner_busy(repo, terminal):
+    return bool(terminal) and terminal in topic_busy_owners(repo)
+
+
+def terminal_delivery_status(terminal, expected_agent):
+    """Check live program and idle/done status without reading or observing the screen."""
     if not terminal:
         return None, "offline"
     info = hc_json("get", terminal)
@@ -4973,6 +5409,19 @@ def terminal_delivery_check(terminal, expected_agent):
         return None, "busy"
     if not isinstance(status, dict):
         info = {**info, "status": {"state": state}}
+    return info, None
+
+
+def terminal_delivery_identity(info, terminal):
+    return info.get("address") or terminal, main_key(agent_on(info))
+
+
+def terminal_delivery_check(terminal, expected_agent):
+    """(info, None) when text can be sent, else (None, offline/busy/agent/draft). Call outside Topic locks."""
+    info, reason = terminal_delivery_status(terminal, expected_agent)
+    if not info:
+        return None, reason
+    agent = main_key(agent_on(info))
     if agent == "claude":
         screen = hc("read", terminal)
         prompts = re.findall(r"❯ ([^\r\n]*)", screen.stdout)
@@ -5083,10 +5532,7 @@ def send_terminal_text(terminal, info, message):
             and not (isinstance(reply, dict) and (reply.get("error") or reply.get("started") is False)))
 
 
-def deliver_topic_request(repo, data, request, task_id, item_ids):
-    info = topic_delivery_target(data)
-    if not info:
-        return None
+def deliver_topic_request(repo, data, request, task_id, item_ids, *, info):
     terminal = data["owner"]["terminal"]
     status = info["status"]["state"]
     agent = main_key(agent_on(info))
@@ -5143,19 +5589,33 @@ def deliver_terminal_notices(repo, owners, updates=None):
         source = path.name.removesuffix(".outbox.json")
         try:
             with topic_lock(repo, source):
-                queued = read_json_strict(path, {"events": []})
-                for event in queued["events"]:
-                    if event["to"] is not None or event.get("delivered_at") is not None:
+                events = read_json_strict(path, {"events": []})["events"]
+        except OSError:
+            continue
+        for event in events:
+            if event["to"] is not None or event.get("delivered_at") is not None:
+                continue
+            terminal = event["terminal"]
+            if terminal in owners:
+                continue
+            try:
+                expected_agent = event["agent"] or agent_on(hc_json("get", terminal))
+                observed = terminal_delivery_target(terminal, expected_agent)
+                if not observed or (observed.get("address") or terminal) in owners:
+                    continue
+                with topic_lock(repo, source):
+                    queued = read_json_strict(path, {"events": []})
+                    current = next((item for item in queued["events"]
+                                    if item["id"] == event["id"] and item["to"] is None), None)
+                    if current != event:
                         continue
-                    terminal = event["terminal"]
-                    if terminal in owners:
-                        continue
-                    expected_agent = event["agent"] or agent_on(hc_json("get", terminal))
-                    info = terminal_delivery_target(terminal, expected_agent)
-                    if not info or info.get("address") in owners:
+                    info, _ = terminal_delivery_status(terminal, expected_agent)
+                    if (not info or (info.get("address") or terminal) in owners
+                            or terminal_delivery_identity(info, terminal)
+                            != terminal_delivery_identity(observed, terminal)):
                         continue
                     try:
-                        sent = send_terminal_text(terminal, info, event["text"])
+                        sent = send_terminal_text(terminal, info, current["text"])
                     except (OSError, ValueError) as error:
                         # One notice that cannot be sent holds back only itself.
                         print(f"notice {event['id']} not sent: {clean_line(error)}", file=sys.stderr)
@@ -5163,14 +5623,14 @@ def deliver_terminal_notices(repo, owners, updates=None):
                     if not sent:
                         continue
                     # Retain a receipt so replaying a recovered approval cannot enqueue it again.
-                    event["delivered_at"] = time.time()
+                    current["delivered_at"] = time.time()
                     write_json(path, queued)
                     owners.update((terminal, info.get("address") or terminal))
                     delivered.append(f"terminal:{terminal}")
                     if updates is not None:
                         updates.add(source)
-        except OSError:
-            continue
+            except OSError:
+                continue
     return delivered
 
 
@@ -5179,7 +5639,7 @@ def deliver_topics(repo, waiting=None, report=True, updates=None):
     delivered, message_delivered, messages, owners = [], [], [], set()
 
     def skipped(error):
-        # One unreadable or damaged file holds back only its own Topic; its pending work stays queued.
+        # Damaged work stays queued; an incomplete busy scan also defers owner dispatches.
         if report:
             out(skipped=clean_line(str(error)))
 
@@ -5194,7 +5654,9 @@ def deliver_topics(repo, waiting=None, report=True, updates=None):
             tid = path.parent.name
             try:
                 with topic_lock(repo, tid):
-                    data = read_json(path, {})
+                    data = delivery_topic_data(repo, tid)
+                    if not data:
+                        continue
                     if recover_approvals(repo, tid, data) and updates is not None:
                         updates.add(tid)
                     if data.get("messages_pending"):
@@ -5222,44 +5684,86 @@ def deliver_topics(repo, waiting=None, report=True, updates=None):
             messages = wait_messages(waiting)
             if messages:
                 return delivered, message_delivered, messages
+        candidates, observations = [], {}
         for path in sorted(root.glob("*/topic.json")):
             tid = path.parent.name
             try:
                 with topic_lock(repo, tid):
-                    data = read_json(path, {})
-                    terminal = (data.get("owner") or {}).get("terminal")
-                # Scan other Topics without holding this Topic's lock.
-                busy = bool(terminal) and topic_owner_busy(repo, terminal)
-                with topic_lock(repo, tid):
-                    data = read_json(path, {})
+                    data = delivery_topic_data(repo, tid)
                     if not data or any(data.get(k) is not None
                                        for k in ("archived", "paused_at", "deleting", "stopping_at")):
                         continue
                     if not topic_deliverable(repo, tid)[0]:
                         continue
                     owner = data.get("owner") or {}
-                    if owner.get("terminal") != terminal or terminal in owners:
+                    terminal, agent = owner.get("terminal"), owner.get("agent")
+                    backlog = delivery_backlog(repo, tid)
+                    entries = []
+                    for request, task_id, item_ids in topic_pending_requests(data, backlog):
+                        storage = path if task_id else path.with_name("backlog.json")
+                        entries.append((topic_request_snapshot(data, backlog, request, task_id, item_ids),
+                                        storage, delivery_file_version(storage)))
+                    if not entries:
                         continue
-                    backlog = load_backlog(repo, tid)
-                    pending = [entry for entry in topic_pending_requests(data, backlog)
-                               if not busy or entry[0]["type"] != "dispatch"]
-                    ready = []
-                    for entry in pending:
-                        blockers = depends_blockers(repo, tid, data["tasks"][entry[1]]) if entry[1] else []
+                key = terminal, agent
+                candidates.append((tid, key, entries))
+            except FileUnreadable as e:
+                skipped(e)
+
+        for _, (terminal, agent), _ in candidates:
+            key = terminal, agent
+            if key not in observations:
+                observations[key] = terminal_delivery_check(terminal, agent)[0]
+
+        # Observe every candidate before reading the cross-Topic facts, with no candidate lock held.
+        try:
+            busy = topic_busy_owners(repo)
+        except OSError as e:
+            skipped(e)
+            busy = None
+        for tid, (terminal, agent), entries in candidates:
+            observed = observations[terminal, agent]
+            address = (observed or {}).get("address") or terminal
+            if terminal in owners or address in owners:
+                continue
+            try:
+                with topic_lock(repo, tid):
+                    data = delivery_topic_data(repo, tid)
+                    if (not data or not topic_deliverable(repo, tid)[0]
+                            or data.get("owner") != entries[0][0]["owner"]):
+                        continue
+                    backlog = delivery_backlog(repo, tid)
+                    pending = topic_pending_requests(data, backlog)
+                    selected = None
+                    for snapshot, storage, version in entries:
+                        if delivery_file_version(storage) != version:
+                            continue
+                        entry = next((entry for entry in pending
+                                      if topic_request_snapshot(data, backlog, *entry) == snapshot), None)
+                        if entry is None:
+                            continue
+                        request, task_id, item_ids = entry
+                        if (request["type"] == "dispatch"
+                                and (busy is None or terminal in busy
+                                     or address in busy)):
+                            continue
+                        blockers = depends_blockers(repo, tid, data["tasks"][task_id]) if task_id else []
                         if blockers:
                             if report:
                                 report_depends(blockers)
                                 out(failure="DEPENDS_PENDING")
                         else:
-                            ready.append(entry)
-                    pending = ready
-                    if not pending:
+                            selected = entry
+                            break
+                    if selected is None or not observed:
                         continue
-                    request, task_id, item_ids = pending[0]
-                    info = hc_json("get", terminal) if terminal else None
-                    if (info or {}).get("address") in owners:
+                    request, task_id, item_ids = selected
+                    info, _ = terminal_delivery_status(terminal, agent)
+                    if (not info or (info.get("address") or terminal) in owners
+                            or terminal_delivery_identity(info, terminal)
+                            != terminal_delivery_identity(observed, terminal)):
                         continue
-                    address = deliver_topic_request(repo, data, request, task_id, item_ids)
+                    address = deliver_topic_request(repo, data, request, task_id, item_ids, info=info)
                     if not address:
                         continue
                     now = time.time()
@@ -5268,10 +5772,12 @@ def deliver_topics(repo, waiting=None, report=True, updates=None):
                         save_topic(repo, tid, data)
                     else:
                         for item in backlog["items"]:
-                            if (item.get("request") or {}).get("id") == request["id"]:
+                            if item["id"] in item_ids:
                                 item["request"].update(delivered_at=now, delivered_to=terminal)
                         save_backlog(repo, tid, backlog)
                     owners.update((terminal, address))
+                    if request["type"] == "dispatch" and busy is not None:
+                        busy.update((terminal, address))
                     delivered.append(f"{tid}:{request['id']}")
             except FileUnreadable as e:
                 skipped(e)
@@ -5309,8 +5815,8 @@ def cmd_topic_deliver(a):
         tid = path.parent.name
         try:
             ready, terminal = topic_deliverable(repo, tid)
-            if tid in messages or not any(undelivered(item, terminal, time.time())
-                                          for _, item, slot in topic_message_entries(repo, tid) if slot == "item"):
+            if tid in messages or not any(undelivered(item if slot == "item" else item["answer"], terminal, time.time())
+                                          for _, item, slot in topic_message_entries(repo, tid)):
                 continue
             why = "topic" if not ready else terminal_delivery_check(
                 terminal, ((read_json(path, {}).get("owner") or {}).get("agent")))[1] or "busy"
@@ -5599,6 +6105,15 @@ def cmd_ask(a):
     run = Path(a.run).resolve()
     if not run.is_dir():
         fail(f"no run folder {run}", code=2)
+    if a.add or a.resolve:
+        refuse_if_adopted(run)
+        with run_topic_guard(run):
+            refuse_if_adopted(run)
+            return ask_items(run, a)
+    return ask_items(run, a)
+
+
+def ask_items(run: Path, a):
     path = run / "asks.json"
     if a.add:
         try:
@@ -5696,6 +6211,12 @@ def run_summary(run: Path, terms: dict) -> dict:
         why.append(f"{len(asks)} waiting on you")
     if not cards and live > ok and live:
         why.append("helpers at work")
+    bound = topic_binding_snapshot(repo_of_run(run), run)
+    if bound and not st.get("finished"):  # a main agent working alone has no helpers
+        topic, tid = bound
+        task = (read_json(topic_dir(repo_of_run(run), topic) / "topic.json", {}).get("tasks") or {}).get(tid) or {}
+        if task.get("run") == run.name and not topic_task_done(task, run):
+            why.append("task open")
     finished = bool(st.get("finished")) or not why
     times = [p.stat().st_mtime for p in [run / "state.json", run / "control.json", *run.glob("agents/*/events.jsonl")] if p.exists()]
     return {"run": str(run), "name": run.name, "skill": skill_of(run), "state": c["state"],
@@ -5769,7 +6290,7 @@ def cmd_delete(a):
     metas = []
     for c in calls(run):
         try:
-            metas.append(json.loads(meta_path(run, c).read_text()))
+            metas.append(load(run, c))
         except (OSError, ValueError):
             pass
     closed = 0
@@ -5821,48 +6342,58 @@ def retire_run(run: Path, keep=False, force=False, *, failure_codes=False, notif
     """Retire a run and return its output fields; Topic abandonment uses the same cleanup with named failures."""
     if not run.is_dir() or run.parent.name != ".cc-dispatch" or not ((run / "agents").is_dir() or (run / "state.json").exists()):
         fail(f"NO_RUN: {run} is not a cc-dispatch run folder (<repo>/.cc-dispatch/<run>)", code=2)
-    c = control(run)
-    if c["state"] == "stopping":
-        fail(f"RUN_BUSY: {run.name} is stopping; retire it once that is done", code=2)
-    metas = [load(run, k) for k in calls(run)]
-    seen = {m["call"]: observe(m) for m in metas if m.get("open")}
-    if not force:
-        working = [k for k, o in seen.items() if o["state"] == "live" and o["status"] == "working"]
-        if working:
-            fail(f"HELPERS_AT_WORK: {', '.join(working)} still working; wait, stop the run, or --force",
-                 failure="HELPERS_AT_WORK" if failure_codes else "other", code=3)
-        if c["state"] != "handoff":
-            newest = max(metas, key=lambda m: m.get("started_at") or 0, default={})
-            term = c.get("owner") or newest.get("parent")
-            if term and term != os.environ.get("HC_TERMINAL_ID") and agent_on(hc_json("get", term)):
-                fail(f"MAIN_LIVE: its main agent ({term}) still has the run; ask it, or --force",
-                     failure="MAIN_LIVE" if failure_codes else "other", code=3)
-    closed = []
-    for m in metas:
-        if m["call"] not in seen:
-            continue
-        backup_report(m)
-        if seen[m["call"]]["state"] != "gone":
-            hc("kill", m.get("address") or m["name"])
-            hc("rm", m.get("address") or m["name"])
-            closed.append(m["call"])
-        m["open"] = False
-        m.pop("lost", None)
-        save(run, m)
-        event(m, "cleanup", why="retire")
-    now = int(time.time())
-    before = (c.get("prev") if c["state"] == "handoff" else None) or {"state": "running"}
-    if before.get("state") not in ("running", "stopped"):
-        before = {"state": "running"}  # nothing is held or stopping any more
-    ownership = {k: c[k] for k in ("owner", "adopted") if k in c}
-    set_control(run, **{k: v for k, v in before.items() if k not in ("at",)}, **ownership,
-                retired={"at": now, "from": c["state"], "by": os.environ.get("HC_TERMINAL_ID") or "panel",
-                         **({"package": c["package"]} if c.get("package") else {})})
-    st = read_json(run / "state.json", {})
-    st["finished"] = now
-    write_json(run / "state.json", st)
-    if not keep:
-        (run / "archived").write_text(f"{now}\n")
+    with run_topic_guard(run):
+        c = control(run)
+        if c["state"] == "stopping":
+            fail(f"RUN_BUSY: {run.name} is stopping; retire it once that is done", code=2)
+        metas = [load(run, k) for k in calls(run)]
+        seen = {m["call"]: observe(m) for m in metas if m.get("open")}
+        if not force:
+            working = [k for k, o in seen.items() if o["state"] == "live" and o["status"] == "working"]
+            if working:
+                fail(f"HELPERS_AT_WORK: {', '.join(working)} still working; wait, stop the run, or --force",
+                     failure="HELPERS_AT_WORK" if failure_codes else "other", code=3)
+            if c["state"] != "handoff":
+                newest = max(metas, key=lambda m: m.get("started_at") or 0, default={})
+                term = c.get("owner") or newest.get("parent")
+                if term and term != os.environ.get("HC_TERMINAL_ID"):
+                    presence = main_presence(hc_json("get", term, observation=True))
+                    if presence == "unknown":
+                        fail(f"MAIN_UNKNOWN: cannot confirm its main agent ({term}); retry, or --force",
+                             failure="MAIN_LIVE" if failure_codes else "other", code=3)
+                    if presence == "live":
+                        fail(f"MAIN_LIVE: its main agent ({term}) still has the run; ask it, or --force",
+                             failure="MAIN_LIVE" if failure_codes else "other", code=3)
+        closed, failed = [], []
+        for m in metas:
+            if m["call"] not in seen:
+                continue
+            backup_report(m)
+            if seen[m["call"]]["state"] != "gone":
+                if not close_terminal(m):
+                    failed.append(m["call"])
+                    continue
+                closed.append(m["call"])
+            m["open"] = False
+            m.pop("lost", None)
+            save(run, m)
+            event(m, "cleanup", why="retire")
+        if failed:
+            out(retire_failed=",".join(failed), closed=",".join(closed) or "-", failure="other")
+            sys.exit(3)
+        now = int(time.time())
+        before = (c.get("prev") if c["state"] == "handoff" else None) or {"state": "running"}
+        if before.get("state") not in ("running", "stopped"):
+            before = {"state": "running"}  # nothing is held or stopping any more
+        ownership = {k: c[k] for k in ("owner", "adopted") if k in c}
+        set_control(run, **{**{k: v for k, v in before.items() if k not in ("at", "retired")}, **ownership},
+                    retired={"at": now, "from": c["state"], "by": os.environ.get("HC_TERMINAL_ID") or "panel",
+                             **({"package": c["package"]} if c.get("package") else {})})
+        st = read_json(run / "state.json", {})
+        st["finished"] = now
+        write_json(run / "state.json", st)
+        if not keep:
+            (run / "archived").write_text(f"{now}\n")
     if notify_topic:
         record_run_end(run, "stopped", "运行已退役")
     return dict(retired=run, was=c["state"], closed=",".join(closed) or "-", archived="no" if keep else "yes")
@@ -5870,22 +6401,35 @@ def retire_run(run: Path, keep=False, force=False, *, failure_codes=False, notif
 
 # ---- run control commands --------------------------------------------------------------------------
 
+@run_topic_held
 def cmd_pause(a):
     run = Path(a.run).resolve()
+    refuse_if_adopted(run)
     c = control(run)
-    if c["state"] != "running":
+    if c["state"] not in ("running", "paused"):
         out(run_control=c["state"])
         return
-    set_control(run, state="paused", held=[])  # first, so a running wait reports nothing from here on
-    held, failed = [], []
+    if c["state"] == "running":
+        c["at"] = int(time.time())
+    held, failed = list(c.get("held") or []), []
+    set_control(run, **{**c, "state": "paused", "held": held})
     for call in calls(run):
         meta = load(run, call)
+        if meta.get("open") is False:
+            continue
         o = observe(meta)
-        if o["state"] != "live":
+        if o["state"] in ("finished", "gone"):
             continue
         r = meta.get("retry") or {}
         due = bool(r.get("key")) and r.get("round") == meta["round"]
-        if o["status"] != "working" and not due:
+        if o["state"] != "unknown" and o["status"] != "working" and not due:
+            continue
+        if call not in held:
+            # Keep the intent even if interrupt succeeds but its response never reaches us.
+            held.append(call)
+            set_control(run, **{**c, "state": "paused", "held": held})
+        if o["state"] == "unknown":
+            failed.append(call)
             continue
         ok = interrupt(meta) if o["status"] == "working" else True
         if due:  # the retry is dropped; resume tells it to carry on instead
@@ -5894,16 +6438,19 @@ def cmd_pause(a):
             relabel(meta, retry=None)
         event(meta, "pause", interrupted=o["status"] == "working")
         save(run, meta)
-        held.append(call)
         if not ok:
             failed.append(call)
-    set_control(run, state="paused", held=held)
+    set_control(run, **{**c, "state": "paused", "held": held})
     out(paused=",".join(held) or "none", interrupt_failed=",".join(failed) or "none")
+    if failed:
+        out(failure="other")
+        sys.exit(3)
 
 
 @run_topic_held
 def cmd_resume(a):
     run = Path(a.run).resolve()
+    refuse_if_adopted(run)
     activate_run(run)
     c = control(run)
     if c["state"] == "stopping":
@@ -5919,48 +6466,62 @@ def cmd_resume(a):
         set_control(run, state="running")
         out(resumed="none")
         return
-    sent = []
-    for call in c.get("held") or []:
-        try:
-            meta = load(run, call)
-        except SystemExit:
-            continue
-        o = observe(meta)
-        if o["state"] != "live" or o["status"] in ("working", "blocked"):
-            continue  # gone, never stopped, or waiting on a person: wait reports it as usual
-        if o["status"] in ("done", "idle") and report_line(meta).startswith("REPORT_OK"):
-            continue  # it finished before the stop key landed: wait reports it
-        key = news_key(o)
-        if key:
-            meta["acked"] = key  # the interrupted turn is not news
-        meta["working_since"] = None
-        task = Path(meta["agent_dir"]) / f"task-{meta['round']}.md"
-        r = hc_json("send", meta["name"], RESUME_MSG.format(task=task))
-        ok = bool(r and r.get("started"))
-        event(meta, "resume", sent=ok)
-        save(run, meta)
-        sent.append(call if ok else f"{call}(send failed)")
-    set_control(run, state="running")
+    sent, held, failed = [], list(c.get("held") or []), []
+    for call in list(held):
+        meta = load(run, call) if meta_path(run, call).exists() else None
+        if meta is not None:
+            o = observe(meta)
+            if o["state"] == "unknown":
+                failed.append(call)
+                continue
+            finished = o["status"] in ("done", "idle") and report_line(meta).startswith("REPORT_OK")
+            if o["state"] == "live" and o["status"] not in ("working", "blocked") and not finished:
+                task = Path(meta["agent_dir"]) / f"task-{meta['round']}.md"
+                r = hc_json("send", meta["name"], RESUME_MSG.format(task=task))
+                ok = bool(r and r.get("started"))
+                event(meta, "resume", sent=ok)
+                sent.append(call if ok else f"{call}(send failed)")
+                if not ok:
+                    continue
+                key = news_key(o)
+                if key:
+                    meta["acked"] = key  # only a delivered continuation acknowledges the interrupted turn
+                meta["working_since"] = None
+                save(run, meta)
+        held.remove(call)
+        set_control(run, **{**c, "state": "paused", "held": held})
+    if held:
+        out(run_control="paused")
+    else:
+        set_control(run, state="running")
     out(resumed=",".join(sent) or "none")
+    if failed:
+        out(resume_failed=",".join(failed), failure="other")
 
 
 def cmd_stop(a):
     run = Path(a.run).resolve()
-    c = control(run)
-    # A stop whose process died leaves the run stopping; stopping again finishes it.
-    if c["state"] == "stopped":
+    with run_topic_guard(run):
+        refuse_if_adopted(run)
+        c = control(run)
+        # A stop whose process died leaves the run stopping; stopping again finishes it.
+        stopped = c["state"] == "stopped" and not any(load(run, call).get("open") for call in calls(run))
+        if not stopped:
+            if c["state"] == "stopping" and pid_alive(c.get("pid")):
+                held_line(run)
+                return
+            set_control(run, state="stopping", held=c.get("held") or [], pid=os.getpid())
+    if stopped:
         record_run_end(run, "stopped", "用户终止了运行")
         held_line(run)
         return
-    if c["state"] == "stopping" and pid_alive(c.get("pid")):
-        held_line(run)
-        return
-    set_control(run, state="stopping", held=c.get("held") or [], pid=os.getpid())
     print(f"stopping {run} at {datetime.now():%Y-%m-%d %H:%M:%S}")
     asked, parent = {}, None
     for call in calls(run):
         meta = load(run, call)
         parent = parent or meta.get("parent")
+        if not meta.get("open", True):
+            continue
         o = observe(meta)
         if o["state"] != "live":
             continue
@@ -5993,24 +6554,38 @@ def cmd_stop(a):
                 del asked[call]
     if asked:
         print(f"still writing after {a.wait}s: {','.join(asked)}")
-    rows, tails = [], []
+    rows, tails, failed = [], [], []
     for call in calls(run):
         meta = load(run, call)
         o = observe(meta)
         if o["state"] == "live" or news_key(o) != meta.get("acked"):
             collect_one(run, meta, o)
             meta = load(run, call)
-        if o["state"] == "live":
+        if meta.get("open", True):  # collect may have frozen it already
             if meta.get("report_check") != "ok":
                 tails.append(f"### {call}\n\n```\n{tail(hc('read', meta['name'], '--lines', '40').stdout, 12)}\n```")
-            hc("kill", meta["name"])
-            hc("rm", meta["name"])
-            meta["open"] = False
-            save(run, meta)
-            event(meta, "cleanup")
+            with run_topic_guard(run):
+                refuse_if_adopted(run)
+                current = current_call(run, meta)
+                if current is None:
+                    failed.append(call)
+                elif close_terminal(current):
+                    current["open"] = False
+                    current.pop("lost", None)
+                    save(run, current)
+                    event(current, "cleanup")
+                    meta = current
+                else:
+                    failed.append(call)
         note ="仍在写回报时被关闭" if call in asked else "按终止要求写的部分回报" if call in partial else ""
         rows.append(f"| {call} | {meta['name']} | {meta['round']} | {o['state']}/{o['status'] or '-'} | "
                     f"{meta.get('report_check') or 'missing'} | {meta.get('failure') or ''} {note} | {meta['report']} |")
+    if failed:
+        with run_topic_guard(run):
+            refuse_if_adopted(run)
+            set_control(run, state="stopping", held=c.get("held") or [], pid=None, failed=failed)
+        out(run_control="stopping", stop_failed=",".join(failed), failure="other")
+        return
     report = run / "stop.md"
     report.write_text("\n".join([
         f"# 运行已终止：{run.name}", "",
@@ -6021,7 +6596,8 @@ def cmd_stop(a):
         *(["## 回报不合格或缺失的调用：屏幕最后几行", "", *tails, ""] if tails else []),
         "回报是 JSON；`report_check` 为 ok 的可以直接读，bad 或 missing 的只能参考屏幕和 worktree。",
         "要在这个运行目录里接着派发，先由用户决定，再运行 `hd_dispatch.py resume --run <运行目录>`。", ""]))
-    set_control(run, state="stopped", report=str(report))
+    with run_topic_guard(run):
+        set_control(run, state="stopped", report=str(report))
     record_run_end(run, "stopped", "用户终止了运行")
     notified = False
     if parent:
@@ -6070,10 +6646,49 @@ def cmd_probe(_):
         out(probe="failed", failure=classify(screen) if o["status"] == "error" else "other")
 
 
+def cmd_snapshot(a):
+    """Commit the working tree as it is, untracked files included, without touching the index; print SNAP."""
+    d = str(Path(a.dir).resolve())
+    git_dir = subprocess.run(["git", "-C", d, "rev-parse", "--absolute-git-dir"], capture_output=True, text=True,
+                             check=True).stdout.strip()
+    env = {**os.environ, "GIT_INDEX_FILE": f"{git_dir}/cc-snap-{os.getpid()}.index"}
+    try:
+        git = lambda *args: subprocess.run(["git", "-C", d, *args], env=env, capture_output=True, text=True,
+                                           check=True).stdout.strip()
+        git("read-tree", "HEAD")
+        git("add", "-A")
+        tree = git("write-tree")
+        head = git("rev-parse", "HEAD")
+        if tree == git("rev-parse", "HEAD^{tree}"):
+            out(snap=head)
+            return
+        out(snap=git("commit-tree", tree, "-p", head, "-m", "workspace snapshot"))
+    finally:
+        Path(env["GIT_INDEX_FILE"]).unlink(missing_ok=True)
+
+
+def cmd_owner_input(a):
+    """Read Claude Code's input without counting its faint suggestion as a person's draft."""
+    if main_key(a.agent) != "claude":
+        out(draft="unknown")
+        return
+    screen = hc("read", a.terminal)
+    prompts = re.findall(r"\u276f ([^\r\n]*)", screen.stdout)
+    if screen.returncode or not prompts:
+        out(draft="unknown")
+        return
+    typed = typed_prompt(styled_screen(a.terminal)) if prompts[-1].strip() else ""
+    out(draft="unknown" if typed is None else "true" if typed else "false")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("probe")
+    sub.add_parser("snapshot").add_argument("--dir", default=".")
+    oi = sub.add_parser("owner-input")
+    oi.add_argument("--terminal", required=True)
+    oi.add_argument("--agent", required=True)
     r = sub.add_parser("run")
     for flag in ("--run", "--call", "--dir", "--prompt", "--schema"):
         r.add_argument(flag, required=True)
@@ -6154,7 +6769,7 @@ def main():
     register_topic_parser(sub)
     a = p.parse_args()
     try:
-        {"topic": cmd_topic, "recover": cmd_recover, "adopt": cmd_adopt, "takeover": cmd_takeover, "runs": cmd_runs, "delete": cmd_delete, "retire": cmd_retire, "ask": cmd_ask, "handoff": cmd_handoff, "handover": cmd_handover, "probe": cmd_probe, "run": cmd_run, "send": cmd_send, "wait": cmd_wait, "collect": cmd_collect,
+        {"owner-input": cmd_owner_input, "topic": cmd_topic, "recover": cmd_recover, "adopt": cmd_adopt, "takeover": cmd_takeover, "runs": cmd_runs, "delete": cmd_delete, "retire": cmd_retire, "ask": cmd_ask, "handoff": cmd_handoff, "handover": cmd_handover, "probe": cmd_probe, "snapshot": cmd_snapshot, "run": cmd_run, "send": cmd_send, "wait": cmd_wait, "collect": cmd_collect,
          "status": cmd_status, "diagnose": cmd_diagnose, "cleanup": cmd_cleanup, "freeze": cmd_freeze,
          "pause": cmd_pause, "resume": cmd_resume, "stop": cmd_stop}[a.cmd](a)
     except FileUnreadable as e:

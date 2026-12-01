@@ -166,13 +166,7 @@ git -C "$REPO" worktree remove --force "$WT_ROOT/T<n>"
 
 参数带 `--parent` 时（目前只有 cc-herdr-dispatch-review 收尾、经用户确认后调用），主流程不变，只有以下几处不同：
 
-- **第 0 步**：调用方的工作区里通常留着它的未提交改动（例如审查后的补强），这些就是本次运行的起点，不问用户要不要先提交。base 取工作区快照，包含未跟踪的新文件，不动用户的暂存区：
-  ```bash
-  IDX="$(git -C "$REPO" rev-parse --absolute-git-dir)/cc-snap-$RUN.index"   # 临时索引，放在 .git 里，不会被快照收进去
-  GIT_INDEX_FILE="$IDX" git -C "$REPO" read-tree HEAD && GIT_INDEX_FILE="$IDX" git -C "$REPO" add -A
-  base_sha=$(git -C "$REPO" commit-tree "$(GIT_INDEX_FILE="$IDX" git -C "$REPO" write-tree)" -p HEAD -m "workspace snapshot")
-  rm -f "$IDX"
-  ```
+- **第 0 步**：调用方的工作区里通常留着它的未提交改动（例如审查后的补强），这些就是本次运行的起点，不问用户要不要先提交。base 取工作区快照（含未跟踪的新文件，不动工作区和暂存区）：`base_sha=$(python3 $HD snapshot --dir "$REPO" | sed -n 's/^SNAP=//p')`。
   `base_branch` 只记录调用方所在的分支，后面不往上合并。
 - **第 1 步**：输入是调用方给的问题清单（`followup.md`：问题、证据、约束、建议方向），按"找输入"的第三种情况处理：摸底后写简版方案。
 - **第 3 步**：不问检查点，用 `--checkpoints` 的值（调用方已经问过用户），没给时为 `off`。`on` 时仍在拆分完成后、交付前两处停下确认。

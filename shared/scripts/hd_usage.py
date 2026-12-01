@@ -252,7 +252,7 @@ def my_runs(cwd: str, sid: str, term: str) -> list:
     runs = []
     for run in sorted((base / ".cc-dispatch").glob("*/")):
         c = _read(run / "control.json") or {"state": "running"}
-        if c.get("state", "running") not in ("running", "paused"):
+        if c.get("state", "running") not in ("running", "paused") or (_read(run / "state.json") or {}).get("finished"):
             continue
         if c.get("owner") and c["owner"] != term:
             continue

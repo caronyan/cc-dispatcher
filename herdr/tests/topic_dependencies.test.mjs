@@ -4,6 +4,7 @@ import test from "node:test";
 import vm from "node:vm";
 import * as model from "../cc-dispatch/mods/cc-dispatch/model.js";
 import * as loader from "../cc-dispatch/mods/cc-dispatch/loader.js";
+import * as bg from "../cc-dispatch/mods/cc-dispatch/bg.js";
 
 const snapshot = (id, tasks, extra = {}, repo = "/r") =>
   `\n${model.TOPIC_SEP}${repo}/.cc-dispatch/topics/${id}/topic.json\n${JSON.stringify({ id, title: id, tasks, ...extra })}`;
@@ -109,7 +110,7 @@ function harness(initialProps = {}, mode = "dark") {
   let props = initialProps, result = { code: 0, stdout: "TASK=k1", stderr: "" };
   const calls = [], overlays = [], closed = [], pending = [];
   const context = vm.createContext({
-    ...model, ...loader, View: class {},
+    ...model, ...loader, ...bg, View: class {},
     h_flex: node, v_flex: node, div: node, svg: node, image: node, ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
     settings: () => ({}), theme: () => colors(mode), agents: () => [], terminals: () => [],
     spaces: () => [], layout: () => null, blockProps: () => props,
@@ -139,19 +140,19 @@ test("expanded draft actions and folded dependency/cycle warnings open the same 
   const topics = topicsFixture(), { topic, task } = sourceTask(topics);
   const h = harness();
   preparePanel(h, topics);
-  h.view.fold.set("A|k1", false);
-  await h.click(byId(h.view.renderTask(colors("dark"), topic, task), "dependencies-A|k1"));
+  h.view.fold.set(`${model.topicKey(topic)}|k1`, false);
+  await h.click(byId(h.view.renderTask(colors("dark"), topic, task), `dependencies-${model.topicKey(topic)}|k1`));
   let p = h.overlays.at(-1).props;
   assert.equal(p.role, "dependencies");
   assert.equal(p.on, "remote");
   assert.equal(p.repo, "/r");
   assert.deepEqual(Array.from(p.topic.tasks[0].dependsOn), task.dependsOn);
   assert.deepEqual(p.groups.map((group) => group.id), ["A", "B", "C", "deleted"]);
-  h.view.fold.set("A|k1", true);
+  h.view.fold.set(`${model.topicKey(topic)}|k1`, true);
   const folded = h.view.renderTask(colors("dark"), topic, task);
   assert.ok(texts(folded).some((text) => text.includes("依赖成环")));
-  assert.equal(byId(folded, "dependencies-A|k1"), undefined);
-  await h.click(byId(folded, "edit-dependency-A|k1-A:k2"));
+  assert.equal(byId(folded, `dependencies-${model.topicKey(topic)}|k1`), undefined);
+  await h.click(byId(folded, `edit-dependency-${model.topicKey(topic)}|k1-A:k2`));
   p = h.overlays.at(-1).props;
   assert.equal(p.task.id, "k1");
   assert.equal(p.on, "remote");
@@ -161,12 +162,12 @@ test("bound Tasks and archived, deleting or implicit Topics have no edit-depende
   const topics = topicsFixture(), { topic, task } = sourceTask(topics), h = harness();
   preparePanel(h, topics);
   for (const [peer, item] of [
-    [{ ...topic, archived: 1 }, task], [{ ...topic, deleting: true }, task],
-    [{ ...topic, implicit: true }, task], [topic, { ...task, runDir: "/r/.cc-dispatch/dev-bound" }],
+    [{ ...topic, repo: model.topicRepo(topic), archived: 1 }, task], [{ ...topic, repo: model.topicRepo(topic), deleting: true }, task],
+    [{ ...topic, repo: model.topicRepo(topic), implicit: true }, task], [topic, { ...task, runDir: "/r/.cc-dispatch/dev-bound" }],
   ]) {
-    h.view.fold.set("A|k1", false);
+    h.view.fold.set(`${model.topicKey(topic)}|k1`, false);
     const rendered = h.view.renderTask(colors("dark"), peer, item);
-    assert.equal(byId(rendered, "dependencies-A|k1"), undefined);
+    assert.equal(byId(rendered, `dependencies-${model.topicKey(topic)}|k1`), undefined);
     assert.equal(elements(rendered).some((el) => String(el.attrs.id).startsWith("edit-dependency-")), false);
     h.view.openDependencies(peer, item);
   }

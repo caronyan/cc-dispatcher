@@ -130,5 +130,127 @@ class TopicControlOrdering(unittest.TestCase):
         )
 
 
+class RunControlOrdering(unittest.TestCase):
+    def control_during_helper_action(self, operation, action, bound):
+        world = Env()
+        self.addCleanup(shutil.rmtree, world.root)
+        with mock.patch.dict(os.environ, world.env()):
+            hd = module()
+
+            def invoke(*args):
+                with mock.patch.object(sys, "argv", [str(HD), *map(str, args)]), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    hd.main()
+
+            if bound:
+                invoke("topic", "start", "--run", world.run_dir)
+            prompt = world.root / "next.md"
+            prompt.write_text("Continue the work.")
+            if action != "run":
+                meta = world.dispatch()
+                if action == "resume":
+                    invoke("pause", "--run", world.run_dir)
+                world.patch(meta["name"], status="error" if action == "retry" else "idle",
+                            on_send={"status": "working"})
+                meta = world.meta()
+                if action == "retry":
+                    observed = hd.observe(meta)
+                    key = hd.news_key(observed)
+                    meta["retry"] = {"round": meta["round"], "n": 1, "kind": "capacity",
+                                     "key": key, "at": 0}
+                    hd.save(world.run_dir, meta)
+
+            controllers, finished_before_action = [], []
+            original_launch, original_hc_json = hd.launch, hd.hc_json
+
+            def start_control():
+                script = (
+                    "import argparse,sys\n"
+                    "sys.path.insert(0,sys.argv[1])\n"
+                    "import hd_dispatch as hd\n"
+                    "getattr(hd,'cmd_'+sys.argv[2])(argparse.Namespace(run=sys.argv[3],wait=0))\n"
+                )
+                controller = subprocess.Popen(
+                    [sys.executable, "-c", script, str(HD.parent), operation, str(world.run_dir)],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=world.env(),
+                )
+                controllers.append(controller)
+                try:
+                    controller.communicate(timeout=1)
+                    finished_before_action.append(controller.returncode)
+                except subprocess.TimeoutExpired:
+                    pass
+
+            def launch_after_control(*args):
+                start_control()
+                return original_launch(*args)
+
+            def send_after_control(*args):
+                if args[0] == "send":
+                    start_control()
+                return original_hc_json(*args)
+
+            with mock.patch.object(hd, "launch", side_effect=launch_after_control), \
+                    mock.patch.object(hd, "hc_json", side_effect=send_after_control):
+                if action == "run":
+                    invoke("run", "--run", world.run_dir, "--call", "a", "--mode", "write",
+                           "--dir", world.repo, "--schema", world.schema, "--prompt", prompt)
+                elif action == "retry":
+                    self.assertTrue(hd.retry_step(world.run_dir, meta, observed, key))
+                else:
+                    args = [action, "--run", world.run_dir]
+                    if action == "send":
+                        args.extend(["--call", "a", "--prompt", prompt])
+                    invoke(*args)
+
+            for controller in controllers:
+                try:
+                    stdout, stderr = controller.communicate(timeout=15)
+                except subprocess.TimeoutExpired:
+                    controller.kill()
+                    controller.communicate()
+                    self.fail(f"run {operation} deadlocked with {action}")
+                self.assertEqual(controller.returncode, 0, stdout + stderr)
+            self.assertEqual(len(controllers), 1)
+            expected = "paused" if operation == "pause" else "stopped"
+            self.assertEqual(hd.control(world.run_dir)["state"], expected)
+            working = [name for name, terminal in world.hc_state()["terminals"].items()
+                       if name != "parent" and terminal.get("state", "live") == "live"
+                       and terminal["status"] == "working"]
+            self.assertEqual(working, [], f"{operation} returned while {action} woke {working}")
+            self.assertEqual(finished_before_action, [],
+                             f"{operation} finished between the checks and {action}")
+            self.assertFalse((world.meta().get("retry") or {}).get("key"))
+
+    def check_helper_action(self, operation, action):
+        for bound in (False, True):
+            with self.subTest(bound=bound):
+                self.control_during_helper_action(operation, action, bound)
+
+    def test_pause_during_helper_start_leaves_no_helper_working(self):
+        self.check_helper_action("pause", "run")
+
+    def test_stop_during_helper_start_leaves_no_helper_working(self):
+        self.check_helper_action("stop", "run")
+
+    def test_pause_during_rework_leaves_no_helper_working(self):
+        self.check_helper_action("pause", "send")
+
+    def test_stop_during_rework_waits_for_the_checked_send(self):
+        self.check_helper_action("stop", "send")
+
+    def test_pause_during_resume_leaves_the_run_paused(self):
+        self.check_helper_action("pause", "resume")
+
+    def test_stop_during_resume_leaves_the_run_stopped(self):
+        self.check_helper_action("stop", "resume")
+
+    def test_pause_during_retry_leaves_no_helper_working(self):
+        self.check_helper_action("pause", "retry")
+
+    def test_stop_during_retry_waits_for_the_checked_send(self):
+        self.check_helper_action("stop", "retry")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

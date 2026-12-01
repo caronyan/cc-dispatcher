@@ -12,6 +12,7 @@ HERE = Path(__file__).resolve().parent
 # Tests never add their temp repositories to the person's list of repositories (hd_dispatch.REPOS).
 os.environ["CC_DISPATCH_REPOS"] = str(Path(tempfile.mkdtemp(prefix="hd-repos-")) / "repos")
 HD = HERE.parent / "scripts" / "hd_dispatch.py"
+ROOT = HERE.parent.parent
 SCHEMA = {"type": "object", "required": ["status"], "properties": {"status": {"type": "string"}}}
 
 
@@ -44,6 +45,7 @@ class Env:
     def env(self, **extra):
         e = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", FAKE_HC=str(self.state),
                  CC_HD_HOME=str(self.home), HC_TERMINAL_ID="t1", CODEX_HOME=str(self.root / "nocodex"),
+                 HOME=str(self.root / "user"), CLAUDE_CONFIG_DIR=str(self.root / "claude"),
                  CC_HD_RETRY_DELAYS="0", CC_HD_NET="up",
                  CC_HD_QUOTA_JSON=str(self.root / "no-quota.json"))
         e.update(extra)
@@ -620,6 +622,10 @@ class DispatcherHandoff(unittest.TestCase):
         self.assertEqual((r.returncode, w.kv(r).get("RUN_CONTROL")), (3, "adopted"))
         r = w.hd("wait", "--run", str(w.run_dir), "--timeout", "30")
         self.assertEqual(w.kv(r).get("RUN_CONTROL"), "adopted")
+        for cmd in ("cleanup", "pause", "resume", "stop", "freeze"):
+            r = w.hd(cmd, "--run", str(w.run_dir), *(["--call", "a"] if cmd == "freeze" else []))
+            self.assertEqual((cmd, r.returncode, w.kv(r).get("RUN_CONTROL")), (cmd, 3, "adopted"))
+        self.assertTrue(w.meta()["open"])
         # pause by the new owner keeps it the owner
         w.hd("pause", "--run", str(w.run_dir), HC_TERMINAL_ID="t2")
         ctl = json.loads((w.run_dir / "control.json").read_text())
@@ -740,6 +746,8 @@ class Recover(unittest.TestCase):
 
     def test_main_agent_gone_too_hands_the_run_off_paused(self):
         w = Env()
+        base = w.env  # the dispatching Claude Code has a session, whatever runs the tests
+        w.env = lambda **e: base(**{"CLAUDE_CODE_SESSION_ID": "s-main", **e})
         w.dispatch("a")
         self.lose(w, "a")
         st = w.hc_state()
@@ -856,6 +864,16 @@ class Takeover(unittest.TestCase):
         self.newcomer(w, app="claude-code", argv=("claude",))
         kv = w.kv(w.hd("takeover", "--run", str(w.run_dir), HC_TERMINAL_ID="t2"))
         self.assertIn("codex resume --sandbox danger-full-access th-9", kv["RESUME_MAIN"])
+
+    def test_a_terminal_a_helper_started_itself_is_closed(self):
+        w = Env()
+        m = w.dispatch()
+        w.set_terminals({"stray": {"address": "n1", "parent": m["address"], "status": "working"}})
+        Path(m["report"]).write_text('{"status": "done"}')
+        w.patch(m["name"], status="done", turn=1)
+        r = w.hd("collect", "--run", str(w.run_dir))
+        self.assertIn("NESTED=n1", r.stdout)
+        self.assertNotIn("stray", w.hc_state()["terminals"])
 
     def test_runs_lists_what_is_left_to_carry_on(self):
         w = Env()
@@ -1054,6 +1072,30 @@ class Classify(unittest.TestCase):
         self.assertEqual(hd.classify("unknown model: gpt-9"), "model_unavailable")
         self.assertEqual(hd.classify("429 RESOURCE_EXHAUSTED"), "quota")
         self.assertIn("model_unavailable", hd.NO_ASK)
+
+
+class Snapshot(unittest.TestCase):
+    def test_snapshot_holds_untracked_files_and_leaves_index_and_tree_alone(self):
+        d = Path(tempfile.mkdtemp())
+        g = lambda *a: subprocess.run(["git", "-C", str(d), *a], capture_output=True, text=True, check=True).stdout
+        g("init", "-q")
+        (d / "a").write_text("1")
+        g("add", "a")
+        g("-c", "user.email=x@x", "-c", "user.name=x", "commit", "-qm", "i")
+        (d / "a").write_text("2")
+        (d / "new").write_text("n")
+        before = g("status", "--porcelain")
+        r = subprocess.run([sys.executable, str(HD), "snapshot", "--dir", str(d)], capture_output=True, text=True)
+        snap = r.stdout.strip().removeprefix("SNAP=")
+        self.assertEqual(g("show", f"{snap}:new"), "n")
+        self.assertEqual(g("show", f"{snap}:a"), "2")
+        self.assertEqual(g("status", "--porcelain"), before)
+        self.assertEqual(list(d.joinpath(".git").glob("cc-snap-*")), [])
+
+    def test_skills_freeze_with_the_snapshot_command(self):
+        for f in (ROOT / "skills").glob("*/SKILL.md"):
+            self.assertNotIn("stash create", f.read_text(), f"{f}: freeze with `python3 $HD snapshot --dir ...` "
+                             "so untracked files are in the snapshot and nothing is copied by hand")
 
 
 if __name__ == "__main__":

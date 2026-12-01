@@ -215,6 +215,25 @@ class TopicBlocks(unittest.TestCase):
                                     "--decision", "approve", code=3)["FAILURE"], "APPROVAL_CLOSED")
         self.assertEqual(self.data("B")["tasks"]["k1"]["depends_on"], [])
 
+    def test_deleting_a_draft_withdraws_only_its_open_remote_block_requests(self):
+        self.edit("--blocks", "B:k1,B:k2", terminal="t1")
+        self.invoke("task-edit", "--topic", "A", "--task", "k2", "--blocks", "B:k1", terminal="t1")
+        self.invoke("approval-decide", "--topic", "B", "--id", "a1", "--decision", "reject")
+        before = self.path("B").read_bytes()
+        self.invoke("task-rm", "--topic", "A", "--task", "k1", terminal="t1")
+        items = self.hd.load_approvals(self.w.repo, "B")["items"]
+        self.assertEqual([item["state"] for item in items], ["rejected", "withdrawn", "open"])
+        self.assertNotIn("k1", self.data()["tasks"])
+        self.assertEqual(self.path("B").read_bytes(), before)
+        self.assertEqual(self.invoke("approval-decide", "--topic", "B", "--id", "a2",
+                                    "--decision", "approve", code=3)["FAILURE"], "APPROVAL_CLOSED")
+
+    def test_user_deleting_a_draft_withdraws_its_pending_remote_block_request(self):
+        self.edit("--blocks", "B:k1", terminal="t1")
+        self.invoke("task-rm", "--topic", "A", "--task", "k1")
+        self.assertEqual(self.hd.load_approvals(self.w.repo, "B")["items"][0]["state"], "withdrawn")
+        self.assertEqual(self.data("B")["tasks"]["k1"]["depends_on"], [])
+
     def test_user_keeps_pending_block_until_explicitly_deselected(self):
         self.edit("--blocks", "B:k1", terminal="t1")
         approvals = self.path("B", "approvals.json").read_bytes()

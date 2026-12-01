@@ -666,13 +666,14 @@ class Messages(unittest.TestCase):
         self.assertEqual(self.command(
             "follow", "--topic", self.a, "--target", self.a, code=3)["FAILURE"], "SELF_MESSAGE")
 
-    def test_cross_topic_operations_never_hold_two_distinct_topic_locks(self):
+    def test_cross_topic_operations_acquire_distinct_topic_locks_in_order(self):
         original = self.hd.topic_lock
         held = []
 
         @contextlib.contextmanager
         def checked(repo, topic):
-            self.assertTrue(not held or all(value == topic for value in held), (held, topic))
+            if held and topic not in held:
+                self.assertGreater(topic, max(held), (held, topic))
             with original(repo, topic):
                 held.append(topic)
                 try:

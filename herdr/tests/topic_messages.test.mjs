@@ -88,8 +88,8 @@ test("dependency snapshots distinguish completion, pending, stopping, abandonmen
   }, {}, {}, states);
   const topics = model.buildTopics(runs, {
     A: record("A", { k1: { depends_on: ["B:k1"] }, k2: { finished_at: 5 }, k3: {}, k4: { abandoned_at: 0 },
-      k5: { run: "dev-finished" }, k6: { run: "dev-stopped" }, k7: { run: "dev-retired" } }),
-    B: record("B", { k1: { depends_on: ["A:k1"] } }),
+      k5: { run: "dev-finished" }, k6: { run: "dev-stopped" }, k7: { run: "dev-retired" } }, { repo: "/r" }),
+    B: record("B", { k1: { depends_on: ["A:k1"] } }, { repo: "/r" }),
   }, states);
   for (const [ref, expected] of [["k2", "done"], ["k3", "pending"], ["k4", "abandoned"], ["k5", "done"],
     ["k6", "stopped"], ["k7", "stopped"], ["k9", "missing"], ["deleted:k1", "missing"], ["B:k1", "cycle"]]) {
@@ -225,8 +225,8 @@ function harness(props = {}, overrides = {}) {
 }
 
 const dialogProps = (role = "messages") => ({
-  role, topic: { id: "A", title: "Alpha", follows: ["deleted"] }, hd: "/hd.py", repo: "/r", on: "remote",
-  peers: [{ id: "A", title: "Alpha" }, { id: "B", title: "Beta" }], nodes: [],
+  role, topic: { id: "A", title: "Alpha", repo: "/r", dir: "/r/.cc-dispatch/topics/A", follows: ["deleted"] }, hd: "/hd.py", repo: "/r", on: "remote",
+  peers: [{ id: "A", title: "Alpha", repo: "/r", dir: "/r/.cc-dispatch/topics/A" }, { id: "B", title: "Beta", repo: "/r", dir: "/r/.cc-dispatch/topics/B" }], nodes: [],
 });
 
 test("the message dialog reads inbox as user, groups peers, and rereads after sending, withdrawing or acknowledging", async () => {
@@ -238,12 +238,12 @@ test("the message dialog reads inbox as user, groups peers, and rereads after se
   h.view.init({}, h.cx); await h.flush();
   assert.deepEqual(h.calls[0].args, ["topic", "inbox", "--repo", "/r", "--topic", "A", "--as-user", "--all"]);
   let rendered = h.view.renderDialog();
-  assert.ok(byId(rendered, "message-peer-user"));
-  assert.ok(byId(rendered, "message-peer-B"));
-  await h.click(byId(rendered, "withdraw-q"));
+  assert.ok(byId(rendered, `message-peer-${JSON.stringify(["/r", "user", "user"])}`));
+  assert.ok(byId(rendered, `message-peer-${JSON.stringify(["/r", "topic", "B"])}`));
+  await h.click(byId(rendered, `withdraw-${JSON.stringify(["/r", "user", "user"])}|incoming|q`));
   assert.deepEqual(h.calls.at(-2).args, ["topic", "msg-withdraw", "--repo", "/r", "--as-user", "--topic", "A", "--ids", "q"]);
   assert.equal(h.calls.at(-1).args[1], "inbox");
-  await h.click(byId(h.view.renderDialog(), "ack-b"));
+  await h.click(byId(h.view.renderDialog(), `ack-${JSON.stringify(["/r", "topic", "B"])}|incoming|b`));
   assert.deepEqual(h.calls.at(-2).args, ["topic", "msg-ack", "--repo", "/r", "--as-user", "--topic", "A", "--ids", "b"]);
   await h.click(byId(h.view.renderDialog(), "message-kind-question"));
   const text = '-literal\n中文 $(not executed) `literal` "@@cc-dispatch-meta "';
@@ -263,17 +263,17 @@ test("the message dialog rejects another Topic's message with an optional reason
   ], answers: [], outgoing: [] });
   h.view.init({}, h.cx); await h.flush();
   let dialog = h.view.renderDialog();
-  assert.equal(byId(dialog, "ack-own"), undefined);
-  assert.equal(byId(dialog, "reject-own"), undefined);
-  await h.click(byId(dialog, "reject-b"));
+  assert.equal(byId(dialog, `ack-${JSON.stringify(["/r", "user", "user"])}|incoming|own`), undefined);
+  assert.equal(byId(dialog, `reject-${JSON.stringify(["/r", "user", "user"])}|incoming|own`), undefined);
+  await h.click(byId(dialog, `reject-${JSON.stringify(["/r", "topic", "B"])}|incoming|b`));
   dialog = h.view.renderDialog();
-  assert.ok(byId(dialog, "reject-text-b"));
-  assert.equal(byId(dialog, "ack-b"), undefined, "while writing a reason only the reject choices show");
-  await h.click(byId(dialog, "reject-cancel-b"));
-  assert.ok(byId(h.view.renderDialog(), "ack-b"));
-  await h.click(byId(h.view.renderDialog(), "reject-b"));
+  assert.ok(byId(dialog, `reject-text-${JSON.stringify(["/r", "topic", "B"])}|incoming|b`));
+  assert.equal(byId(dialog, `ack-${JSON.stringify(["/r", "topic", "B"])}|incoming|b`), undefined, "while writing a reason only the reject choices show");
+  await h.click(byId(dialog, `reject-cancel-${JSON.stringify(["/r", "topic", "B"])}|incoming|b`));
+  assert.ok(byId(h.view.renderDialog(), `ack-${JSON.stringify(["/r", "topic", "B"])}|incoming|b`));
+  await h.click(byId(h.view.renderDialog(), `reject-${JSON.stringify(["/r", "topic", "B"])}|incoming|b`));
   h.view.rejecting.box.text = "  不在本次范围  ";
-  await h.click(byId(h.view.renderDialog(), "reject-send-b"));
+  await h.click(byId(h.view.renderDialog(), `reject-send-${JSON.stringify(["/r", "topic", "B"])}|incoming|b`));
   assert.deepEqual(h.calls.at(-2).args, ["topic", "msg-reject", "--repo", "/r", "--as-user", "--topic", "A", "--ids", "b", "--reason=不在本次范围"]);
   assert.equal(h.calls.at(-1).args[1], "inbox");
 });
@@ -288,8 +288,8 @@ test("the message dialog shows user_seen approval outcomes as read without a con
   const dialog = h.view.renderDialog();
   assert.ok(texts(dialog).includes("修改申请已批准"));
   assert.ok(texts(dialog).some((text) => text.includes("已读")));
-  assert.equal(byId(dialog, "ack-known"), undefined);
-  assert.ok(byId(dialog, "ack-ordinary"));
+  assert.equal(byId(dialog, `ack-${JSON.stringify(["/r", "topic", "B"])}|incoming|known`), undefined);
+  assert.ok(byId(dialog, `ack-${JSON.stringify(["/r", "topic", "B"])}|incoming|ordinary`));
 });
 
 test("failed message changes keep the draft and reread current state; long or archived messages cannot send", async () => {
@@ -319,28 +319,28 @@ test("Topic summaries always expose messages and allow adding or removing follow
   await h.click(byId(rendered, "summary-messages"));
   assert.equal(h.overlays.at(-1).props.role, "messages");
   assert.equal(h.overlays.at(-1).props.on, "remote");
-  await h.click(byId(h.view.renderDialog(), "follow-B"));
+  await h.click(byId(h.view.renderDialog(), `follow-${model.topicKey({ id: "B", repo: "/r" })}`));
   assert.deepEqual(h.calls.at(-2).args, ["topic", "follow", "--repo", "/r", "--as-user", "--topic", "A", "--target", "B"]);
   rendered = h.view.renderDialog();
-  assert.ok(byId(rendered, "unfollow-B"));
-  await h.click(byId(rendered, "unfollow-B"));
+  assert.ok(byId(rendered, `unfollow-${model.topicKey({ id: "B", repo: "/r" })}`));
+  await h.click(byId(rendered, `unfollow-${model.topicKey({ id: "B", repo: "/r" })}`));
   assert.deepEqual(h.calls.at(-2).args, ["topic", "follow", "--repo", "/r", "--as-user", "--topic", "A", "--target", "B", "--remove"]);
-  assert.ok(byId(h.view.renderDialog(), "follow-B"));
+  assert.ok(byId(h.view.renderDialog(), `follow-${model.topicKey({ id: "B", repo: "/r" })}`));
   h.view.follows = ["deleted"];
-  await h.click(byId(h.view.renderDialog(), "unfollow-deleted"));
+  await h.click(byId(h.view.renderDialog(), `unfollow-${model.topicKey({ id: "deleted", repo: "/r" })}`));
   assert.equal(h.calls.at(-2).args.at(-2), "deleted");
 });
 
 test("envelopes count incoming and answers, omit a zero count for open questions, and disappear otherwise", async () => {
   const h = harness();
-  Object.assign(h.view, { fold: new Map([["A", true]]), topics: [], runs: [], repo: "/r", ctx: { on: "remote" },
+  Object.assign(h.view, { fold: new Map([[model.topicKey({ id: "A" }), true]]), topics: [], runs: [], repo: "/r", ctx: { on: "remote" },
     renderAsks: () => null, topicControlButtons: () => [], archiveButton: () => [] });
   for (const [messages, visible, count] of [
     [empty, false, null], [{ ...empty, unacked: 2, answersUnacked: 3 }, true, "5"], [{ ...empty, openOut: 1 }, true, null],
   ]) {
     const topic = model.buildTopics([], { A: record("A") })[0];
     topic.messages = messages; h.view.topics = [topic];
-    const button = byId(h.view.renderTopic(colors, topic)[0], "messages-A");
+    const button = byId(h.view.renderTopic(colors, topic)[0], `messages-${model.topicKey(topic)}`);
     assert.equal(Boolean(button), visible);
     if (!button) continue;
     assert.deepEqual(texts(button), count ? [count] : []);
@@ -353,7 +353,8 @@ test("envelopes count incoming and answers, omit a zero count for open questions
 test("older ended Topics with unacknowledged incoming messages remain visible beyond the history limit", () => {
   const h = harness(), mine = Array.from({ length: 9 }, (_, i) => model.buildTopics([], { [i]: record(String(i)) })[0]);
   mine[8].messages.unacked = 1;
-  Object.assign(h.view, { split: () => ({ mine, others: [] }), renderTopic: (_t, topic, items) => items.push(node().id(`shown-${topic.id}`)),
+  Object.assign(h.view, { spaceSplit: { mine, others: [] }, topicOrder: model.orderTopics(mine),
+    renderTopic: (_t, topic, items) => items.push(node().id(`shown-${topic.id}`)),
     renderOthers: (_t, body) => body, showOld: false, runs: [], states: {}, bg: { runs: {}, sessions: {} } });
   const rendered = h.view.renderTopics(colors);
   assert.ok(byId(rendered, "shown-8"));
@@ -373,18 +374,18 @@ test("dependency warnings stay visible on folded Tasks and blocking states disab
     [{ depends_on: ["A:k1"] }, "依赖成环", false], [{ finished_at: 1 }, null, true],
   ]) {
     const topics = model.buildTopics(runs, {
-      A: record("A", { k1: { depends_on: ["B:k1"], request: { target: "new_tab", delivered_at: 1 } } }),
-      B: record("B", dependency ? { k1: { title: "Dependency", ...dependency } } : {}, { title: "Beta" }),
+      A: record("A", { k1: { depends_on: ["B:k1"], request: { target: "new_tab", delivered_at: 1 } } }, { repo: "/r" }),
+      B: record("B", dependency ? { k1: { title: "Dependency", ...dependency } } : {}, { title: "Beta", repo: "/r" }),
     }, states);
     h.view.topics = topics;
     const topic = topics.find((t) => t.id === "A"), task = topic.tasks[0];
-    h.view.fold.set("A|k1", false);
+    h.view.fold.set(`${model.topicKey(topic)}|k1`, false);
     const rendered = h.view.renderTask(colors, topic, task);
     if (expected) assert.ok(texts(rendered).some((text) => text.includes(expected)), expected);
-    for (const id of ["dispatch-A|k1", "resend-A|k1"]) {
+    for (const id of [`dispatch-${model.topicKey(topic)}|k1`, `resend-${model.topicKey(topic)}|k1`]) {
       assert.equal(typeof byId(rendered, id).attrs.on_click === "function", enabled, id);
     }
-    h.view.fold.set("A|k1", true);
+    h.view.fold.set(`${model.topicKey(topic)}|k1`, true);
     if (expected) assert.ok(texts(h.view.renderTask(colors, topic, task)).some((text) => text.includes(expected)), expected);
   }
 });
@@ -461,8 +462,9 @@ test("marker text inside any dumped JSON value cannot cut or forge a list sectio
     `\n${model.TOPIC_SEP}/r/.cc-dispatch/topics/B/topic.json\n${JSON.stringify({ id: "B", title: "b", tasks: {} })}`,
     `\n${model.STATE_SEP}/r/.cc-dispatch/dev-a/state.json\n${JSON.stringify({ note: title })}`,
   ].join("");
-  assert.deepEqual(Object.keys(model.parseTopics(dump)), ["A", "B"]);
-  assert.equal(model.parseTopics(dump).A.topic.title, title);
+  const parsed = model.parseTopics(dump);
+  assert.deepEqual(Object.keys(parsed), ["A", "B"].map((id) => model.topicKey({ id }, "/r")));
+  assert.equal(parsed[model.topicKey({ id: "A" }, "/r")].topic.title, title);
   assert.equal(model.parseStates(dump)["/r/.cc-dispatch/dev-a"].note, title);
   assert.equal(model.parseAsks(dump)["/r/.cc-dispatch/dev-a"].asks.q1.title, title);
 });

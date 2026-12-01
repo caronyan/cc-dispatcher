@@ -427,8 +427,9 @@ class Topics(unittest.TestCase):
                 calls = []
 
                 def interrupted(path, value):
-                    calls.append(path.name)
-                    if len(calls) == 2:
+                    if path.name in ("topic.json", "state.json"):
+                        calls.append(path.name)
+                    if path == run / "state.json":
                         raise OSError("interrupted")
                     original(path, value)
 
@@ -571,6 +572,80 @@ class Topics(unittest.TestCase):
         data = self.data(topic)
         self.assertEqual(data["next_task"], 41)
         self.assertEqual(set(data["tasks"]), {f"k{n}" for n in range(1, 41)})
+
+    def concurrent_starts(self, commands):
+        script = (
+            "import sys,time\n"
+            "from pathlib import Path\n"
+            "sys.path.insert(0,sys.argv[1])\n"
+            "import hd_dispatch as hd\n"
+            "own,other=map(Path,sys.argv[2:4])\n"
+            "binding=hd.topic_binding\n"
+            "def synchronized(*args):\n"
+            " result=binding(*args)\n"
+            " if result is None and not own.exists():\n"
+            "  own.touch()\n"
+            "  deadline=time.monotonic()+10\n"
+            "  while not other.exists():\n"
+            "   if time.monotonic()>deadline: raise RuntimeError('other start did not read the binding')\n"
+            "   time.sleep(0.01)\n"
+            " return result\n"
+            "hd.topic_binding=synchronized\n"
+            "sys.argv=['hd_dispatch.py','topic','start',*sys.argv[4:]]\n"
+            "hd.main()\n"
+        )
+        markers = [self.w.root / f"start-{index}" for index in range(2)]
+        processes = [subprocess.Popen(
+            [sys.executable, "-c", script, str(HD.parent), str(markers[index]),
+             str(markers[1 - index]), "--run", str(self.w.run_dir), *command],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            env=self.w.env(HC_TERMINAL_ID="")) for index, command in enumerate(commands)]
+        results = []
+        for process in processes:
+            try:
+                stdout, stderr = process.communicate(timeout=15)
+            except subprocess.TimeoutExpired:
+                for pending in processes:
+                    pending.kill()
+                    pending.communicate()
+                self.fail("concurrent starts deadlocked")
+            results.append((process.returncode, self.w.kv(
+                subprocess.CompletedProcess([], process.returncode, stdout, stderr)), stdout + stderr))
+        return results
+
+    def run_bindings(self):
+        return [(path.parent.name, tid)
+                for path in (self.w.repo / ".cc-dispatch" / "topics").glob("*/topic.json")
+                for tid, task in json.loads(path.read_text())["tasks"].items()
+                if task["run"] == self.w.run_dir.name]
+
+    def test_concurrent_automatic_starts_bind_one_task_and_return_the_same_binding(self):
+        results = self.concurrent_starts([[], []])
+        self.assertEqual([code for code, _, _ in results], [0, 0], results)
+        bindings = self.run_bindings()
+        self.assertEqual(len(bindings), 1, bindings)
+        state = json.loads((self.w.run_dir / "state.json").read_text())
+        self.assertEqual((state["topic"], state["task"]), bindings[0])
+        self.assertEqual([(values["TOPIC"], values["TASK"]) for _, values, _ in results],
+                         bindings * 2)
+
+    def test_concurrent_starts_in_a_topic_create_only_one_task_for_the_run(self):
+        topic = self.init(HC_TERMINAL_ID="")
+        results = self.concurrent_starts([["--topic", topic], ["--topic", topic]])
+        self.assertEqual([code for code, _, _ in results], [0, 0], results)
+        self.assertEqual(self.run_bindings(), [(topic, "k1")])
+        self.assertEqual(self.data(topic)["next_task"], 2)
+        self.assertEqual([values["TASK"] for _, values, _ in results], ["k1", "k1"])
+
+    def test_concurrent_explicit_starts_refuse_a_second_task_for_the_same_run(self):
+        topic = self.init()
+        first, second = self.task(topic), self.task(topic)
+        results = self.concurrent_starts([
+            ["--topic", topic, "--task", first], ["--topic", topic, "--task", second]])
+        self.assertEqual(sorted(code for code, _, _ in results), [0, 3], results)
+        self.assertEqual(next(values["FAILURE"] for code, values, _ in results if code == 3),
+                         "TASK_TAKEN")
+        self.assertEqual(len(self.run_bindings()), 1)
 
     def test_lock_is_reentrant_and_remains_outside_topic_directory(self):
         topic = self.init()

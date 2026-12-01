@@ -4,7 +4,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import { exec, hc, run, spaces, agents, terminals, panes, focused, theme, settings, layout, openOverlay, closeOverlay, readTextFile, knownAgents, checking, notify, props as blockProps } from "herdr";
-import { statsKey, callTags, callStage, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, mainLive, taskHandoff, takeoverPrompt, canTakeOverTask, taskTakeoverPrompt, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice, mainKey, ownerPresence, ownerUnfinished, topicTakeoverPrompt, topicExportName } from "./model.js";
+import { statsKey, callTags, callStage, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, mainLive, taskHandoff, takeoverPrompt, canTakeOverTask, taskTakeoverPrompt, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicRepo, topicKey, findTopic, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice, mainKey, ownerPresence, ownerUnfinished, topicTakeoverPrompt, topicExportName } from "./model.js";
 import { findRepo, knownRoots, loadRuns, loadReport, loadTasks, loadDiff, loadEvents, loadStopReport, loadHandoff, loadHandoffPrompt, controlRun, handOver, earlierReports, loadStats, loadBg, loadOutput, loadLive, loadQuota, archiveRun, saveAnswer, topicCmd, loadSummary, loadOwnerDraft } from "./loader.js";
 import { assignTasks, bgView, bgSummary, liveMarkdown, BG_MORE } from "./bg.js";
 import { topicTotals, callSpend, fmtTok, fmtDur } from "./stats.js";
@@ -24,8 +24,32 @@ const KIND_GUIDE = {
   test: { use: "跑测试或补测试，查清失败原因。", can: "运行指定范围的测试，把失败分成产品问题、测试问题和环境问题。", limit: "只出报告，不修产品代码。", hint: "写测试范围（文件、提交范围，或全部）" },
   retro: { use: "复盘已经结束的运行，改进做法。", can: "读运行记录，修改 skill 规则或项目文档。", limit: "不改产品代码，不调用其他职责。", hint: "写要复盘的运行或 Topic，以及你关心的问题" },
 };
-// The repository a Topic is kept in.
-const topicRepo = (topic) => (topic.implicit ? topic.runs[0]?.repo : topicDir(topic)?.replace(/\/\.cc-dispatch\/topics\/[^/]+$/, "")) ?? null;
+const taskKey = (topic, id) => `${topicKey(topic)}|${id}`;
+const runTopic = (run) => ({ implicit: true, runs: [run] });
+const operationKey = (on, topic, kind = "topic", id = null) => JSON.stringify([on ?? null, topicKey(topic), kind, id]);
+const sourceRepo = (p) => topicRepo(p.topic) ?? (p.run ? topicRepo(runTopic(p.run)) : null) ?? topicRepo({ repo: p.repo });
+const operationTopic = (p) => {
+  if (!p.topic) return runTopic(p.run);
+  return topicRepo(p.topic) != null ? p.topic : { ...p.topic, repo: sourceRepo(p) };
+};
+const sourceProblem = (p) => {
+  const topicSource = topicRepo(p.topic), runSource = p.run ? topicRepo(runTopic(p.run)) : null;
+  const source = topicSource ?? runSource;
+  const repo = topicRepo({ repo: p.repo });
+  if ((source != null && repo != null && source !== repo) || (topicSource != null && runSource != null && topicSource !== runSource)) {
+    return "Topic 来源与操作仓库不一致，请关闭弹窗并刷新后重试。";
+  }
+  if (sourceRepo(p) == null || ((p.topic?.implicit || (!p.topic && p.run)) && source == null)) {
+    return "无法确定这个 Topic 的来源仓库，已停止操作。请刷新面板后重试。";
+  }
+  return null;
+};
+// Unknown legacy Topics only resolve peers in an entirely unknown, unique namespace.
+const sourcePeer = (topics, topic, id) => {
+  const repo = topicRepo(topic);
+  return repo != null ? findTopic(topics, id, repo)
+    : topics.some((peer) => topicRepo(peer) != null) ? null : findTopic(topics, id);
+};
 const outputValue = (out, key) => (out ?? "").split("\n").find((line) => line.startsWith(`${key}=`))?.slice(key.length + 1) ?? null;
 const commandError = (out) => (out || "hd_dispatch.py 运行失败").split("\n").filter((line) => line && !line.startsWith("FAILURE=")).slice(-2).join(" ");
 const dependencyError = (out) => {
@@ -49,23 +73,31 @@ let dependencyVersion = 0;
 let approvalVersion = 0;
 // A manual operation (pause, archive, delete, …) from the panel or one of its dialogs, until the panel has
 // re-read its result: the item shows what is under way instead of its buttons, then changes or leaves.
-// key → { label, doneAt }; keys: topic:<id>, task:<topic>|<task>, item:<topic>|<item>, run:<dir>.
+// Keys include the execution context, repository and full Topic/run identity.
 const pendingOps = new Map();
 let pendingVersion = 0;
-// "<topic>|<task>" while that Task's discussion is being exported or imported.
+// The same operation identity while a Task's discussion is being exported or imported.
 const discussionBusy = new Set();
 // How long a system file dialog may stay open (exec's longest).
 const DIALOG_WAIT = 600_000;
 const PENDING_WORDS = { pause: "正在暂停…", resume: "正在继续…", stop: "正在终止…", retire: "正在收尾…", archive: "正在归档…",
   unarchive: "正在取消归档…", delete: "正在删除…", save: "正在保存…", "task-rm": "正在删除…", "backlog-rm": "正在删除…", request: "正在提交…", abandon: "正在放弃…" };
-const beginOp = (key, op) => { pendingOps.set(key, { label: PENDING_WORDS[op] ?? "处理中…", doneAt: null }); pendingVersion++; };
+const beginOp = (on, topic, op, kind = "topic", id = null) => {
+  const key = operationKey(on, topic, kind, id);
+  if (pendingOps.has(key)) return null;
+  pendingOps.set(key, { label: PENDING_WORDS[op] ?? "处理中…", doneAt: null, on: on ?? null, repo: topicRepo(topic) });
+  pendingVersion++;
+  return key;
+};
 // Something new being added from a dialog (a Topic, a Task draft, a backlog item): a row with a spinner
 // stands where it will appear until the panel has read it back.
 const ADD_WORDS = { topic: "正在新建 Topic", task: "正在添加 Task", backlog: "正在添加 backlog" };
 let addSeq = 0;
-const beginAdd = (what, topic, text) => {
-  const key = `new:${++addSeq}`;
-  pendingOps.set(key, { label: ADD_WORDS[what], doneAt: null, adding: { what, topic, text } });
+const beginAdd = (what, topic, text, repo, on) => {
+  const source = topic ?? { id: null, repo };
+  const key = operationKey(on, source, "new", ++addSeq);
+  pendingOps.set(key, { label: ADD_WORDS[what], doneAt: null, on: on ?? null, repo: topicRepo(source),
+    adding: { what, topic: topic ? topicKey(topic) : null, text } });
   pendingVersion++;
   return key;
 };
@@ -397,7 +429,7 @@ export default class Dispatch extends View {
     if (this.role === "owner-takeover") {
       const p = blockProps() ?? {};
       this.sending = false; this.failed = null; this.pick = null;
-      this.programs = p.programs ?? []; this.programsAt = 0; this.programsBusy = false;
+      this.programs = p.programs ?? []; this.programsAt = 0; this.programsBusy = false; this.programsRequest = null;
       this.prepare = false; this.ownerInputChecking = false; this.notesReason = null;
       this.notesWaiting = false; this.notesReading = false; this.notesGeneration = 0; this.ownerStale = false;
       if (ownerPresence(p.topic?.owner, agents()) === "idle" && !p.topic.unfinished?.length) this.checkOwnerDraft(cx, p);
@@ -422,7 +454,7 @@ export default class Dispatch extends View {
       this.titleBox = field(p.task?.title ?? p.next?.title, 2, "填写标题");
       this.detailBox = field(p.task?.detail ?? p.next?.detail, 6, "说明要做什么、期望结果和限制");
       this.backlogBox = field(p.item?.text, 8, "记录想法或待办，可以写多行");
-      this.programs = p.programs ?? []; this.programsAt = 0; this.programsBusy = false;
+      this.programs = p.programs ?? []; this.programsAt = 0; this.programsBusy = false; this.programsRequest = null;
       this.pick = p.ownerLive ? "owner" : null;
       // Discussions attached to the Task: { path } kept in the Topic folder, or { source } picked but not yet copied.
       this.attached = (p.task?.context ?? []).map((path) => ({ path, name: baseName(path), preview: null }));
@@ -440,8 +472,10 @@ export default class Dispatch extends View {
     this.open = null; this.fold = new Map(); this.groupFold = new Map(); this.bgMore = new Map(); this.showOld = false; this.showArchived = false; this.loading = false; this.token = 0; this.lastAgent = null;
     this.stats = { calls: {}, runs: {}, finished: {}, pending: {} }; this.statsFor = new Map(); this.statsBusy = false;
     this.bg = { runs: {}, sessions: {} };
-    this.quota = {}; // agent -> { q, at, busy }
-    this.programs = []; this.programsAt = 0; this.programsBusy = false;
+    this.assigned = {}; this.spaceSplit = { mine: [], others: [] }; this.topicOrder = orderTopics([]);
+    this.taskViews = new WeakMap(); this.stepsCache = new WeakMap(); this.runItems = new WeakMap(); this.spaceKey = null;
+    this.quota = {}; // agent -> { q, at, busy, token }
+    this.programs = []; this.programsAt = 0; this.programsBusy = false; this.programsRequest = null;
     this.dependencyVersion = dependencyVersion; this.pendingVersion = pendingVersion;
     this.approvalVersion = approvalVersion;
     // The topic list's position, so a Task row in a Topic's stats can bring its Task into view.
@@ -484,6 +518,40 @@ export default class Dispatch extends View {
     return { mine, others: [...others.values()] };
   }
 
+  // Snapshot-only work runs when reads complete, before the next frame starts.
+  rebuildDerived() {
+    const from = [this.runs, this.states, this.bg, this.bgGen];
+    if (!this.assignedFrom?.every((x, i) => x === from[i])) {
+      this.assigned = assignTasks(this.runs, this.bg.runs, this.bg.sessions,
+        Object.fromEntries(Object.entries(this.states).map(([dir, s]) => [dir, s?.finished ?? null])));
+      this.assignedFrom = from;
+    }
+    this.runItems = new WeakMap(this.runs.map((r) => [r,
+      pendingItems(r, this.stats.runs[r.dir]?.cards ?? {}, this.stats.pending?.[r.dir] ?? {})]));
+    this.taskViews = new WeakMap(); this.stepsCache = new WeakMap();
+    for (const topic of this.topics) {
+      const editable = !topic.implicit && !topic.archived && !topic.deleting;
+      const last = editable ? timelineTasks(topic).filter((task) => taskGroup(task, topic) === "done" && task.abandonedAt == null).at(-1) : null;
+      for (const task of topic.tasks) {
+        const list = editable && taskGroup(task, topic) === "done" && task.abandonedAt == null ? nextSteps(task) : [];
+        this.stepsCache.set(task, { list, open: list.length > 0 && last === task && !taskFollowers(task, topic).length });
+        const dependencies = (task.dependsOn ?? []).map((ref) => dependsState(this.topics, topic, ref));
+        const warnings = dependencies.filter((dep) => dep.state !== "done")
+          .map((dep) => ({ dep, text: dependencyText(this.topics, topic, dep) }));
+        const blockers = dependencies.filter((dep) => ["pending", "stopped", "cycle"].includes(dep.state));
+        const working = requestState(task, topic) === "queued" && task.request?.target === "owner" && topic.owner?.terminal
+          ? this.topics.filter((peer) => this.topicRepo(peer) === this.topicRepo(topic)).flatMap((peer) => peer.tasks.filter((item) => item.runDir
+            && (item.run?.control?.owner || item.run?.owner || item.run?.parent) === topic.owner.terminal
+            && item.abandonedAt == null && item.finishedAt == null && this.states[item.runDir]?.finished == null
+            && item.run?.control?.state !== "stopped" && !item.run?.control?.retired)) : [];
+        this.taskViews.set(task, { dependencies, warnings, blockers, working,
+          dependencyHint: blockers.map((dep) => dependencyText(this.topics, topic, dep)).join("；") });
+      }
+    }
+    this.spaceSplit = this.split();
+    this.topicOrder = orderTopics(this.spaceSplit.mine);
+  }
+
   context() {
     const space = spaces().find((s) => s.active);
     if (!space) return null;
@@ -496,7 +564,7 @@ export default class Dispatch extends View {
   startOver() {
     this.open = null; this.error = null; this.statsError = null;
     this.stats = { calls: {}, runs: {}, finished: {}, pending: {} }; this.statsFor = new Map(); this.bg = { runs: {}, sessions: {} }; this.quota = {};
-    this.programs = []; this.programsAt = 0; this.programsBusy = false;
+    this.programs = []; this.programsAt = 0; this.programsBusy = false; this.programsRequest = null;
     this.fold.clear(); this.groupFold.clear(); this.bgMore.clear(); this.showOld = false; this.showArchived = false; this.lastAgent = null;
   }
 
@@ -516,9 +584,14 @@ export default class Dispatch extends View {
         const place = `${ctx?.on ?? null}|${repo}`;
         if (place !== this.place) { this.place = place; this.startOver(); }
         this.repo = repo; this.runs = runs; this.topics = topics; this.states = states; this.error = error;
+        this.rebuildDerived();
         // Operations that finished before this read began are now shown as they are; later ones read again.
         let again = false;
-        for (const [k, op] of pendingOps) if (op.doneAt != null) { if (op.doneAt <= startedAt) pendingOps.delete(k); else again = true; }
+        const readRepos = new Set([topicRepo({ repo }), ...topics.map(topicRepo), ...runs.map((r) => topicRepo(runTopic(r))),
+          ...known.map((root) => topicRepo(runTopic({ dir: `${root}/_` })))].filter(Boolean));
+        for (const [k, op] of pendingOps) if (!error && op.on === (ctx?.on ?? null) && readRepos.has(op.repo) && op.doneAt != null) {
+          if (op.doneAt <= startedAt) pendingOps.delete(k); else again = true;
+        }
         if (again) later(cx, (cx) => { if (token === this.token) this.refresh(cx); });
         later(cx, (cx) => { if (token === this.token) this.refreshStats(cx, files, token); });
         later(cx, (cx) => { if (token === this.token) this.refreshQuota(cx, files, token); });
@@ -541,6 +614,7 @@ export default class Dispatch extends View {
           const next = await loadRuns(files, repo, terminals() ?? [], known);
           if (token !== this.token) return;
           this.runs = next.runs; this.topics = next.topics; this.states = next.states; this.error = next.error;
+          this.rebuildDerived();
         }
       } catch (e) {
         if (token === this.token) this.error = String(e?.message ?? e);
@@ -551,18 +625,19 @@ export default class Dispatch extends View {
   }
 
   refreshPrograms(cx, on, token = null) {
-    if (this.programsBusy || Date.now() - this.programsAt < 60000) return;
+    if (this.programsBusy ? this.programsRequest?.token === token : Date.now() - this.programsAt < 60000) return;
     this.programsBusy = true;
+    const request = this.programsRequest = { token };
     cx.spawn(async (cx) => {
       try {
         const programs = await knownAgents({ on });
-        if (token != null && token !== this.token) return;
+        if (this.programsRequest !== request || (token != null && token !== this.token)) return;
         this.programs = programs.filter((p) => p.installed); this.programsAt = Date.now(); this.programsError = null;
       } catch (e) {
-        if (token != null && token !== this.token) return;
+        if (this.programsRequest !== request || (token != null && token !== this.token)) return;
         this.programsError = `读不到可用 agent：${e?.message ?? e}`;
       } finally {
-        if (token == null || token === this.token) { this.programsBusy = false; cx.notify(); }
+        if (this.programsRequest === request) { this.programsRequest = null; this.programsBusy = false; cx.notify(); }
       }
     });
   }
@@ -589,7 +664,7 @@ export default class Dispatch extends View {
         for (const r of want) this.stats.pending[r.dir] = s.pending?.[r.dir] ?? {};
         for (const r of want) this.statsFor.set(r.dir, keys.get(r.dir));
       } finally {
-        if (token === this.token) { this.statsBusy = false; cx.notify(); }
+        if (token === this.token) { this.rebuildDerived(); this.statsBusy = false; cx.notify(); }
       }
     });
   }
@@ -604,11 +679,11 @@ export default class Dispatch extends View {
     }
     for (const [agent, hd] of want) {
       const cur = this.quota[agent];
-      if (cur?.busy || (cur && now - cur.at < QUOTA_POLL)) continue;
-      this.quota[agent] = { ...(cur ?? { q: null }), at: now, busy: true };
+      if (cur?.busy ? cur.token === token : (cur && now - cur.at < QUOTA_POLL)) continue;
+      const request = this.quota[agent] = { ...(cur ?? { q: null }), at: now, busy: true, token };
       cx.spawn(async (cx) => {
         const q = await loadQuota(files, hd, agent).catch(() => null);
-        if (token !== this.token) return;
+        if (token !== this.token || this.quota[agent] !== request) return;
         this.quota[agent] = { q, at: Date.now(), busy: false };
         cx.notify();
       });
@@ -672,6 +747,12 @@ export default class Dispatch extends View {
     const live = (terminals() ?? []).filter((x) => x?.labels?.["cc.run"]);
     const liveKey = live.map((x) => `${x.address}:${x.state}:${JSON.stringify(x.labels)}`).sort().join("|");
     if (liveKey !== this.liveKey) { this.liveKey = liveKey; if (this.ctxKey) later(cx, (cx) => this.refresh(cx)); }
+    const spaceKey = JSON.stringify([(spaces() ?? []).map((space) => [space.id, space.active, space.name, space.folder, space.machine]),
+      (terminals() ?? []).map((terminal) => [terminal.address, terminal.space, terminal.labels?.["herdr.space"]])]);
+    if (spaceKey !== this.spaceKey) {
+      this.spaceKey = spaceKey;
+      later(cx, (cx) => { this.rebuildDerived(); cx.notify(); });
+    }
     const shown = this.shown();
     if (shown && this.wasHidden) later(cx, (cx) => this.refresh(cx));
     this.wasHidden = !shown;
@@ -712,25 +793,33 @@ export default class Dispatch extends View {
   topicHD(topic) { return topic?.runs.find((r) => r.hd)?.hd ?? this.runs.find((r) => r.hd)?.hd ?? null; }
 
   topicRepo(topic) {
-    return topicRepo(topic) ?? this.repo;
+    return topic ? topicRepo(topic) : topicRepo({ repo: this.repo });
+  }
+
+  requireSource(cx, p) {
+    const problem = sourceProblem(p);
+    if (!problem) return true;
+    this.failed = problem; cx.notify();
+    return false;
   }
 
   // Forms only need serializable metadata; render/group/summary keep the original model objects.
   topicProps(topic) {
     return topic ? { id: topic.id, title: topic.title, implicit: topic.implicit, archived: topic.archived, pausedAt: topic.pausedAt,
-      deleting: topic.deleting, follows: topic.follows ?? [], messages: topic.messages, dir: topicDir(topic),
+      deleting: topic.deleting, follows: topic.follows ?? [], messages: topic.messages, repo: topicRepo(topic), dir: topicDir(topic), on: this.ctx?.on ?? null,
       owner: topic.owner, presence: ownerPresence(topic.owner, agents()), ownerNotes: topic.ownerNotes,
       unfinished: ownerUnfinished(topic, this.runs).map((item) => ({ ...item,
         takeover: this.taskTakeoverProps(topic, topic.tasks.find((task) => task.id === item.id)) })),
       tasks: topic.tasks.map((task) => ({ id: task.id, title: task.title, run: task.runDir, dependsOn: [...(task.dependsOn ?? [])] })),
-      runs: topic.runs.map((r) => ({ id: r.id, dir: r.dir, hd: r.hd })) } : null;
+      runs: topic.runs.map((r) => ({ id: r.id, dir: r.dir, repo: topicRepo(runTopic(r)), hd: r.hd })) } : null;
   }
 
   communicationProps(topic) {
-    const repo = this.topicRepo(topic);
+    const repo = this.topicRepo(topic), legacy = repo == null && !this.topics.some((peer) => topicRepo(peer) != null);
     return { topic: this.topicProps(topic), repo, hd: this.topicHD(topic), on: this.ctx?.on ?? null,
-      peers: this.topics.filter((p) => !p.implicit && this.topicRepo(p) === repo)
-        .map((p) => ({ id: p.id, title: p.title, archived: p.archived, deleting: p.deleting })) };
+      peers: this.topics.filter((p) => !p.implicit && this.topicRepo(p) === repo && (repo != null || legacy))
+        .map((p) => ({ id: p.id, title: p.title, archived: p.archived, deleting: p.deleting,
+          repo: topicRepo(p), dir: topicDir(p), on: this.ctx?.on ?? null })) };
   }
 
   openMessages(p) {
@@ -753,20 +842,23 @@ export default class Dispatch extends View {
 
   openDependencies(topic, task) {
     if (topic.implicit || topic.archived || topic.deleting || task.runDir || task.run || taskGroup(task, topic) !== "queued") return;
-    const repo = this.topicRepo(topic), peers = this.topics.filter((peer) => this.topicRepo(peer) === repo);
+    const repo = this.topicRepo(topic);
     openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 560, height: 700,
       props: { role: "dependencies", topic: this.topicProps(topic),
         task: { id: task.id, title: task.title, dependsOn: [...(task.dependsOn ?? [])] },
-        groups: dependencyChoices(peers, topic, task), blockRefs: taskBlockRefs(peers, topic, task),
+        groups: dependencyChoices(this.topics, topic, task), blockRefs: taskBlockRefs(this.topics, topic, task),
         repo, hd: this.topicHD(topic), on: this.ctx?.on ?? null } });
   }
 
   command(cx, topic, op, args = []) {
     const arg = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : null; };
-    const key = arg("--task") ? `task:${topic.id}|${arg("--task")}` : arg("--items") ?? arg("--item") ? `item:${topic.id}|${arg("--items") ?? arg("--item")}` : `topic:${topic.id}`;
-    if (pendingOps.has(key)) return;
-    const token = this.token, files = io(this.ctx?.on ?? null), hd = this.topicHD(topic), repo = this.topicRepo(topic);
-    beginOp(key, op); this.error = null; cx.notify();
+    const problem = sourceProblem({ topic });
+    if (problem) { this.error = problem; cx.notify(); return; }
+    const on = this.ctx?.on ?? null, task = arg("--task"), item = arg("--items") ?? arg("--item");
+    const key = beginOp(on, topic, op, task ? "task" : item ? "item" : "topic", task ?? item);
+    if (!key) return;
+    const token = this.token, files = io(on), hd = this.topicHD(topic), repo = this.topicRepo(topic);
+    this.error = null; cx.notify();
     let ok = false;
     cx.spawn(async (cx) => {
       try {
@@ -794,15 +886,8 @@ export default class Dispatch extends View {
     const body = v_flex().id("topics").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).px(10).pt(2).pb(10);
     const items = [];
     this.anchors = new Map();
-    // Worked out again only when the runs, their states or the tasks read change, not on every frame.
-    const from = [this.runs, this.states, this.bg, this.bgGen];
-    if (!this.assignedFrom?.every((x, i) => x === from[i])) {
-      this.assigned = assignTasks(this.runs, this.bg.runs, this.bg.sessions,
-        Object.fromEntries(Object.entries(this.states).map(([dir, s]) => [dir, s?.finished ?? null])));
-      this.assignedFrom = from;
-    }
     const done = () => { body.children(items); this.scrollToJump(cx); return this.renderOthers(t, body, others); };
-    const { mine, others } = this.split();
+    const { mine, others } = this.spaceSplit;
     if (this.error) items.push(note(t, this.error, t.ansi1).mt(8));
     items.push(...this.addingRows(t, "topic").map((row) => row.mt(8).rounded(8).border_1().border_color(t.border)));
     if (!mine.length && !this.addingRows(t, "topic").length) {
@@ -811,7 +896,7 @@ export default class Dispatch extends View {
         .child(note(t, "新建 Topic 后添加 Task 草稿，或用 cc-herdr-dispatch 系列 skill 开始工作。历史运行也会显示在这里。")));
       return done();
     }
-    const { running, paused, ended, archived } = orderTopics(mine);
+    const { running, paused, ended, archived } = this.topicOrder;
     const unacked = (topic) => (topic.messages?.unacked ?? 0) + (topic.messages?.answersUnacked ?? 0) > 0;
     const unread = ended.filter(unacked);
     const history = ended.filter((topic) => !unacked(topic));
@@ -842,7 +927,7 @@ export default class Dispatch extends View {
   }
 
   jumpTo(topic, task, cx) {
-    const key = `${topic.id}|${task.id}`;
+    const key = taskKey(topic, task.id);
     if (this.fold.get(key) ?? true) this.fold.set(key, false);
     this.jump = { key, steps: 2 }; cx.notify();
   }
@@ -869,41 +954,42 @@ export default class Dispatch extends View {
   renderTopic(t, topic, items = []) {
     const active = this.topicActive(topic);
     // Open by default while something is running, waiting on you, or drafted and not yet dispatched.
-    const folded = this.fold.get(topic.id) ?? !(active || (!topic.archived && topic.tasks.some((task) => taskGroup(task, topic) === "queued")));
+    const folded = this.fold.get(topicKey(topic)) ?? !(active || (!topic.archived && topic.tasks.some((task) => taskGroup(task, topic) === "queued")));
     const waiting = topic.approvals?.open.length > 0 || topic.tasks.some((task) => taskGroup(task, topic) === "you");
     const paused = Boolean(topic.pausedAt);
     // Spins only while one of its Tasks runs; open work that waits on the main agent shows a still accent dot.
     const running = this.topicRunning(topic);
     const messageCount = (topic.messages?.unacked ?? 0) + (topic.messages?.answersUnacked ?? 0);
     const pending = this.pendingOf(topic);
-    const head = h_flex().id(`topic-${topic.id}`).min_h(36).flex_none().pl(10).pr(6).gap(7).items_center().cursor_pointer().hover((s) => s.bg(t.hover))
-      .on_click((_e, cx) => { this.fold.set(topic.id, !folded); cx.notify(); })
+    const head = h_flex().id(`topic-${topicKey(topic)}`).min_h(36).flex_none().pl(10).pr(6).gap(7).items_center().cursor_pointer().hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => { this.fold.set(topicKey(topic), !folded); cx.notify(); })
       .child(icon(folded ? "chevron-right" : "chevron-down", 12, t.muted))
       .child(dot(t, waiting ? "blocked" : running ? "working" : active ? "review" : "done", paused ? { state: "paused" } : topic.deleting ? { state: "stopping" } : null))
       .child(div().flex_1().min_w(0).truncate().tooltip(String(topic.title)).text_size(S().body).font_semibold().text_color(topic.archived || pending ? t.muted : t.foreground).child(topic.title))
       .when(!topic.implicit, (el) => el.child(this.renderOwner(t, topic)))
       .when(!topic.implicit && (messageCount > 0 || topic.messages?.openOut > 0), (el) => el.child(
-        h_flex().id(`messages-${topic.id}`).min_w(24).h(22).px(4).gap(4).flex_none().justify_center().items_center().rounded(6)
+        h_flex().id(`messages-${topicKey(topic)}`).min_w(24).h(22).px(4).gap(4).flex_none().justify_center().items_center().rounded(6)
           .tooltip(messageCount ? `${messageCount} 条未确认消息` : "有问题待回答").cursor_pointer().hover((s) => s.bg(t.hover))
           .on_mouse_down("left", stop).on_click((_e, cx) => {
             cx.stop_propagation(); this.openMessages(this.communicationProps(topic));
           }).child(envelope(messageCount ? t.accent : t.muted))
           .when(messageCount > 0, (node) => node.child(div().text_size(S().label).text_color(t.accent).child(String(messageCount))))))
-      .child(h_flex().id(`summary-${topic.id}`).size(22).flex_none().justify_center().items_center().rounded(6)
+      .child(h_flex().id(`summary-${topicKey(topic)}`).size(22).flex_none().justify_center().items_center().rounded(6)
         .tooltip("查看摘要").cursor_pointer().hover((s) => s.bg(t.hover)).on_mouse_down("left", stop)
         .on_click((_e, cx) => {
           cx.stop_propagation();
           const files = io(this.ctx?.on ?? null);
           if (topic.implicit) return this.showText(cx, `${topic.title} · 摘要`, () => loadSummary(files, topic), "还没有总结文档。");
-          const nodes = topicTimeline(topic);
+          const nodes = topicTimeline(topic), props = this.communicationProps(topic), token = this.token;
           cx.spawn(async () => {
             const text = await loadSummary(files, topic).catch(() => null);
+            if (token !== this.token) return;
             openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 820, height: 680,
-              props: { ...this.communicationProps(topic), role: "timeline", title: `${topic.title} · 摘要`,
+              props: { ...props, role: "timeline", title: `${topic.title} · 摘要`,
                 nodes, text: text ?? "", programs: this.programs } });
           });
         }).child(icon("file", 13, t.muted)))
-      .children(pending ? [this.pendingChip(t, `pending-${topic.id}`, pending)] : [...this.topicControlButtons(t, topic), ...this.archiveButton(t, topic)]);
+      .children(pending ? [this.pendingChip(t, `pending-${topicKey(topic)}`, pending)] : [...this.topicControlButtons(t, topic), ...this.archiveButton(t, topic)]);
     const card = v_flex().flex_none().child(head), parts = [card];
     const quotaAgents = new Set();
     for (const r of topic.runs) {
@@ -928,12 +1014,12 @@ export default class Dispatch extends View {
       // The main agents' background tasks, each under the Task whose run it belongs to.
       // In the order the work went, as the timeline in the stats; each Task's status is the mark after its title.
       for (const task of timelineTasks(topic)) {
-        this.anchors.set(`${topic.id}|${task.id}`, items.length + parts.length);
+        this.anchors.set(taskKey(topic, task.id), items.length + parts.length);
         parts.push(this.renderTask(t, topic, task, this.assigned));
       }
-      parts.push(...this.addingRows(t, "task", topic.id));
+      parts.push(...this.addingRows(t, "task", topic));
       if (!topic.implicit && !topic.archived && !topic.deleting) parts.push(h_flex().px(12).py(8)
-        .child(action(`add-task-${topic.id}`, "+ Task", "task", t, () => this.openForm("task", topic), { color: t.accent })));
+        .child(action(`add-task-${topicKey(topic)}`, "+ Task", "task", t, () => this.openForm("task", topic), { color: t.accent })));
       if (!topic.implicit) parts.push(this.renderBacklog(t, topic));
     }
     // One card: the first part takes the top edge and the gap above, the last the bottom edge.
@@ -979,7 +1065,7 @@ export default class Dispatch extends View {
     const tooltip = `负责人：${name} · ${words[presence]}。面板请求、留言和导出讨论都交给它`;
     const enabled = !topic.archived && !topic.deleting && !topic.runs.some((r) => r.control?.state === "stopping");
     const color = presence === "idle" ? t.done : presence === "busy" ? t.working : t.muted;
-    return h_flex().id(`owner-${topic.id}`).h(22).px(4).gap(4).flex_none().items_center().rounded(6).tooltip(tooltip)
+    return h_flex().id(`owner-${topicKey(topic)}`).h(22).px(4).gap(4).flex_none().items_center().rounded(6).tooltip(tooltip)
       .on_mouse_down("left", stop)
       .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => {
         cx.stop_propagation(); this.openOwnerTakeover(topic);
@@ -998,11 +1084,11 @@ export default class Dispatch extends View {
     const messages = (topic.messages?.unacked ?? 0) + (topic.messages?.answersUnacked ?? 0);
     if (!requests && !messages) return null;
     const text = `负责人已经不在了，有 ${[requests && `${requests} 个请求`, messages && `${messages} 条留言`].filter(Boolean).join("、")}在等它`;
-    return h_flex().id(`owner-waiting-${topic.id}`).flex_none().min_h(34).px(12).py(5).gap(8).items_center()
+    return h_flex().id(`owner-waiting-${topicKey(topic)}`).flex_none().min_h(34).px(12).py(5).gap(8).items_center()
       .border_t(1).border_color(t.border).bg(t.surface)
       .child(icon("handover", 11, t.accent))
       .child(div().flex_1().min_w(0).truncate().tooltip(text).text_size(S().label).text_color(t.accent).child(text))
-      .child(action(`change-owner-${topic.id}`, "换负责人", "handover", t, () => this.openOwnerTakeover(topic), { color: t.accent }));
+      .child(action(`change-owner-${topicKey(topic)}`, "换负责人", "handover", t, () => this.openOwnerTakeover(topic), { color: t.accent }));
   }
 
   // A Task handed over: its first executor, an arrow, then the current one; the tooltip says who to whom.
@@ -1016,20 +1102,21 @@ export default class Dispatch extends View {
   }
 
   renderTask(t, topic, task, assigned = {}) {
-    const r = task.run, group = taskGroup(task, topic), key = `${topic.id}|${task.id}`;
+    const r = task.run, group = taskGroup(task, topic), key = taskKey(topic, task.id);
     const steps = this.stepsFor(topic, task);
     const folded = this.fold.get(key) ?? !(group === "active" || group === "you" || steps.open), inset = 42;
     const queued = group === "queued", request = requestState(task, topic);
     const canEditDependencies = queued && !task.runDir && !r && !topic.implicit && !topic.archived && !topic.deleting;
-    const dependencies = (task.dependsOn ?? []).map((ref) => dependsState(this.topics, topic, ref));
-    const blockers = dependencies.filter((dep) => ["pending", "stopped", "cycle"].includes(dep.state));
-    const dependencyHint = blockers.map((dep) => dependencyText(this.topics, topic, dep)).join("；");
+    const view = this.taskViews?.get(task);
+    const dependencies = view?.dependencies ?? (task.dependsOn ?? []).map((ref) => dependsState(this.topics, topic, ref));
+    const warnings = view?.warnings ?? dependencies.filter((dep) => dep.state !== "done")
+      .map((dep) => ({ dep, text: dependencyText(this.topics, topic, dep) }));
     const stage = this.taskStage(topic, task);
-    const working = request === "queued" && task.request?.target === "owner" && topic.owner?.terminal
+    const working = view?.working ?? (request === "queued" && task.request?.target === "owner" && topic.owner?.terminal
       ? this.topics.filter((p) => this.topicRepo(p) === this.topicRepo(topic)).flatMap((p) => p.tasks.filter((x) => x.runDir
         && (x.run?.control?.owner || x.run?.owner || x.run?.parent) === topic.owner.terminal
         && x.abandonedAt == null && x.finishedAt == null && this.states[x.runDir]?.finished == null
-        && x.run?.control?.state !== "stopped" && !x.run?.control?.retired)) : [];
+        && x.run?.control?.state !== "stopped" && !x.run?.control?.retired)) : []);
     const handoff = taskHandoff(task);
     const executor = handoff ? this.renderHandoffExecutor(t, key, handoff)
       : this.renderExecutor(t, task.agent ?? task.request?.agent ?? (task.request?.target === "owner" ? topic.owner?.agent : null));
@@ -1056,8 +1143,8 @@ export default class Dispatch extends View {
           .tooltip("交接给新的 agent").cursor_pointer().hover((s) => s.bg(t.hover)).on_mouse_down("left", stop)
           .on_click((_e, cx) => { cx?.stop_propagation(); this.openTaskTakeover(topic, task, group === "done"); }).child(icon("handover", 13, t.muted))))
       .children(pending ? [this.pendingChip(t, `pending-${key}`, pending)] : task.abandonedAt == null ? this.controlButtons(t, r, topic, task) : []));
-    for (const dep of dependencies.filter((dep) => dep.state !== "done")) {
-      box.child(note(t, dependencyText(this.topics, topic, dep), ["abandoned", "missing"].includes(dep.state) ? t.ansi3 : t.muted)
+    for (const { dep, text } of warnings) {
+      box.child(note(t, text, ["abandoned", "missing"].includes(dep.state) ? t.ansi3 : t.muted)
         .pl(inset).pr(10).pb(5)
         .when(canEditDependencies, (el) => el.id(`edit-dependency-${key}-${dep.topic}:${dep.task}`).cursor_pointer()
           .tooltip("编辑依赖与阻挡").hover((s) => s.text_color(t.accent)).on_mouse_down("left", stop)
@@ -1065,6 +1152,8 @@ export default class Dispatch extends View {
     }
     if (working.length) box.child(note(t, `已排队 · 负责人正在做 ${working.map((x) => x.title).join("、")}`).pl(inset).pr(10).pb(5));
     if (folded) return box;
+    const blockers = view?.blockers ?? dependencies.filter((dep) => ["pending", "stopped", "cycle"].includes(dep.state));
+    const dependencyHint = view?.dependencyHint ?? blockers.map((dep) => dependencyText(this.topics, topic, dep)).join("；");
     if (group === "done" && task.abandonedAt == null) box.child(this.renderHandoff(t, topic, task, steps, inset));
     if (queued && !topic.archived && !topic.deleting && !pending) {
       box.child(h_flex().pl(inset).pr(10).py(6).gap(6).flex_wrap()
@@ -1082,7 +1171,7 @@ export default class Dispatch extends View {
     // A Task's discussion goes to and comes from another computer as a file; the system dialogs are this
     // computer's, so only a space on this computer offers it.
     if (!topic.implicit && !topic.archived && !topic.deleting && this.ctx?.on == null) {
-      const busy = discussionBusy.has(`${topic.id}|${task.id}`), owner = ownerPresence(topic.owner, agents()) !== "absent";
+      const busy = discussionBusy.has(operationKey(this.ctx?.on, topic, "task", task.id)), owner = ownerPresence(topic.owner, agents()) !== "absent";
       const why = !owner ? "负责人不在，先换负责人" : busy ? "正在处理…" : null;
       box.child(h_flex().pl(inset).pr(10).py(6).gap(6).flex_wrap()
         .child(action(`export-${key}`, "导出讨论", "upload", t, (_e, cx) => this.moveDiscussion(cx, topic, task, "export"),
@@ -1114,7 +1203,10 @@ export default class Dispatch extends View {
    * person picks a file, a copy is kept in the Topic folder, and the main agent is asked to read and compare it.
    */
   moveDiscussion(cx, topic, task, way) {
-    const key = `${topic.id}|${task.id}`;
+    const problem = sourceProblem({ topic });
+    if (problem) { this.error = problem; cx.notify(); return; }
+    const on = this.ctx?.on ?? null, token = this.token, key = operationKey(on, topic, "task", task.id);
+    if (on != null) return;
     if (discussionBusy.has(key) || ownerPresence(topic.owner, agents()) === "absent") return;
     discussionBusy.add(key); this.error = null; cx.notify();
     const files = io(null), hd = this.topicHD(topic), repo = this.topicRepo(topic), dir = topicDir(topic);
@@ -1137,9 +1229,9 @@ export default class Dispatch extends View {
         // Hand it over now rather than at the next refresh, so the person learns whether it arrived.
         const sent = await topicCmd(files, hd, ["topic", "deliver", "--repo", repo]);
         notify(discussionNotice(way, path, topic.id, sent.ok ? sent.out : ""));
-        later(cx, (cx) => this.refresh(cx));
+        later(cx, (cx) => { if (token === this.token) this.refresh(cx); });
       } catch (e) {
-        this.error = String(e?.message ?? e);
+        if (token === this.token) this.error = String(e?.message ?? e);
       } finally {
         discussionBusy.delete(key); cx.notify();
       }
@@ -1151,6 +1243,8 @@ export default class Dispatch extends View {
    * and nothing follows on from it yet, so its card starts unfolded with the choices in view.
    */
   stepsFor(topic, task) {
+    const cached = this.stepsCache?.get(task);
+    if (cached) return cached;
     const editable = !topic.implicit && !topic.archived && !topic.deleting;
     if (!editable || taskGroup(task, topic) !== "done" || task.abandonedAt != null) return { list: [], open: false };
     const list = nextSteps(task);
@@ -1159,12 +1253,12 @@ export default class Dispatch extends View {
   }
 
   artifactPath(topic, path) {
-    return !path || path.startsWith("/") ? path : `${this.topicRepo(topic)}/${path}`;
+    return !path || path.startsWith("/") ? path : topicRepo(topic) != null ? `${topicRepo(topic)}/${path}` : null;
   }
 
   // What a finished Task handed on: its conclusion, its output file to read, and the next steps to dispatch from it.
   renderHandoff(t, topic, task, steps, inset) {
-    const key = `${topic.id}|${task.id}`, artifact = this.artifactPath(topic, task.artifact);
+    const key = taskKey(topic, task.id), artifact = this.artifactPath(topic, task.artifact);
     const box = v_flex().pl(inset).pr(10).py(6).gap(6);
     if (task.summaryLine) box.child(note(t, `结论：${task.summaryLine}`, t.foreground));
     if (artifact) box.child(h_flex().gap(8).items_center()
@@ -1211,7 +1305,8 @@ export default class Dispatch extends View {
     const ownerIsPrevious = Boolean(previous && topic.owner?.terminal === previous);
     const remaining = ownerUnfinished(topic, this.runs).filter((item) => item.id !== task.id);
     return { role: "takeover", on: this.ctx?.on ?? null, space: (spaces() ?? []).find((s) => s.active)?.id, repo: this.topicRepo(topic),
-      task: { id: task.id, title: task.title }, run: { dir: r.dir, hd: r.hd, kind: r.kind, id: r.id },
+      topic: { id: topic.id, repo: topicRepo(topic), dir: topicDir(topic), implicit: topic.implicit },
+      task: { id: task.id, title: task.title }, run: { dir: r.dir, repo: topicRepo(runTopic(r)), hd: r.hd, kind: r.kind, id: r.id },
       live, done, mainName: main?.program?.name ?? agentLabel(r.mainAgent) ?? "主 agent", mainKey: main?.program?.key ?? r.mainAgent ?? null,
       willSwitchOwner: ownerIsPrevious && !remaining.length, ownerIsPrevious, remaining, programs: this.programs };
   }
@@ -1224,19 +1319,20 @@ export default class Dispatch extends View {
   openTaskSummary(topic, task) {
     const node = topicTimeline(topic).find((n) => n.id === task.id) ?? null;
     openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 760, height: 680,
-      props: { role: "tasksum", title: `${task.title} · 摘要`, node, detail: task.detail || "", on: this.ctx?.on ?? null,
+      props: { role: "tasksum", title: `${task.title} · 摘要`, topic: this.topicProps(topic), repo: topicRepo(topic),
+        node, detail: task.detail || "", on: this.ctx?.on ?? null,
         deps: task.dependsOn.map((ref) => {
           const dep = dependsState(this.topics, topic, ref);
-          const title = `${this.topics.find((x) => x.id === dep.topic)?.title ?? dep.topic}·${dep.title || dep.task}`;
+          const title = `${sourcePeer(this.topics, topic, dep.topic)?.title ?? dep.topic}·${dep.title || dep.task}`;
           return dep.state === "done" ? title : `${title} · ${dependencyText(this.topics, topic, dep)}`;
-        }), blocks: dependencyChoices(this.topics.filter((peer) => this.topicRepo(peer) === this.topicRepo(topic)), topic, task)
+        }), blocks: dependencyChoices(this.topics, topic, task)
           .flatMap((group) => group.tasks.filter((item) => item.blocks)
             .map((item) => `${group.title}·${item.id} · ${item.title} · ${MARK_WORDS[item.status] ?? item.status}${item.pendingBlock ? " · 待批准" : ""}`)), programs: this.programs,
         cards: taskCards(task) } });
   }
 
   renderBacklog(t, topic) {
-    const key = `backlog|${topic.id}`, folded = this.groupFold.get(key) ?? true;
+    const key = `backlog|${topicKey(topic)}`, folded = this.groupFold.get(key) ?? true;
     const editable = !topic.archived && !topic.deleting;
     const box = v_flex().flex_none().border_t(1).border_color(t.border)
       .child(h_flex().id(key).min_h(30).px(12).gap(7).items_center().cursor_pointer().hover((s) => s.bg(t.hover))
@@ -1245,7 +1341,7 @@ export default class Dispatch extends View {
         .child(div().flex_1().text_size(S().label).text_color(t.muted).child(`backlog · ${topic.backlog.length} 条`))
         .when(editable, (el) => el.child(action(`add-${key}`, "+ 添加", "task", t,
           (_e, cx) => { cx.stop_propagation(); this.openForm("backlog", topic); }))));
-    box.children(this.addingRows(t, "backlog", topic.id));
+    box.children(this.addingRows(t, "backlog", topic));
     if (folded) return box;
     box.children(topic.backlog.map((item) => {
       const state = item.status === "refining" ? "细化中" : item.status === "refined" ? "已细化" : "待细化";
@@ -1276,7 +1372,8 @@ export default class Dispatch extends View {
 
   // Rows for what is being added (beginAdd): a spinner and the new item's text.
   addingRows(t, what, topic = null) {
-    return [...pendingOps.entries()].filter(([, op]) => op.adding?.what === what && op.adding.topic === topic)
+    const repo = this.topicRepo(topic), on = this.ctx?.on ?? null, key = topic ? topicKey(topic) : null;
+    return [...pendingOps.entries()].filter(([, op]) => op.on === on && op.repo === repo && op.adding?.what === what && op.adding.topic === key)
       .map(([key, op]) => h_flex().id(`adding-${key}`).px(12).py(7).gap(7).items_center()
         .child(icon("ring", 11, t.muted).spin(900))
         .child(div().flex_1().min_w(0).truncate().tooltip(op.adding.text).text_size(S().small).text_color(t.muted).child(op.adding.text.split("\n")[0]))
@@ -1285,9 +1382,11 @@ export default class Dispatch extends View {
 
   // What is under way on a Topic, a Task or a backlog item, from a manual operation: its { label }, or null.
   pendingOf(topic, task = null, item = null) {
-    if (item) return pendingOps.get(`item:${topic.id}|${item.id}`) ?? null;
-    if (task) return pendingOps.get(`task:${topic.id}|${task.id}`) ?? (task.run ? pendingOps.get(`run:${task.run.dir}`) : null) ?? null;
-    return pendingOps.get(`topic:${topic.id}`) ?? (topic.implicit && topic.runs[0] ? pendingOps.get(`run:${topic.runs[0].dir}`) : null) ?? null;
+    const on = this.ctx?.on ?? null;
+    if (item) return pendingOps.get(operationKey(on, topic, "item", item.id)) ?? null;
+    if (task) return pendingOps.get(operationKey(on, topic, "task", task.id))
+      ?? (task.run ? pendingOps.get(operationKey(on, runTopic(task.run))) : null) ?? null;
+    return pendingOps.get(operationKey(on, topic)) ?? null;
   }
 
   // In place of an item's buttons while its operation runs: a spinner and what it is doing.
@@ -1306,7 +1405,7 @@ export default class Dispatch extends View {
     const ops = topic.pausedAt ? ["resume", "stop"] : unfinished || queued ? ["pause", "stop"] : [];
     return ops.map((op) => {
       const color = op === "stop" ? t.ansi1 : op === "resume" ? t.accent : t.foreground;
-      return h_flex().id(`${op}-${topic.id}`).size(22).flex_none().justify_center().items_center().rounded(6).bg(color)
+      return h_flex().id(`${op}-${topicKey(topic)}`).size(22).flex_none().justify_center().items_center().rounded(6).bg(color)
         .tooltip(`${{ pause: "暂停", resume: "继续", stop: "终止" }[op]}整个 Topic`).cursor_pointer().hover((s) => s.opacity(0.82))
         .on_mouse_down("left", stop).on_click((_e, cx) => {
           cx.stop_propagation();
@@ -1340,7 +1439,7 @@ export default class Dispatch extends View {
     const square = (id, tip, fn) => h_flex().id(id).size(22).flex_none().justify_center().items_center().rounded(6).bg(t.ansi1)
       .cursor_pointer().hover((s) => s.opacity(0.82)).tooltip(tip)
       .on_mouse_down("left", stop).on_click(fn).child(icon("square", 13, t.background));
-    if (!r) return abandon ? [square(`abandon-${topic.id}|${task.id}`, "放弃 Task", (_e, cx) => { cx?.stop_propagation(); this.openForm("abandon", topic, { task: { id: task.id, title: task.title } }); })] : [];
+    if (!r) return abandon ? [square(`abandon-${taskKey(topic, task.id)}`, "放弃 Task", (_e, cx) => { cx?.stop_propagation(); this.openForm("abandon", topic, { task: { id: task.id, title: task.title } }); })] : [];
     const confirm = (op) => (_e, cx) => {
       cx.stop_propagation();
       const working = r.calls.filter((c) => c.state === "live" && c.status === "working").map((c) => c.name);
@@ -1348,7 +1447,8 @@ export default class Dispatch extends View {
       const settled = r.calls.filter((c) => c.state === "live" && c.status !== "working" && !c.held).map((c) => c.name);
       const parentLive = Boolean(r.parent) && (terminals() ?? []).some((x) => x.address === r.parent && x.state === "live");
       openOverlay({ mod: "cc-dispatch", kind: "dialog", width: op === "stop" && abandon ? 560 : 480, height: op === "stop" ? (abandon ? 500 : 330) : 280,
-        props: { role: "control", op, on: this.ctx?.on ?? null, run: { dir: r.dir, hd: r.hd, id: r.id }, working, held, settled, parentLive,
+        props: { role: "control", op, on: this.ctx?.on ?? null, repo: topicRepo(runTopic(r)),
+          run: { dir: r.dir, repo: topicRepo(runTopic(r)), hd: r.hd, id: r.id }, working, held, settled, parentLive,
           abandon: op === "stop" && abandon ? abandon() : null } });
     };
     // Solid chips, the icon in the panel's background color: a filled pause on `foreground`, a filled
@@ -1357,7 +1457,7 @@ export default class Dispatch extends View {
     const ops = controlOps(r, Boolean(this.states[r.dir]?.finished)).filter((op) => !(topic?.pausedAt && op === "resume") && !topic?.archived && !topic?.deleting);
     if (abandon && !ops.includes("stop")) return [h_flex().flex_none().gap(6).items_center()
       .children(ops.map((op) => this.controlChip(t, r, op, look, confirm)))
-      .child(square(`abandon-${topic.id}|${task.id}`, "放弃 Task", (_e, cx) => { cx?.stop_propagation(); this.openForm("abandon", topic, { task: { id: task.id, title: task.title } }); }))];
+      .child(square(`abandon-${taskKey(topic, task.id)}`, "放弃 Task", (_e, cx) => { cx?.stop_propagation(); this.openForm("abandon", topic, { task: { id: task.id, title: task.title } }); }))];
     if (!ops.length) return [];
     return [h_flex().flex_none().gap(6).items_center().children(ops.map((op) => this.controlChip(t, r, op, look, confirm)))];
   }
@@ -1375,7 +1475,7 @@ export default class Dispatch extends View {
     const op = topic.archived ? "unarchive" : stable ? "archive" : null;
     if (!op) return [];
     const tip = op === "archive" ? "归档：从面板上隐藏（文件保留）" : "取消归档：放回列表";
-    return [h_flex().id(`${op}-${topic.id}`).size(22).flex_none().justify_center().items_center().rounded(6)
+    return [h_flex().id(`${op}-${topicKey(topic)}`).size(22).flex_none().justify_center().items_center().rounded(6)
       .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(tip).on_mouse_down("left", stop)
       .on_click((_e, cx) => {
         cx.stop_propagation();
@@ -1387,7 +1487,7 @@ export default class Dispatch extends View {
 
   // An archived run's Delete, beside Unarchive: a "delete" dialog to confirm, then hd_dispatch.py delete.
   deleteButton(t, topic) {
-    return h_flex().id(`delete-${topic.id}`).size(22).flex_none().justify_center().items_center().rounded(6)
+    return h_flex().id(`delete-${topicKey(topic)}`).size(22).flex_none().justify_center().items_center().rounded(6)
       .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("删除 Topic 和它的全部运行记录").on_mouse_down("left", stop)
       .on_click((_e, cx) => {
         cx.stop_propagation();
@@ -1403,7 +1503,8 @@ export default class Dispatch extends View {
       const open = r.calls.filter((c) => c.state === "live").map((c) => c.name);
       const working = r.calls.filter((c) => c.state === "live" && c.status === "working").map((c) => c.name);
       openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 500, height: 330,
-        props: { role: "control", op: "retire", on: this.ctx?.on ?? null, run: { dir: r.dir, hd: r.hd, id: r.id }, open, working } });
+        props: { role: "control", op: "retire", on: this.ctx?.on ?? null, repo: topicRepo(runTopic(r)),
+          run: { dir: r.dir, repo: topicRepo(runTopic(r)), hd: r.hd, id: r.id }, open, working } });
     };
   }
 
@@ -1457,7 +1558,7 @@ export default class Dispatch extends View {
   // waits on you for. One row each (decision or question, its options with the recommended one starred, the
   // card it is about); a row opens the "decide" dialog. Answered ones stay, muted, until the main agent closes them.
   itemsOf(r) {
-    return pendingItems(r, this.stats.runs[r.dir]?.cards ?? {}, this.stats.pending?.[r.dir] ?? {});
+    return this.runItems?.get(r) ?? pendingItems(r, this.stats.runs[r.dir]?.cards ?? {}, this.stats.pending?.[r.dir] ?? {});
   }
 
   // The run's main agent, if its terminal runs an agent now: who an answer is sent to.
@@ -1489,9 +1590,9 @@ export default class Dispatch extends View {
   }
 
   approvalApplicant(topic, item) {
-    const from = item.from, repo = this.topicRepo(topic);
+    const from = item.from;
     if (from.topic == null) return `来自终端 ${from.terminal}（${agentLabel(from.agent) || "agent"}）`;
-    const peer = this.topics.find((peer) => !peer.implicit && peer.id === from.topic && this.topicRepo(peer) === repo);
+    const peer = sourcePeer(this.topics, topic, from.topic);
     return `${peer?.title ?? `${from.topic}（已删除）`} · ${agentLabel(from.agent) || (from.terminal ? "agent" : "用户")}`;
   }
 
@@ -1504,7 +1605,7 @@ export default class Dispatch extends View {
   renderApprovalRow(t, topic, item) {
     const done = item.state !== "open", failed = item.state === "failed", z = S();
     const applicant = this.approvalApplicant(topic, item);
-    return v_flex().id(`approval-${topic.id}|${item.id}`).flex_none().pl(28).pr(10).py(5).gap(2)
+    return v_flex().id(`approval-${topicKey(topic)}|${item.id}`).flex_none().pl(28).pr(10).py(5).gap(2)
       .cursor_pointer().hover((s) => s.bg(t.hover)).on_mouse_down("left", stop).on_click(() => this.openApproval(topic, item))
       .child(h_flex().gap(7).items_center()
         .child(icon(failed ? "close" : done ? "check" : "decide", 11, failed ? t.ansi1 : done ? t.muted : t.ansi3))
@@ -1522,9 +1623,9 @@ export default class Dispatch extends View {
     if (!items.length && !approvals.open.length && !approvals.history.length && !approvals.readFailed) return null;
     const open = items.filter(({ x }) => !x.answer).length + approvals.open.length, z = S();
     const title = open || approvals.readFailed ? "需要你处理" : items.length ? "已回答 · 等主 agent 处理" : "修改申请";
-    const key = `asks|${topic.id}`, folded = this.groupFold.get(key) ?? false;
+    const key = `asks|${topicKey(topic)}`, folded = this.groupFold.get(key) ?? false;
     const box = v_flex().flex_none().border_t(1).border_color(t.border).bg(t.background)
-      .child(h_flex().id(`asks-${topic.id}`).h(28).flex_none().pl(12).pr(10).gap(7).items_center().cursor_pointer().hover((s) => s.bg(t.hover))
+      .child(h_flex().id(`asks-${topicKey(topic)}`).h(28).flex_none().pl(12).pr(10).gap(7).items_center().cursor_pointer().hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => { this.groupFold.set(key, !folded); cx.notify(); })
         .child(icon(folded ? "chevron-right" : "chevron-down", 10, t.muted))
         .child(icon("decide", 11, open ? t.ansi3 : t.muted))
@@ -1550,8 +1651,8 @@ export default class Dispatch extends View {
         .child(div().pl(18).truncate().tooltip(String(itemLine(x))).text_size(z.label).text_color(t.muted).child(itemLine(x)));
     }));
     if (approvals.history.length) {
-      const key = `approval-history|${topic.id}`, folded = this.groupFold.get(key) ?? true;
-      box.child(h_flex().id(`approval-history-${topic.id}`).h(28).flex_none().pl(28).pr(10).gap(7).items_center()
+      const key = `approval-history|${topicKey(topic)}`, folded = this.groupFold.get(key) ?? true;
+      box.child(h_flex().id(`approval-history-${topicKey(topic)}`).h(28).flex_none().pl(28).pr(10).gap(7).items_center()
         .cursor_pointer().hover((s) => s.bg(t.hover))
         .on_mouse_down("left", stop).on_click((_e, cx) => { this.groupFold.set(key, !folded); cx.notify(); })
         .child(icon(folded ? "chevron-right" : "chevron-down", 10, t.muted))
@@ -1639,10 +1740,10 @@ export default class Dispatch extends View {
         const took = task.startedAt ? fmtDur((task.abandonedAt ?? task.finishedAt ?? Date.now()) - task.startedAt) : null;
         const meta = [draft ? (task.request ? "已排队" : "草稿") : task.startedAt ? when(task.startedAt) : null, task.kind,
           draft ? null : took, source ? `接 ${source.kind}` : null, task.artifact ? `产出 ${baseName(task.artifact)}` : null].filter(Boolean).join(" · ");
-        return h_flex().id(`goto-${topic.id}|${task.id}`).gap(6).items_stretch().rounded(4).cursor_pointer().hover((s) => s.bg(t.hover))
+        return h_flex().id(`goto-${taskKey(topic, task.id)}`).gap(6).items_stretch().rounded(4).cursor_pointer().hover((s) => s.bg(t.hover))
           .tooltip("跳到这个 Task").on_click((_e, cx) => this.jumpTo(topic, task, cx))
           .child(v_flex().w(16).flex_none().items_center()
-            .child(h_flex().h(18).items_center().child(statusMark(t, `stat-${topic.id}|${task.id}`, stage === "working" ? "running" : stage) ?? div().size(8).rounded_full().border_1().border_color(t.muted)))
+            .child(h_flex().h(18).items_center().child(statusMark(t, `stat-${taskKey(topic, task.id)}`, stage === "working" ? "running" : stage) ?? div().size(8).rounded_full().border_1().border_color(t.muted)))
             .when(Boolean(next), (el) => el.child(div().w(1).flex_1().min_h(6).bg(t.border)
               .when(taskGroup(next, topic) === "queued", (line) => line.opacity(0.5)))))
           .child(v_flex().flex_1().min_w(0).pb(6)
@@ -1742,7 +1843,7 @@ export default class Dispatch extends View {
       live && cell(`peek-${c.key}`, "查看", "eye", () => goTo(c.address, c.parent)),
     ], live && square(`kill-${c.key}`, "清理", "trash", () => openOverlay({
       mod: "cc-dispatch", kind: "dialog", width: 440, height: 220,
-      props: { role: "cleanup", address: c.address, call: c.call, name: c.name } }), t.ansi1));
+      props: { role: "cleanup", address: c.address, call: c.call, name: c.name, on, dir: c.runDir, hd: this.runs.find((r) => r.dir === c.runDir)?.hd ?? c.hd } }), t.ansi1));
     // Ask: a message to its main agent. A card parked for you offers your two answers instead.
     // Hand over: freeze it and start another agent (or a fresh session of the same one) on its task.
     const run = this.runs.find((r) => r.dir === c.runDir) ?? null;
@@ -1816,7 +1917,7 @@ export default class Dispatch extends View {
   }
 
   renderFooter(t) {
-    const topics = this.split().mine.filter((topic) => !topic.archived);
+    const topics = this.spaceSplit.mine.filter((topic) => !topic.archived);
     const live = topics.filter((topic) => this.topicActive(topic) && !topic.pausedAt).length;
     const calls = new Map(topics.flatMap((topic) => topic.runs.flatMap((r) => r.calls.map((c) => [c.key, c]))));
     const helpers = [...calls.values()].filter((c) => c.state === "live" && c.status === "working").length;
@@ -1834,10 +1935,11 @@ export default class Dispatch extends View {
   decideApproval(cx, p, decision, close) {
     const note = this.replying ? (this.noteBox?.value() ?? "").trim() : "";
     if (this.sending || this.approvalState || p.item.state !== "open" || (decision === "answer" && !note)) return;
+    if (!this.requireSource(cx, p)) return;
     this.sending = true; this.failed = null; cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const res = await topicCmd(io(p.on ?? null), p.hd, ["topic", "approval-decide", "--repo", p.repo,
+        const res = await topicCmd(io(p.on ?? null), p.hd, ["topic", "approval-decide", "--repo", sourceRepo(p),
           "--topic", p.topic.id, "--id", p.item.id, `--decision=${decision}`, ...(note ? [`--note=${note}`] : [])]);
         const finalLinesFirst = res.out.split("\n").reverse().join("\n");
         const state = outputValue(finalLinesFirst, "STATE"), failure = outputValue(finalLinesFirst, "FAILURE");
@@ -2043,14 +2145,16 @@ export default class Dispatch extends View {
   }
 
   async readMessages(p) {
+    const problem = sourceProblem(p);
+    if (problem) throw new Error(problem);
     const res = await topicCmd(io(p.on ?? null), p.hd,
-      ["topic", "inbox", "--repo", p.repo, "--topic", p.topic.id, "--as-user", "--all"]);
+      ["topic", "inbox", "--repo", sourceRepo(p), "--topic", p.topic.id, "--as-user", "--all"]);
     if (!res.ok) throw new Error(commandError(res.out));
     const data = parseJSON(outputValue(res.out, "MESSAGE_DATA"));
     if (!data || !Array.isArray(data.incoming) || !Array.isArray(data.answers) || !Array.isArray(data.outgoing)) {
       throw new Error("消息数据无法读取，请刷新重试。");
     }
-    this.messageData = data;
+    this.messageData = { ...data, repo: sourceRepo(p) };
   }
 
   refreshMessages(cx, p) {
@@ -2065,11 +2169,12 @@ export default class Dispatch extends View {
 
   messageCommand(cx, p, op, args, clear = false) {
     if (this.sending || this.messagesLoading) return;
+    if (!this.requireSource(cx, p)) return;
     this.sending = true; this.failed = null; cx.notify();
     cx.spawn(async (cx) => {
       try {
         const res = await topicCmd(io(p.on ?? null), p.hd,
-          ["topic", op, "--repo", p.repo, "--as-user", "--topic", p.topic.id, ...args]);
+          ["topic", op, "--repo", sourceRepo(p), "--as-user", "--topic", p.topic.id, ...args]);
         if (!res.ok) this.failed = commandError(res.out);
         else if (op === "follow") {
           const follows = outputValue(res.out, "FOLLOWS");
@@ -2087,16 +2192,17 @@ export default class Dispatch extends View {
   }
 
   renderMessages(t, p, close) {
-    const groups = messageGroups(this.messageData, p.peers ?? []);
+    const groups = messageGroups(this.messageData, p.peers ?? [], sourceRepo(p));
     const list = v_flex().id("message-list").flex_1().min_h(0).overflow_y_scrollbar().gap(14).p(12).rounded(8)
       .border_1().border_color(t.border).bg(t.background);
     if (!this.messageData) list.child(note(t, this.messagesLoading ? "正在读取消息…" : "还没有读取到消息。"));
     else if (!groups.length) list.child(note(t, "还没有消息。"));
     for (const group of groups) {
-      list.child(v_flex().id(`message-peer-${group.id}`).flex_none().gap(8)
+      list.child(v_flex().id(`message-peer-${group.key}`).flex_none().gap(8)
         .child(div().text_size(S().small).font_semibold().child(group.title))
         .children(group.items.map(({ item, direction, status, canWithdraw, canAck, canReject }) => {
-          const box = v_flex().id(`message-${item.id}`).gap(5).px(10).py(8).rounded(6).bg(t.surface).border_1().border_color(t.border)
+          const key = `${group.key}|${direction}|${item.id}`;
+          const box = v_flex().id(`message-${key}`).gap(5).px(10).py(8).rounded(6).bg(t.surface).border_1().border_color(t.border)
             .child(h_flex().gap(7).items_center().flex_wrap()
               .child(pill(t, item.kind === "question" ? "提问" : item.kind === "notice" ? "通知" : "留言"))
               .child(note(t, `${direction === "incoming" ? "收到" : "发出"} · ${status}`))
@@ -2110,28 +2216,28 @@ export default class Dispatch extends View {
           if (item.rejected?.reason && !item.answer) box.child(v_flex().gap(4).pl(10).border_l(2).border_color(t.accent)
             .child(note(t, "拒绝意见", t.accent)).child(div().text_size(S().body).child(item.rejected.reason)));
           const idle = !this.sending && !this.messagesLoading;
-          if (this.rejecting?.id === item.id) {
+          if (this.rejecting?.key === key) {
             box.child(v_flex().gap(6)
-              .child(div().id(`reject-text-${item.id}`).on_mouse_down("left", stop).child(Textarea.new(this.rejecting.box).w_full().h(64).px(10).py(8).rounded(8)
+              .child(div().id(`reject-text-${key}`).on_mouse_down("left", stop).child(Textarea.new(this.rejecting.box).w_full().h(64).px(10).py(8).rounded(8)
                 .border_1().border_color(t.border).bg(t.background)))
               .child(h_flex().gap(6)
-                .child(action(`reject-send-${item.id}`, "拒绝并告知对方", "close", t, (_e, cx) => {
+                .child(action(`reject-send-${key}`, "拒绝并告知对方", "close", t, (_e, cx) => {
                   const reason = this.rejecting.box.value().trim();
                   this.rejecting = null;
                   this.messageCommand(cx, p, "msg-reject", ["--ids", item.id, `--reason=${reason}`]);
                 }, { enabled: idle && Array.from(this.rejecting.box.value()).length <= 4000 }))
-                .child(action(`reject-cancel-${item.id}`, "取消", "chevron-down", t, (_e, cx) => { this.rejecting = null; cx.notify(); }))));
+                .child(action(`reject-cancel-${key}`, "取消", "chevron-down", t, (_e, cx) => { this.rejecting = null; cx.notify(); }))));
             return box;
           }
           if (canWithdraw || canAck || canReject) box.child(h_flex().gap(6)
-            .when(canWithdraw, (el) => el.child(action(`withdraw-${item.id}`, "撤销", "close", t,
+            .when(canWithdraw, (el) => el.child(action(`withdraw-${key}`, "撤销", "close", t,
               (_e, cx) => this.messageCommand(cx, p, "msg-withdraw", ["--ids", item.id]), { enabled: !this.sending && !this.messagesLoading })))
-            .when(canAck, (el) => el.child(action(`ack-${item.id}`, "确认", "check", t,
+            .when(canAck, (el) => el.child(action(`ack-${key}`, "确认", "check", t,
               (_e, cx) => this.messageCommand(cx, p, "msg-ack", ["--ids", item.id]), { enabled: idle })))
-            .when(canReject, (el) => el.child(action(`reject-${item.id}`, "拒绝", "close", t, (_e, cx) => {
+            .when(canReject, (el) => el.child(action(`reject-${key}`, "拒绝", "close", t, (_e, cx) => {
               const box = TextareaState.new({ rows: 2, placeholder: "拒绝意见（可不填），会转告发来的 Topic" });
               box.on("change", (_e, cx) => cx.notify());
-              this.rejecting = { id: item.id, box };
+              this.rejecting = { key, box };
               cx.notify();
             }, { enabled: idle }))));
           return box;
@@ -2166,7 +2272,7 @@ export default class Dispatch extends View {
     box.child(h_flex().gap(7).items_center()
       .child(action("summary-messages", "消息", "inbox", t, () => this.openMessages({ ...p, topic: { ...p.topic, follows } }), { color: t.accent }))
       .when(this.messagesLoading, (el) => el.child(note(t, "正在读取消息…"))));
-    const recent = messageGroups(this.messageData, peers).flatMap((g) => g.items.map((x) => ({ ...x, peer: g.title })))
+    const recent = messageGroups(this.messageData, peers, sourceRepo(p)).flatMap((g) => g.items.map((x) => ({ ...x, peer: g.title })))
       .sort((a, b) => Math.max(b.item.at, b.item.answer?.at ?? 0) - Math.max(a.item.at, a.item.answer?.at ?? 0)).slice(0, 5);
     if (recent.length) box.child(v_flex().gap(4)
       .children(recent.map(({ item, peer, status }) => div().text_size(S().label).text_color(t.muted)
@@ -2175,15 +2281,16 @@ export default class Dispatch extends View {
     box.child(div().text_size(S().small).font_semibold().child("关注 Topic"));
     if (!follows.length) box.child(note(t, "还没有关注其他 Topic。"));
     for (const id of follows) {
-      const peer = peers.find((x) => x.id === id);
+      const peer = sourcePeer(peers, operationTopic(p), id);
       box.child(h_flex().gap(8).items_center()
         .child(div().flex_1().min_w(0).truncate().tooltip(peer?.title ?? `${id}（已删除）`).text_size(S().small).child(peer?.title ?? `${id}（已删除）`))
-        .child(action(`unfollow-${id}`, "解除", "close", t,
+        .child(action(`unfollow-${topicKey({ id, repo: sourceRepo(p) })}`, "解除", "close", t,
           (_e, cx) => this.messageCommand(cx, p, "follow", ["--target", id, "--remove"]), { enabled: !this.sending && !this.messagesLoading })));
     }
-    const choices = peers.filter((peer) => peer.id !== p.topic?.id && !peer.archived && !peer.deleting && !follows.includes(peer.id));
+    const choices = peers.filter((peer) => peer.id !== p.topic?.id && !peer.archived && !peer.deleting && !follows.includes(peer.id)
+      && sourcePeer(peers, operationTopic(p), peer.id) === peer);
     if (editable && choices.length) box.child(v_flex().gap(5).child(note(t, "添加关注"))
-      .children(choices.map((peer) => action(`follow-${peer.id}`, `+ ${peer.title}`, "task", t,
+      .children(choices.map((peer) => action(`follow-${topicKey(peer)}`, `+ ${peer.title}`, "task", t,
         (_e, cx) => this.messageCommand(cx, p, "follow", ["--target", peer.id]), { enabled: !this.sending && !this.messagesLoading }))));
     if (this.failed) box.child(note(t, this.failed, t.ansi1));
     return box;
@@ -2230,6 +2337,7 @@ export default class Dispatch extends View {
     }
     const submit = (_e, cx) => {
       if (this.sending || !editable) return;
+      if (!this.requireSource(cx, p)) return;
       const args = [];
       for (const direction of ["depends", "blocks"]) {
         const value = taskRefs(p.topic.id, [...this[direction]]);
@@ -2242,7 +2350,7 @@ export default class Dispatch extends View {
       this.sending = true; this.failed = null; cx.notify();
       cx.spawn(async (cx) => {
         try {
-          const res = await topicCmd(io(p.on ?? null), p.hd, ["topic", "task-edit", "--repo", p.repo, "--topic", p.topic.id,
+          const res = await topicCmd(io(p.on ?? null), p.hd, ["topic", "task-edit", "--repo", sourceRepo(p), "--topic", p.topic.id,
             "--task", p.task.id, ...args]);
           if (!res.ok) throw new Error(dependencyError(res.out));
           dependencyVersion++;
@@ -2329,17 +2437,20 @@ export default class Dispatch extends View {
       : Boolean(title.trim());
     const submit = (_e, cx) => {
       if (this.sending || !ready) return;
+      if (!this.requireSource(cx, p)) return;
       this.sending = true; this.failed = null; cx.notify();
       const files = io(p.on ?? null);
       // The panel shows the addition (or the saving) at once, not when its next read finds it.
-      const op = role === "newtopic" ? beginAdd("topic", null, title)
-        : role === "backlog" ? p.item ? (beginOp(`item:${topic.id}|${p.item.id}`, "save"), `item:${topic.id}|${p.item.id}`) : beginAdd("backlog", topic.id, text)
-        : role === "task" && !task || p.next ? beginAdd("task", topic.id, title)
-        : (beginOp(`task:${topic.id}|${task.id}`, role === "dispatch" ? "request" : "save"), `task:${topic.id}|${task.id}`);
+      const source = operationTopic(p), repo = sourceRepo(p), on = p.on ?? null;
+      const op = role === "newtopic" ? beginAdd("topic", null, title, repo, on)
+        : role === "backlog" ? p.item ? beginOp(on, source, "save", "item", p.item.id) : beginAdd("backlog", source, text, repo, on)
+        : (role === "task" && !task) || p.next ? beginAdd("task", source, title, repo, on)
+        : beginOp(on, source, role === "dispatch" ? "request" : "save", "task", task.id);
+      if (!op) { this.sending = false; cx.notify(); return; }
       cx.spawn(async (cx) => {
         try {
           const invoke = async (op, args = []) => {
-            const res = await topicCmd(files, p.hd, ["topic", op, "--repo", p.repo, ...(topic ? ["--topic", topic.id] : []), ...args]);
+            const res = await topicCmd(files, p.hd, ["topic", op, "--repo", sourceRepo(p), ...(topic ? ["--topic", topic.id] : []), ...args]);
             if (!res.ok) throw new Error(commandError(res.out));
             return res.out;
           };
@@ -2349,7 +2460,7 @@ export default class Dispatch extends View {
             await invoke(p.item ? "backlog-edit" : "backlog-add", [...(p.item ? ["--item", p.item.id] : []), `--text=${text}`]);
           } else if (role === "task") {
             // Picked discussions are copied into the Topic folder first, where a removed drive cannot take them.
-            const dir = topicDir(topic), paths = [];
+            const dir = topicDir(source), paths = [];
             for (const a of this.attached) {
               if (a.path) { paths.push(a.path); continue; }
               const ref = importPath(dir, task ?? { id: "new" }, a.source);
@@ -2375,7 +2486,7 @@ export default class Dispatch extends View {
               let message;
               try { message = JSON.parse(raw); } catch { throw new Error("派发请求已保存，但返回的 MESSAGE 无法读取。"); }
               if (typeof message !== "string" || !message) throw new Error("派发请求已保存，但没有返回首条消息。");
-              run("tab.new", { space: p.space, folder: p.repo, argv: program.run, task: message });
+              run("tab.new", { space: p.space, folder: sourceRepo(p), argv: program.run, task: message });
             }
           }
           endOp(op, true);
@@ -2416,7 +2527,8 @@ export default class Dispatch extends View {
     const prompt = taskTakeoverPrompt(p.run, p.task, p.live, p.done);
     const go = (_e, cx) => {
       if (!picked) return;
-      run("tab.new", { space: p.space, folder: p.repo, argv: picked.run, task: prompt });
+      if (!this.requireSource(cx, p)) return;
+      run("tab.new", { space: p.space, folder: sourceRepo(p), argv: picked.run, task: prompt });
       close(_e, cx);
     };
     const copy = (_e, cx) => {
@@ -2433,6 +2545,7 @@ export default class Dispatch extends View {
           : p.ownerIsPrevious ? `原负责人还有 ${(p.remaining ?? []).map((item) => `${item.id}「${item.title}」`).join("、")} 没做完，接手后负责人不变。`
           : "只交接这个 Task，Topic 的负责人不变。", p.willSwitchOwner ? t.accent : t.muted))
         .child(this.renderTakeoverAgents(t, installed, picked)),
+      this.failed && note(t, this.failed, t.ansi1),
     ], [
       dialogButton("cancel", "取消", t, close),
       dialogButton("copy", this.copied === "takeover" ? "已复制" : "复制提示", t, copy),
@@ -2456,10 +2569,11 @@ export default class Dispatch extends View {
   finishOwnerTakeover(cx, p, skipNotes = false) {
     const next = this.ownerNext;
     if (!next) return;
-    const prompt = topicTakeoverPrompt(p.topic, p.hd, p.repo, ownerPresence(p.topic.owner, agents()) !== "absent", skipNotes);
+    if (!this.requireSource(cx, p)) return;
+    const prompt = topicTakeoverPrompt(p.topic, p.hd, sourceRepo(p), ownerPresence(p.topic.owner, agents()) !== "absent", skipNotes);
     this.ownerNext = null; this.notesWaiting = false; this.notesGeneration++;
     if (next.way === "tab") {
-      run("tab.new", { space: p.space, folder: p.repo, argv: next.program.run, task: prompt });
+      run("tab.new", { space: p.space, folder: sourceRepo(p), argv: next.program.run, task: prompt });
       this.ownerClose();
     } else {
       cx.write_to_clipboard(prompt); this.copied = "owner"; cx.notify();
@@ -2469,6 +2583,7 @@ export default class Dispatch extends View {
 
   requestOwnerTakeover(cx, p, way, program, close) {
     if (this.sending || this.notesWaiting || this.ownerInputChecking || this.ownerStale || (way === "tab" && !program) || p.topic.unfinished?.length) return;
+    if (!this.requireSource(cx, p)) return;
     this.ownerNext = { way, program }; this.ownerClose = close; this.failed = null;
     if (!this.prepare || ownerPresence(p.topic.owner, agents()) !== "idle") {
       this.finishOwnerTakeover(cx, p, true); return;
@@ -2478,7 +2593,7 @@ export default class Dispatch extends View {
     cx.spawn(async (cx) => {
       try {
         const res = await topicCmd(io(p.on ?? null), p.hd,
-          ["topic", "notes", "--topic", p.topic.id, "--request", "--repo", p.repo, "--as-user"]);
+          ["topic", "notes", "--topic", p.topic.id, "--request", "--repo", sourceRepo(p), "--as-user"]);
         if (generation !== this.notesGeneration) return;
         if (!res.ok) {
           const reason = outputValue(res.out, "REASON");
@@ -2568,6 +2683,7 @@ export default class Dispatch extends View {
 
   exportTopic(cx, p) {
     if (p.on != null || !p.topic || p.topic.implicit || this.exporting || this.exportClosed) return;
+    if (!this.requireSource(cx, p)) return;
     this.exporting = true; this.failed = null; cx.notify();
     const files = io(null);
     cx.spawn(async (cx) => {
@@ -2585,7 +2701,7 @@ export default class Dispatch extends View {
         }
         if (!this.exportPath || this.exportClosed) return;
         const res = await topicCmd(files, p.hd,
-          ["topic", "export", "--topic", p.topic.id, "--out", this.exportPath, "--repo", p.repo]);
+          ["topic", "export", "--topic", p.topic.id, "--out", this.exportPath, "--repo", sourceRepo(p)]);
         if (this.exportClosed) return;
         if (!res.ok) throw new Error(`导出 Topic 失败：${commandError(res.out)}`);
         const path = outputValue(res.out, "EXPORTED");
@@ -2622,11 +2738,12 @@ export default class Dispatch extends View {
     };
     const submit = (_e, cx) => {
       if (p.on != null || this.sending || this.picking || !this.topicFile) return;
+      if (!this.requireSource(cx, p)) return;
       this.sending = true; this.failed = null; cx.notify();
-      const op = beginAdd("topic", null, baseName(this.topicFile));
+      const op = beginAdd("topic", null, baseName(this.topicFile), sourceRepo(p), p.on);
       cx.spawn(async (cx) => {
         try {
-          const res = await topicCmd(io(null), p.hd, ["topic", "import", "--file", this.topicFile, "--repo", p.repo]);
+          const res = await topicCmd(io(null), p.hd, ["topic", "import", "--file", this.topicFile, "--repo", sourceRepo(p)]);
           if (!res.ok) throw new Error(outputValue(res.out, "FAILURE") === "IMPORT_INVALID"
             ? `Topic 文件格式无效，未导入：${commandError(res.out) || "请检查文件版本和内容。"}` : `导入 Topic 失败：${commandError(res.out)}`);
           const id = outputValue(res.out, "TOPIC");
@@ -2693,13 +2810,14 @@ export default class Dispatch extends View {
     const submit = (force) => (_e, cx) => {
       const reason = this.reasonBox.value().trim();
       if (this.sending || !reason || (force && !canForce)) return;
+      if (!this.requireSource(cx, p)) return;
+      const key = beginOp(p.on, operationTopic(p), "abandon", "task", p.task.id);
+      if (!key) return;
       this.sending = true; this.failed = null; cx.notify();
-      const key = `task:${p.topic.id}|${p.task.id}`;
-      beginOp(key, "abandon");
       cx.spawn(async (cx) => {
         let done = false;
         try {
-          const res = await topicCmd(io(p.on ?? null), p.hd, ["topic", "abandon", "--repo", p.repo,
+          const res = await topicCmd(io(p.on ?? null), p.hd, ["topic", "abandon", "--repo", sourceRepo(p),
             "--topic", p.topic.id, "--task", p.task.id, "--reason", reason, ...(force ? ["--force"] : [])]);
           done = res.ok && outputValue(res.out, "ABANDONED") != null;
           endOp(key, done);
@@ -2945,14 +3063,14 @@ export default class Dispatch extends View {
         if (this.sending) return;
         this.sending = true; cx.notify();
         cx.spawn(async (cx) => {
-          await hc(["kill", p.address]).catch(() => null);
-          const r = await hc(["rm", p.address]).catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }));
-          if (r.code === 0) { close(); return; }
-          this.sending = false; this.failed = (r.stderr || "清理失败").trim().split("\n").pop(); cx.notify();
+          const r = await topicCmd(io(p.on ?? null), p.hd, ["cleanup", "--run", p.dir, "--call", p.call])
+            .catch((e) => ({ ok: false, out: String(e?.message ?? e) }));
+          if (r.ok) { close(); return; }
+          this.sending = false; this.failed = commandError(r.out); cx.notify();
         });
       };
       return dialogFrame(t, "cleanup", `清理 ${p.name}？`, [
-        note(t, `停下 ${p.name}（${p.address}）并关掉它的终端，和 hd_dispatch.py cleanup 一样。它的 meta.json、任务文件和回报都保留，运行的记录不会丢。`, t.foreground),
+        note(t, `停下 ${p.name}（${p.address}）并关掉它的终端。它的 meta.json、任务文件和回报都保留，运行的记录不会丢。`, t.foreground),
         note(t, "不会通知主 agent，它会看到这个子 agent 已经不在了。"),
         this.failed && note(t, this.failed, t.ansi1),
       ], [dialogButton("cancel", "取消", t, close), dialogButton("go", this.sending ? "正在停止…" : "清理", t, go, "danger", !this.sending)], close);
@@ -2992,12 +3110,13 @@ export default class Dispatch extends View {
       const run = p.run ?? {};
       const go = (_e, cx) => {
         if (this.sending) return;
+        if (!this.requireSource(cx, p)) return;
+        const key = beginOp(p.on, operationTopic(p), "delete");
+        if (!key) return;
         this.sending = true; this.failed = null; cx.notify();
-        const key = p.topic && !p.topic.implicit ? `topic:${p.topic.id}` : `run:${run.dir}`;
-        beginOp(key, "delete");
         cx.spawn(async (cx) => {
           const r = await (p.topic && !p.topic.implicit
-            ? topicCmd(io(p.on ?? null), p.hd, ["topic", "delete", "--repo", p.repo, "--topic", p.topic.id]).then((res) => ({ ok: res.ok, text: res.out }))
+            ? topicCmd(io(p.on ?? null), p.hd, ["topic", "delete", "--repo", sourceRepo(p), "--topic", p.topic.id]).then((res) => ({ ok: res.ok, text: res.out }))
             : controlRun(io(p.on ?? null), run, "delete")).catch((e) => ({ ok: false, text: String(e?.message ?? e) }));
           const done = r.ok && /DELETED=/.test(r.text);
           endOp(key, done);
@@ -3067,12 +3186,13 @@ export default class Dispatch extends View {
       const label = { pause: "暂停", resume: "继续", stop: p.topic ? "终止 Topic" : "终止运行", retire: "收尾" }[op];
       const go = (_e, cx) => {
         if (this.sending) return;
+        if (!this.requireSource(cx, p)) return;
+        const key = beginOp(p.on, operationTopic(p), op);
+        if (!key) return;
         this.sending = true; this.failed = null; cx.notify();
-        const key = p.topic && !p.topic.implicit ? `topic:${p.topic.id}` : `run:${run.dir}`;
-        beginOp(key, op);
         cx.spawn(async (cx) => {
           const r = await (p.topic && !p.topic.implicit
-            ? topicCmd(io(p.on ?? null), p.hd, ["topic", op, "--repo", p.repo, "--topic", p.topic.id]).then((res) => ({ ok: res.ok, text: res.out }))
+            ? topicCmd(io(p.on ?? null), p.hd, ["topic", op, "--repo", sourceRepo(p), "--topic", p.topic.id]).then((res) => ({ ok: res.ok, text: res.out }))
             : controlRun(io(p.on ?? null), run, op)).catch((e) => ({ ok: false, text: String(e?.message ?? e) }));
           const done = r.ok && !/RUN_CONTROL=|RUN_STOPPING/.test(r.text);
           endOp(key, done);

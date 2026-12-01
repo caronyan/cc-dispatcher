@@ -7,6 +7,7 @@ import test from "node:test";
 import vm from "node:vm";
 import * as model from "../cc-dispatch/mods/cc-dispatch/model.js";
 import * as loader from "../cc-dispatch/mods/cc-dispatch/loader.js";
+import * as bg from "../cc-dispatch/mods/cc-dispatch/bg.js";
 
 const item = (id = "a1", extra = {}) => ({
   id, from: { topic: "B", task: "k2", terminal: "term-2", agent: "codex", run: "/r/.cc-dispatch/dev-b" },
@@ -84,7 +85,7 @@ test("LIST_SCRIPT reads approvals alongside Topics through loadRuns and isolates
     assert.deepEqual(model.parseMessageSummaries(dump), []);
     writeFileSync(join(topicDir, "approvals.json"), "{broken");
     const broken = execFileSync("sh", ["-c", model.LIST_SCRIPT, "test", root], { encoding: "utf8" });
-    assert.equal(model.parseTopics(broken).A.approvals.readFailed, true);
+    assert.equal(model.parseTopics(broken)[model.topicKey({ id: "A" }, repo)].approvals.readFailed, true);
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
 
@@ -95,10 +96,11 @@ test("approval marker strings within JSON values cannot cut or forge sections", 
     + topicDump("B") + section(model.STATE_SEP, "/r/.cc-dispatch/dev-b/state.json", { title: text })
     + section(model.MESSAGE_SUMMARY_SEP, "/r/.cc-dispatch/messages/A.summary.json", { unacked: 1 });
   const parsed = model.parseTopics(dump);
-  assert.deepEqual(Object.keys(parsed), ["A", "B"]);
-  assert.equal(parsed.A.topic.title, text);
-  assert.equal(parsed.A.backlog.items[0].text, text);
-  assert.equal(parsed.A.approvals.open[0].reason, text);
+  assert.deepEqual(Object.keys(parsed), ["A", "B"].map((id) => model.topicKey({ id }, "/r")));
+  const first = parsed[model.topicKey({ id: "A" }, "/r")];
+  assert.equal(first.topic.title, text);
+  assert.equal(first.backlog.items[0].text, text);
+  assert.equal(first.approvals.open[0].reason, text);
   assert.equal(model.parseStates(dump)["/r/.cc-dispatch/dev-b"].title, text);
   assert.equal(model.parseMessageSummaries(dump).length, 1);
 });
@@ -144,7 +146,7 @@ function harness(initialProps = {}, mode = "dark") {
   let props = initialProps, result = { code: 0, stdout: "STATE=approved", stderr: "" };
   const calls = [], overlays = [], closed = [], pending = [];
   const context = vm.createContext({
-    ...model, ...loader, View: class {},
+    ...model, ...loader, ...bg, View: class {},
     h_flex: node, v_flex: node, div: node, svg: node, image: node, Textarea: { new: node },
     ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
     TextareaState: { new: ({ value = "" } = {}) => ({ text: value, value() { return this.text; }, on() {} }) },
@@ -186,7 +188,7 @@ test("pending approvals share the decision area with questions, show applicant/r
   preparePanel(h, topics);
   h.view.itemsOf = () => [{ id: "q1", kind: "question", title: "已有待决", asked: 1000, options: [] }];
   topic.tasks.push({ id: "k1", title: "任务", run: { dir: "/r/.cc-dispatch/dev-a" } });
-  const box = h.view.renderAsks(colors(), topic), row = byId(box, "approval-A|a1");
+  const box = h.view.renderAsks(colors(), topic), row = byId(box, `approval-${model.topicKey(topic)}|a1`);
   for (const text of ["需要你处理", "2", "已有待决", "让这个 Task 等待接口完成", "申请方：申请方 Topic · Codex", "理由：需要先拿到稳定接口"]) {
     assert.ok(texts(box).includes(text), text);
   }
@@ -209,13 +211,13 @@ test("history is folded by default, shows the five most recent results and opens
   const topics = fixture(entries), h = harness(), topic = target(topics);
   preparePanel(h, topics);
   let box = h.view.renderAsks(colors(), topic);
-  assert.equal(byId(box, "approval-A|a7"), undefined);
+  assert.equal(byId(box, `approval-${model.topicKey(topic)}|a7`), undefined);
   assert.ok(texts(box).includes("已处理的修改申请 · 最近 5 条"));
-  await h.click(byId(box, "approval-history-A"));
+  await h.click(byId(box, `approval-history-${model.topicKey(topic)}`));
   box = h.view.renderAsks(colors(), topic);
-  assert.deepEqual(elements(box).map((el) => el.attrs.id).filter((id) => /^approval-A\|/.test(id)), ["approval-A|a7", "approval-A|a6", "approval-A|a5", "approval-A|a4", "approval-A|a3"]);
-  assert.ok(texts(byId(box, "approval-A|a7")).some((text) => text.includes("执行失败") && text.includes("TASK_BOUND")));
-  await h.click(byId(box, "approval-A|a7"));
+  assert.deepEqual(elements(box).map((el) => el.attrs.id).filter((id) => String(id).startsWith(`approval-${model.topicKey(topic)}|`)), [`approval-${model.topicKey(topic)}|a7`, `approval-${model.topicKey(topic)}|a6`, `approval-${model.topicKey(topic)}|a5`, `approval-${model.topicKey(topic)}|a4`, `approval-${model.topicKey(topic)}|a3`]);
+  assert.ok(texts(byId(box, `approval-${model.topicKey(topic)}|a7`)).some((text) => text.includes("执行失败") && text.includes("TASK_BOUND")));
+  await h.click(byId(box, `approval-${model.topicKey(topic)}|a7`));
   h.setProps({ ...h.overlays.at(-1).props, overlay: "dialog" });
   h.view.init({}, h.cx);
   const dialog = h.view.renderDialog();
@@ -232,14 +234,14 @@ test("unreadable approvals remain visible as an error, retain Topic priority and
   assert.match(texts(h.view.renderAsks(colors(), topic)).join(" "), /读取失败.*approvals\.json/);
   assert.equal(Boolean(h.view.topicActive(topic)), true);
   assert.ok(model.orderTopics(topics).running.includes(topic));
-  h.view.split = () => ({ mine: topics });
+  h.view.spaceSplit = { mine: topics, others: [] };
   assert.match(texts(h.view.renderFooter(colors())).join(" "), /修改申请读取失败，计数不完整/);
 });
 
 test("only pending approvals add to footer counts and keep an otherwise ended Topic above old history", () => {
   const topics = fixture([item(), item("a2", { state: "rejected", decided_at: 20 })]), h = harness(), topic = target(topics);
   preparePanel(h, topics);
-  h.view.split = () => ({ mine: topics });
+  h.view.spaceSplit = { mine: topics, others: [] };
   assert.match(texts(h.view.renderFooter(colors())).join(" "), /1 项等你/);
   assert.equal(Boolean(h.view.topicActive(topic)), true);
   assert.ok(model.orderTopics(topics).running.includes(topic));
@@ -258,7 +260,7 @@ test("terminal applicants appear in approval lists and dialogs without a tempora
   const entry = item("a1", { from: { topic: null, task: null, run: null, terminal: "term-4", agent: "codex" } });
   const topics = fixture([entry]), topic = target(topics), h = harness();
   preparePanel(h, topics);
-  const row = byId(h.view.renderAsks(colors(), topic), "approval-A|a1");
+  const row = byId(h.view.renderAsks(colors(), topic), `approval-${model.topicKey(topic)}|a1`);
   assert.ok(row);
   assert.match(texts(row).join(" "), /来自终端 term-4（Codex）/);
   await h.click(row);

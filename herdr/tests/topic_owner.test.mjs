@@ -45,7 +45,7 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
 
 function harness(initial = {}) {
   let props = initial, terms = [], chosen = "/tmp/讨论-topic.md", reply = () => ({ ok: true, out: "" });
-  let screenReply = () => ({ code: 0, stdout: "❯ \n", stderr: "" });
+  let screenReply = () => ({ code: 0, stdout: "DRAFT=false\n", stderr: "" });
   let pickReply = () => ({ code: chosen ? 0 : 1, stdout: chosen ? `${chosen}\n` : "", stderr: "" });
   const calls = [], scripts = [], screens = [], reads = [], actions = [], overlays = [], notifications = [], clipboard = [], pending = [], timers = [], files = new Map();
   let closed = 0;
@@ -65,7 +65,7 @@ function harness(initial = {}) {
     blockProps: () => props, agents: () => terms, terminals: () => terms, spaces: () => [{ id: "space-a", active: true }],
     knownAgents: async () => programs, checking: () => false, layout: () => null,
     exec: async (_program, args, options) => {
-      if (args[1].includes('hc read "$1"')) {
+      if (args.includes("owner-input")) {
         screens.push({ args: Array.from(args), options });
         return screenReply();
       }
@@ -104,6 +104,7 @@ function harness(initial = {}) {
     role: "panel", repo: "/r", runs: [], topics: [], states: {}, programs,
     ctx: { on: null, folder: "/r" }, ctxKey: "null|/r", liveKey: "", fold: new Map(), groupFold: new Map(),
     bgMore: new Map(), anchors: new Map(), stats: { runs: {} }, topicControlButtons: () => [], archiveButton: () => [],
+    bg: { runs: {}, sessions: {} },
     renderQuota: () => null, shown: () => true, dependencyVersion: 0, pendingVersion: 0, approvalVersion: 0,
   });
   return {
@@ -182,14 +183,14 @@ test("owner badge and waiting row remain visible when folded and open the owner 
   const h = harness(), panel = h.panel();
   const topic = topicOf({ k1: { request: { target: "owner", delivered_at: null } } });
   topic.messages.unacked = 1; topic.pausedAt = 2000;
-  panel.fold.set(topic.id, true);
+  panel.fold.set(model.topicKey(topic), true);
   panel.renderAsks = () => node().id("test-asks");
   const root = node().children(panel.renderTopic(colors, topic));
   const text = texts(root).join("\n");
   assert.match(text, /负责人已经不在了，有 1 个请求、1 条留言在等它/);
   const all = elements(root);
-  assert.ok(all.indexOf(byId(root, "owner-waiting-A")) < all.indexOf(byId(root, "test-asks")));
-  const badge = byId(root, "owner-A");
+  assert.ok(all.indexOf(byId(root, `owner-waiting-${model.topicKey(topic)}`)) < all.indexOf(byId(root, "test-asks")));
+  const badge = byId(root, `owner-${model.topicKey(topic)}`);
   assert.equal(badge.attrs.flex_none, true);
   assert.ok(elements(badge).some((element) => element.attrs.asset === programs[0].icon), "程序别名仍能找到图标");
   assert.match(badge.attrs.tooltip, /负责人：Claude Code · 不在.*面板请求、留言和导出讨论/);
@@ -202,7 +203,7 @@ test("owner badge and waiting row remain visible when folded and open the owner 
   assert.equal(panel.renderOwnerWaiting(colors, topicOf()), null);
   assert.equal(panel.renderOwnerWaiting(colors, { ...topic, implicit: true }), null);
   assert.equal(panel.renderOwnerWaiting(colors, { ...topic, archived: 1 }), null);
-  assert.equal(byId(node().children(panel.renderTopic(colors, { ...topic, implicit: true })), "owner-A"), undefined);
+  assert.equal(byId(node().children(panel.renderTopic(colors, { ...topic, implicit: true })), `owner-${model.topicKey(topic)}`), undefined);
 });
 
 test("owner badges use theme colors for each state and hollow dots only for absent owners", () => {
@@ -274,7 +275,7 @@ test("idle owner requests notes before launching, waits for ready, then passes a
 
 test("the owner dialog confirms empty input once before initially checking preparation", async () => {
   const h = harness(); h.setTerms([term()]);
-  h.setScreenReply(() => ({ code: 0, stdout: "❯ 上一次已发出的消息\n回复\n❯ \n", stderr: "" }));
+  h.setScreenReply(() => ({ code: 0, stdout: "DRAFT=false\n", stderr: "" }));
   const p = { role: "owner-takeover", topic: { ...topicOf(), unfinished: [] }, programs, repo: "/r", on: "remote" };
   const view = h.startDialog(p), initial = view.renderDialog();
   assert.equal(view.prepare, false);
@@ -297,7 +298,7 @@ test("the owner dialog confirms empty input once before initially checking prepa
 
 test("a draft leaves preparation unchecked with its reason on the first completed render", async () => {
   const h = harness(); h.setTerms([term()]);
-  h.setScreenReply(() => ({ code: 0, stdout: "❯ \n回复\n❯ 还没发出去的草稿\n", stderr: "" }));
+  h.setScreenReply(() => ({ code: 0, stdout: "DRAFT=true\n", stderr: "" }));
   const p = { role: "owner-takeover", topic: { ...topicOf(), unfinished: [] }, programs, repo: "/r" };
   const view = await h.dialog(p), root = view.renderDialog();
   assert.equal(view.prepare, false);
@@ -312,11 +313,11 @@ test("a draft leaves preparation unchecked with its reason on the first complete
 
 test("unreadable or unsupported owner input remains unchecked with the unknown-input reason", async () => {
   for (const [agent, response] of [
-    ["claude", () => ({ code: 1, stdout: "❯ \n" })],
+    ["claude", () => ({ code: 1, stdout: "DRAFT=false\n" })],
     ["claude", () => ({ code: 0, stdout: "" })],
-    ["claude", () => ({ code: 0, stdout: "无法识别的屏幕" })],
+    ["claude", () => ({ code: 0, stdout: "DRAFT=unknown\n" })],
     ["claude", () => { throw new Error("读取失败"); }],
-    ["codex", () => ({ code: 0, stdout: "❯ \n" })],
+    ["codex", () => ({ code: 0, stdout: "DRAFT=false\n" })],
   ]) {
     const h = harness(); h.setTerms([term("idle", { program: { key: agent } })]);
     h.setScreenReply(response);
@@ -472,11 +473,11 @@ test("absent owners disable discussion actions with a useful tooltip, even if th
   const h = harness(), panel = h.panel();
   panel.controlButtons = () => [];
   const topic = topicOf({ k1: { title: "草稿" } });
-  panel.fold.set("A|k1", false);
+  panel.fold.set(`${model.topicKey(topic)}|k1`, false);
   for (const terms of [[], [term("idle", { program: { key: "codex" } })]]) {
     h.setTerms(terms);
     const root = panel.renderTask(colors, topic, topic.tasks[0]);
-    for (const id of ["export-A|k1", "import-A|k1"]) {
+    for (const id of [`export-${model.topicKey(topic)}|k1`, `import-${model.topicKey(topic)}|k1`]) {
       assert.equal(byId(root, id).attrs.tooltip, "负责人不在，先换负责人");
       assert.equal(byId(root, id).attrs.on_click, undefined);
     }

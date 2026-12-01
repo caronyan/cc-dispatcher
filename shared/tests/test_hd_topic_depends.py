@@ -231,11 +231,14 @@ class TopicDepends(unittest.TestCase):
             except SystemExit:
                 return "refused"
 
-        with mock.patch.object(self.hd, "validate_task_depends", side_effect=slow_validate), \
-                contextlib.redirect_stdout(io.StringIO()), ThreadPoolExecutor(max_workers=2) as pool:
+        output = io.StringIO()
+        with mock.patch.dict(os.environ, self.w.env(HC_TERMINAL_ID="")), \
+                mock.patch.object(self.hd, "validate_task_depends", side_effect=slow_validate), \
+                contextlib.redirect_stdout(output), ThreadPoolExecutor(max_workers=2) as pool:
             results = sorted(pool.map(lambda job: edit(*job), [
                 (self.a, self.ka, f"{self.b}:{self.kb}"), (self.b, self.kb, f"{self.a}:{self.ka}")]))
         self.assertEqual(results, ["ok", "refused"])
+        self.assertIn("FAILURE=DEPENDS_CYCLE", output.getvalue())
         self.assertEqual(self.hd.dependency_cycle(self.w.repo, self.a, self.ka, {}, []), [])
 
     def test_readonly_dependency_checks_treat_invalid_historical_references_as_missing(self):
@@ -542,14 +545,14 @@ class TopicDepends(unittest.TestCase):
         self.depend()
         self.start()
         for _ in range(2):
-            result = self.w.hd("stop", "--run", self.w.run_dir, "--wait", "0")
+            result = self.w.hd("stop", "--run", self.w.run_dir, "--wait", "0", HC_TERMINAL_ID="t2")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.data(self.b)["tasks"][self.kb]["end_event"]["kind"], "stopped")
         self.assertEqual(self.state()["state"], "stopped")
         self.assertEqual(len(self.messages()), 1)
         self.assertIn("\u5df2\u7ec8\u6b62", self.messages()[0]["text"])
         self.assertEqual(self.request(code=3)["FAILURE"], "DEPENDS_PENDING")
-        result = self.w.hd("resume", "--run", self.w.run_dir)
+        result = self.w.hd("resume", "--run", self.w.run_dir, HC_TERMINAL_ID="t2")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIsNone(self.data(self.b)["tasks"][self.kb]["end_event"])
         self.assertEqual(self.state()["state"], "pending")
@@ -570,7 +573,7 @@ class TopicDepends(unittest.TestCase):
         self.assertEqual(len(self.messages()), 1)
         self.assertIn("\u9000\u5f79", self.messages()[0]["text"])
         self.assertEqual(self.request(code=3)["FAILURE"], "DEPENDS_PENDING")
-        result = self.w.hd("resume", "--run", self.w.run_dir)
+        result = self.w.hd("resume", "--run", self.w.run_dir, HC_TERMINAL_ID="t2")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIsNone(self.data(self.b)["tasks"][self.kb]["end_event"])
         self.finish()
@@ -665,8 +668,8 @@ class TopicDepends(unittest.TestCase):
             self.invoke("topic", "task-edit", "--repo", self.w.repo, "--topic", self.a,
                         "--task", self.ka, "--depends", f"{self.b}:{self.kb}")
             self.assertEqual(self.state()["state"], "pending")
-            self.invoke("stop", "--run", self.w.run_dir, "--wait", "0")
-            self.invoke("resume", "--run", self.w.run_dir)
+            self.invoke("stop", "--run", self.w.run_dir, "--wait", "0", HC_TERMINAL_ID="t2")
+            self.invoke("resume", "--run", self.w.run_dir, HC_TERMINAL_ID="t2")
             self.invoke("topic", "finish", "--run", self.w.run_dir, "--line", "Ready")
             self.invoke("topic", "archive", "--repo", self.w.repo, "--topic", self.b)
             self.invoke("topic", "delete", "--repo", self.w.repo, "--topic", self.b)

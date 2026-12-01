@@ -4,8 +4,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { findRepo, knownRoots, loadRuns, loadReport, loadTask, loadDiff, earlierReports, handOver, topicCmd, loadSummary } from "../cc-dispatch/mods/cc-dispatch/loader.js";
-import { TOPIC_SCRIPT } from "../cc-dispatch/mods/cc-dispatch/model.js";
+import { findRepo, knownRoots, loadRuns, loadReport, loadTask, loadDiff, earlierReports, handOver, topicCmd, loadSummary, loadOwnerDraft } from "../cc-dispatch/mods/cc-dispatch/loader.js";
+import { TOPIC_SCRIPT, topicRepo, topicKey, findTopic } from "../cc-dispatch/mods/cc-dispatch/model.js";
 
 // The same I/O main.js gives the loader, on a real shell.
 const io = {
@@ -15,6 +15,38 @@ const io = {
   },
   readText: async (p) => (existsSync(p) ? readFileSync(p, "utf8") : null),
 };
+
+test("owner input ignores dim suggestions while preserving typed drafts and unknown screens", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cc-owner-input-")));
+  const bin = join(root, "bin"), state = join(root, "hc.json");
+  mkdirSync(bin);
+  const fake = new URL("../../shared/tests/fake_hc.py", import.meta.url).pathname;
+  const hd = new URL("../../shared/scripts/hd_dispatch.py", import.meta.url).pathname;
+  writeFileSync(join(bin, "hc"), `#!/bin/sh\nexec python3 '${fake}' "$@"\n`, { mode: 0o755 });
+  const sh = async (script, args) => {
+    const argv = [...args];
+    if (argv[0] === "") argv[0] = hd;
+    const r = spawnSync("sh", ["-c", script.replace("export PATH", 'PATH="$CC_TEST_BIN:$PATH"; export PATH'), "_", ...argv], { encoding: "utf8",
+      env: { ...process.env, CC_TEST_BIN: bin, FAKE_HC: state, PYTHONDONTWRITEBYTECODE: "1" } });
+    return { code: r.status, stdout: r.stdout, stderr: r.stderr };
+  };
+  for (const [screen, styled, expected] of [
+    ["\u276f suggest next step", "\u276f \u001b[2msuggest next step\u001b[22m", false],
+    ["\u276f draft", "\u276f draft", true],
+    ["\u276f draft suggestion", "\u276f draft\u001b[2m suggestion\u001b[22m", true],
+    ["\u276f ", "\u276f ", false],
+    ["\u276f earlier message\nreply\n\u276f ", "\u276f ", false],
+    ["\u276f \nreply\n\u276f draft", "\u276f draft", true],
+    ["unrecognized screen", "unrecognized screen", null],
+  ]) {
+    writeFileSync(state, JSON.stringify({ terminals: {
+      owner: { address: "t1", state: "live", status: "idle", app: "claude-code", argv: ["claude"], screen, styled },
+    }, calls: [] }));
+    assert.equal(await loadOwnerDraft({ sh }, { terminal: "t1", agent: "claude" }), expected, styled);
+    const calls = JSON.parse(readFileSync(state, "utf8")).calls;
+    assert.ok(calls.every(([command]) => ["get", "read", "attach"].includes(command)), "input inspection remains read only");
+  }
+});
 
 function fixture() {
   const repo = realpathSync(mkdtempSync(join(tmpdir(), "ccd-")));
@@ -49,6 +81,43 @@ test("loadRuns reads the repo's runs and the ones live helpers point at", async 
   assert.deepEqual(runs.map((r) => r.dir).sort(), [run, other.run].sort());
   const empty = realpathSync(mkdtempSync(join(tmpdir(), "ccd-empty-")));
   assert.deepEqual((await loadRuns(io, empty, [])).runs, []);
+});
+
+test("loadRuns preserves same Topic IDs and run basenames across repositories", async () => {
+  const repos = [fixture(), fixture()];
+  for (const [index, { repo, run }] of repos.entries()) {
+    writeFileSync(join(run, "state.json"), JSON.stringify(index ? { finished: 8 } : { title: "First" }));
+    writeFileSync(join(run, "control.json"), JSON.stringify({ state: index ? "stopped" : "paused" }));
+    mkdirSync(join(repo, ".cc-dispatch/messages"));
+    for (const id of ["A", "B"]) {
+      const dir = join(repo, ".cc-dispatch/topics", id);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "topic.json"), JSON.stringify({ id, title: `${repo}:${id}`,
+        tasks: id === "A" ? { k1: { run: "review-0107" } } : {} }));
+      writeFileSync(join(dir, "backlog.json"), JSON.stringify({ items: [{ id: "b1", text: `${repo}:${id}` }] }));
+      writeFileSync(join(dir, "approvals.json"), JSON.stringify({ next: 2, items: [{
+        id: "a1", from: { topic: id === "A" ? "B" : "A" }, op: "task-edit", args: { task: "k1" },
+        state: "open", summary: `${repo}:${id}`, reason: "", created: 1,
+      }] }));
+      writeFileSync(join(repo, ".cc-dispatch/messages", `${id}.summary.json`),
+        JSON.stringify({ unacked: index + 1, open_in: index + 2 }));
+    }
+  }
+  const loaded = await loadRuns(io, repos[0].repo, [], [join(repos[1].repo, ".cc-dispatch")]);
+  assert.equal(loaded.error, null);
+  assert.equal(loaded.runs.length, 2);
+  assert.equal(loaded.topics.length, 4);
+  assert.equal(new Set(loaded.topics.map((topic) => topicKey(topic))).size, 4);
+  for (const [index, { repo, run }] of repos.entries()) {
+    const topic = findTopic(loaded.topics, "A", repo);
+    assert.equal(topicRepo(topic), repo);
+    assert.equal(topic.tasks[0].run.dir, run);
+    assert.equal(topic.tasks[0].group, index ? "done" : "you");
+    assert.equal(topic.backlog[0].text, `${repo}:A`);
+    assert.equal(topic.approvals.open[0].summary, `${repo}:A`);
+    assert.equal(topic.messages.unacked, index + 1);
+    assert.equal(findTopic(loaded.topics, "B", repo).messages.openIn, index + 2);
+  }
 });
 
 test("the panel reads every repository hd_dispatch.py listed that still has run folders", async () => {

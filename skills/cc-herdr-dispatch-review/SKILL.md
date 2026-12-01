@@ -40,7 +40,7 @@ agents/            hd_dispatch.py 的调用记录（reviewer、reviewer-gemini�
 建好 `$RD` 并按上文排除 `.cc-dispatch/` 后，运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；选中“可接手”的 Topic 时，先按「接手 Topic」运行 `topic takeover`；没有 `--task` 时加 `--title "<本次问题>"`。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TASK_TAKEN` 或 `KIND_MISMATCH` 就停下告诉用户，不继续启动；其余拒绝及绑定输出的 `OWNER_KEPT` 按 shared/herdr.md「Topic 与面板请求」处理。带 `--task` 时将输出的 `DETAIL` 按 JSON 解码作为对象与模式的输入，原有范围核对和用户确认照常进行。
 
 - **方案模式**：参数是文档路径，或对话中刚产出的方案（`~/.claude/plans/` 下最近的文件也算）。补强 = 原地修改方案文件。
-- **代码模式**：参数是 diff、分支、commit 范围或 PR 号，没有参数时默认审工作区相对 HEAD 的改动。冻结快照：`SNAP=$(git stash create); SNAP=${SNAP:-$(git rev-parse HEAD)}`（`git stash create` 不会改动工作区），后续子 agent 都审这个快照。补强 = 修复代码。
+- **代码模式**：参数是 diff、分支、commit 范围或 PR 号，没有参数时默认审工作区相对 HEAD 的改动。冻结快照：`SNAP=$(python3 $HD snapshot --dir "$ROOT" | sed -n 's/^SNAP=//p')`（含未跟踪的新文件，不改动工作区和暂存区），后续子 agent 都审这个快照。补强 = 修复代码。
 
 **修复开关**：$ARGUMENTS 带 `--no-fix`，或用户说"只审不修""只出报告"时，`state.json.fix` 设为 `off`：只审查、找反例和分诊，不改方案文件和代码，见第 4 步。默认 `on`。
 

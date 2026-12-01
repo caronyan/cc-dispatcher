@@ -70,16 +70,18 @@ export async function controlRun({ sh }, r, op) {
 /** Invoke hd_dispatch.py with literal argv, including the leading "topic" command. */
 export async function topicCmd({ sh }, hd, args) {
   const res = await sh(TOPIC_SCRIPT, [hd ?? "", ...args]);
-  return { ok: res.code === 0, out: [res.stdout, res.stderr].filter(Boolean).join("\n").trim(), code: res.code };
+  const out = [res.stdout, res.stderr].filter(Boolean).join("\n").trim();
+  const cleanupFailed = args[0] === "cleanup" && /^CLEANUP_FAILED=/m.test(out);
+  return { ok: res.code === 0 && !cleanupFailed, out, code: res.code };
 }
 
 /** Read the same Claude prompt as terminal_delivery_check; unknown screens cannot confirm empty input. */
 export async function loadOwnerDraft({ sh }, owner) {
-  if (!owner?.terminal) return null;
-  const res = await sh('PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; export PATH\nhc read "$1"', [owner.terminal]);
-  if (res.code !== 0 || mainKey(owner.agent) !== "claude") return null;
-  const prompts = [...(res.stdout ?? "").matchAll(/\u276f ([^\r\n]*)/g)];
-  return prompts.length ? Boolean(prompts[prompts.length - 1][1].trim()) : null;
+  if (!owner?.terminal || mainKey(owner.agent) !== "claude") return null;
+  const res = await sh(TOPIC_SCRIPT, ["", "owner-input", "--agent", owner.agent, "--terminal", owner.terminal]);
+  if (res.code !== 0) return null;
+  const draft = (res.stdout ?? "").match(/^DRAFT=(true|false)$/m);
+  return draft ? draft[1] === "true" : null;
 }
 
 /** Explicit Topic summaries, or the first existing conclusion document for a historical run. */
