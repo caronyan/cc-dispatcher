@@ -1,8 +1,7 @@
 ---
 name: cc-herdr-dispatch-research
-description: "herdr 内的调研与出方案：Claude 立题、核实、综合，子 agent（默认 Antigravity / Gemini 4 Neon，不可用时自动换 Codex）并行调研代码、资料和可行性，并独立给出备选方案"
+description: "herdr 内的调研与出方案：Claude 立题、核实、综合，子 agent（默认 Antigravity / Gemini 4 Neon，不可用时自动换 Codex）并行调研代码、资料和可行性，并独立给出备选方案。只在 herdr 终端里（HC_TERMINAL_ID 有值），且用户点名用 cc-herdr-dispatch-research、面板投递请求，或主 agent 按 herdr.md「提议后调用」提议调研并得到用户确认时调用；未经用户确认不要调用"
 user-invocable: true
-disable-model-invocation: true
 argument-hint: "[调研问题 | 要出方案的需求 | 相关文件路径] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>]"
 ---
 
@@ -17,19 +16,20 @@ argument-hint: "[调研问题 | 要出方案的需求 | 相关文件路径] [--t
 - **调研模式**：要一个答案。"X 是怎么工作的""为什么会出现 Y""A 和 B 选哪个""这个库能不能满足 Z"。交付 `research.md`。
 - **方案模式**：要一份能拿去实现的方案。"怎么做 X""设计一下 Y""出个方案"。交付 `research.md` + `plan.md`，`plan.md` 可以直接作为 cc-herdr-dispatch-dev 的输入。
 
-带 `--task` 时从准备阶段得到的 `DETAIL` 判断，否则从 $ARGUMENTS 和对话判断；判断不了就默认调研模式，在结尾问用户要不要继续出方案。
+带 `--task` 时从准备阶段得到的 `DETAIL` 判断，否则从 $ARGUMENTS 和对话判断；判断不了就默认调研模式，收尾时提议继续出方案。
 
 ## 运行状态
 
 `$ROOT` 取 git 仓库根目录，不在仓库内时取当前目录。运行目录 `$RD=$ROOT/.cc-dispatch/research-$RUN/`（在仓库内时把 `.cc-dispatch/` 加进 `.git/info/exclude`）：
 
 ```
-state.json         模式、问题、各线程（threads：以线程 id 为键，含 title/kind/NAME/status）、codex（available/unavailable）、degraded_stages
-brief.md           立题：问题、背景与约束、范围、交付物
+state.json         模式、问题、各线程（threads：以线程 id 为键，含 title/kind/NAME/status）、codex（available/unavailable）、degraded_stages、
+                   prior（沿用的已有调研）、gap_round（补充调研是否已用过）、children（经确认调用的运行目录）
+brief.md           立题：问题、背景与约束、范围、已有调研、交付物
 criteria.md        评估维度（选型或方案模式），在看到子 agent 结果之前写好
 research.md        调研结论
 plan.md            方案（方案模式）
-agents/            hd_dispatch.py 的调用记录，调用名即线程 id（code、web、spike、options）
+agents/            hd_dispatch.py 的调用记录，调用名即线程 id（code、web-<方面>、spike、gap-<子问题>、options）
 ```
 
 ## 流程
@@ -44,26 +44,44 @@ agents/            hd_dispatch.py 的调用记录，调用名即线程 id（code
 
 ### 1. 立题
 
+**先找已有调研**：用 `topic peers` 的结论与产物，和 `.cc-dispatch/research-*/research.md` 里问题相近的（看标题和结论一节），判断本次属于哪种：
+- 新问题：从头调研。
+- 接着或更新之前的问题：把之前的 `research.md`（和 `plan.md`）路径记进 `state.json.prior` 和 `brief.md`「已有调研」，其中已核实且没过时的结论直接沿用，线程只拆本次新增的部分和需要复核的部分（版本变了、代码改过、用户质疑过的）。
+- 用户要求独立重做：不沿用，也不把之前的结论发给子 agent。
+
+之前运行的目录只读，不往里写。
+
 写 `brief.md`：
 
 - **问题**：一句话写清要回答什么、或要做什么决定。问题之下拆成几个子问题，每个都能单独回答。
 - **背景与约束**：从对话和仓库里收集：技术栈与版本（看依赖清单）、必须兼容的东西、明确不做的事、时间或成本限制、用户已经排除的选项。
 - **范围**：相关目录和文件（写到路径，能写到行范围更好）；外部对象写到名称和版本。
+- **已有调研**：沿用的结论和来源路径；没有就写"无"。
 - **交付物**：调研模式或方案模式，以及"什么样的回答能让用户做决定"。
 
-只有在歧义会改变调研方向时才用 AskUserQuestion 问用户，一次问完。
+只有在歧义会改变调研方向时才用 AskUserQuestion 问用户，一次问完。常见的是：一个词在不同领域意思不同、同名的库或产品不止一个、答案随版本或平台或地区差别很大而问题没说。能从仓库（依赖清单、配置、部署脚本）查到的自己查，不问。
 
-再**拆线程**（1–3 个，并行）：
+再**拆线程**（1–5 个，并行）：
 
 | 线程 | 什么时候开 | 派发方式 |
 |---|---|---|
 | `code` 代码摸底 | 问题涉及现有代码：现状怎么工作、入口在哪、改动会波及哪里 | `--mode read --dir "$ROOT"` |
-| `web` 外部调研 | 涉及库、服务、标准、业界做法、版本差异、已知坑 | `--mode read --dir "$ROOT"`（网页搜索默认开启；给它仓库是为了让它看到依赖版本） |
+| `web-<方面>` 外部调研 | 涉及库、服务、标准、业界做法、版本差异、已知坑 | `--mode read --dir "$ROOT"`（网页搜索默认开启；给它仓库是为了让它看到依赖版本） |
 | `spike` 可行性验证 | 有一个能用最小实验回答的关键疑问（API 行为、性能量级、兼容性） | 一次性 worktree，`--mode write` |
+
+外部调研按方面拆成几条线程，各线程之间不重叠、合起来覆盖全部子问题：
+
+| 问题的样子 | 外部线程数 | 例子 |
+|---|---|---|
+| 单一事实 | 1 | "这个库最新版支持 PG 16 吗" |
+| 一个主题的几个角度 | 2–3 | "怎么做文件上传断点续传" → 协议与标准、主流库的做法、已知坑 |
+| 几个候选逐个比 | 每个候选或每个评估方面一条 | "A、B、C 三个队列选哪个" → 每个候选一条，或按性能、运维、生态各一条 |
+
+结论容易有偏向的问题（选型、"值不值得做"），可以给同一子问题加一条持相反出发点的线程（例如一条找支持的证据、一条找反对的证据）。线程总数不超过 5 个，拿不准时 code 加 1–2 条外部线程就够。每条线程的提示都要带上 `brief.md` 里的约束（版本、平台、时间范围、已排除的选项），子 agent 看不到对话。
 
 spike 的 worktree：`git -C "$ROOT" worktree add --detach "$(dirname $ROOT)/.cc-dispatch-wt/$(basename $ROOT)/research-$RUN-spike" HEAD`，实验需要的依赖由你提前装好或软链过去。
 
-完成标准：每个子问题都至少落在一个线程上；每个线程的范围写到具体路径或具体对象。范围越准，子 agent 探索得越少、越快。
+完成标准：每个子问题都至少落在一个线程上，线程之间不重复调研同一件事；每个线程的范围写到具体路径或具体对象。范围越准，子 agent 探索得越少、越快。
 
 ### 2. 派发
 
@@ -91,22 +109,33 @@ python3 $HD run --run $RD --call <线程> --mode read --effort high \
 | **未核实** | 不左右结论的次要事实，照录并标注来源 |
 | **不成立** | 证据与结论不符、来源过时或与代码现状矛盾；写明理由 |
 
-左右回答或推荐的结论必须是"已核实"。线程之间互相矛盾、或某个子问题没有答案时，`send` 给该线程追问一次，问题写具体；每个线程最多追问一次，仍然没有答案就在报告里标为未解决。只有用户能回答的（内部约定、业务取舍、可用的账号或环境），按 shared/herdr.md「待决项」写成 `question`，报告里照样列出。一个线程的结论都处理完后 `cleanup` 它。
+核实时看来源本身：官方文档、源码、changelog、issue 优先于转述的博客和问答；说法是确定的事实还是预测、猜测（"可能""将会""据说"），要分开；资料有日期的看日期，近期的事以搜到的资料为准，不以印象为准。来源互相矛盾时不悄悄挑一个，两边都写进报告并说明采信哪边、为什么。
+
+左右回答或推荐的结论必须是"已核实"。线程之间互相矛盾、或某个子问题没有答案时，`send` 给该线程追问一次，问题写具体；每个线程最多追问一次。
+
+**补充调研（最多一轮）**：追问之后，若仍有会左右结论的子问题没有答案，而现有线程的范围覆盖不到它，可以开一轮补充线程（调用名 `gap-<子问题>`，并行派出，按同样的提示和 schema），只补这些缺口，`state.json.gap_round` 记为 `used`。这一轮只能用一次：它回报后不管结果如何都直接写报告，还没答案的列进"未解决"。不影响结论的缺口不开补充线程。只有用户能回答的（内部约定、业务取舍、可用的账号或环境），按 shared/herdr.md「待决项」写成 `question`，报告里照样列出。一个线程的结论都处理完后 `cleanup` 它。
 
 写 `research.md`：
 
 ```
 # <问题>
 ## 结论
-<直接回答，3–5 句；选型问题给出推荐与一句理由>
-## 子问题
-### <子问题 1>
-<回答> —— 证据：<文件:行 | 链接 | 实验命令与结果>（已核实 | 未核实）
+<直接回答，3–5 句：第一句就回答问题，再说为什么、对用户意味着什么；选型问题给出推荐与一句理由。只读这一节也能做决定>
+## <子问题 1 的答案写成小标题，例如"现有缓存在写入后 5 秒内不会刷新">
+<回答：先说结论，再说依据和它意味着什么，不罗列堆砌事实> —— 证据：<文件:行 | 链接 | 实验命令与结果>（已核实 | 未核实）
 ## 不成立或已排除
 - <被推翻的说法及理由>
 ## 未解决
 - <问题>：需要 <什么信息/谁来确认> 才能回答
 ```
+
+写法：
+- 小标题是结论本身，只看小标题就能知道答案；不写"性能分析""现状"这种只说话题的标题。
+- 给出明确判断，不写成各说各话的综述；不确定的地方直接写不确定和缺什么，不用含糊的"可能""或许"把判断稀释掉。
+- 有数字的说清它意味着什么（够不够、比什么快多少），不只抄数字。
+- 没有来源的关键事实和数字不写进报告；宁可少几条，也不放没出处的说法。
+- 篇幅跟着问题走：工程问题给能直接拿去决定的精确答案，不写长文。
+- 沿用了已有调研的，报告自成一体，把沿用的结论和来源写进来，不让读者去翻之前的文件；和本次核实结果冲突的以本次为准。
 
 完成标准：`brief.md` 的每个子问题要么有回答，要么列在"未解决"里并写明需要什么；结论一节的每句话都能指到一条已核实的证据。
 
@@ -144,7 +173,7 @@ python3 $HD run --run $RD --call <线程> --mode read --effort high \
 ### 5. 收尾
 
 1. `python3 $HD cleanup --run $RD` 结束剩余的子 agent，删除 spike worktree（如有），保留 `.cc-dispatch/research-$RUN/` 作为记录。
-2. 写好 `research.md`（方案模式同时写好 `plan.md`），运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留和待决的事，没有就不传>" --line "<一句调研结论或推荐>" --artifact "$RD/research.md"`；方案模式把 `--artifact` 改为 `"$RD/plan.md"`。有下一步建议时可按 shared/herdr.md 用 `topic task-add` 提议 review 或 dev 草稿，不自动派发。
+2. 写好 `research.md`（方案模式同时写好 `plan.md`），运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留和待决的事，没有就不传>" --line "<一句调研结论或推荐>" --artifact "$RD/research.md"`；方案模式把 `--artifact` 改为 `"$RD/plan.md"`。
 3. 输出最终报告：
 
 ```
@@ -164,7 +193,12 @@ python3 $HD run --run $RD --call <线程> --mode read --effort high \
 记录目录：.cc-dispatch/research-$RUN/
 ```
 
-4. 下一步提示：方案模式下，建议先用 `/cc-herdr-dispatch-review <plan.md 路径>` 做对抗审查，再用 `/cc-herdr-dispatch-dev <plan.md 路径>` 实现；调研模式下问用户要不要继续出方案。
+4. **提议下一步**，按 shared/herdr.md「提议后调用」写 `decision`（id `next`）并用 AskUserQuestion 问，用户选中后直接执行：
+   - 调研模式：**继续出方案**（在本运行里接着做第 4 步，再收尾一次）/ **先放着**。纯事实问题、没有要实现的东西时不提议。
+   - 方案模式：**先审查方案**（推荐：用 Skill 调用 cc-herdr-dispatch-review，参数 `$RD/plan.md --parent .cc-dispatch/research-$RUN`）/ **直接实现**（调用 cc-herdr-dispatch-dev，参数 `$RD/plan.md --topic <本 Topic id>`：dev 的 `--parent` 用法是给 review 后续问题的，这里按普通开发走，它照常问检查点）/ **先放着**。审查交还后，若方案还要实现，再按同样方式提议一次**直接实现 / 先放着**。
+   - 调用的运行目录记进 `state.json.children`；在报告末尾补一行它的结论。
+
+带 `--parent` 被调用时不做这一步，把建议的下一步写进最终报告，控制回到调用方。
 
 如果有阶段因 Codex 不可用而降级，在一句话结论后面加一行：`⚠️ 降级：<阶段> 由 Claude 子 agent 代替 Codex 完成，与主编属同一系列模型，视角可能重合；建议额度恢复后重跑 /cc-herdr-dispatch-research .cc-dispatch/research-$RUN`。
 

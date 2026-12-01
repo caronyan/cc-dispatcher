@@ -10,8 +10,8 @@
 
 | skill | 触发 | 作用 |
 |---|---|---|
-| `cc-herdr-dispatch-research` | 手动或面板请求 | 立题、拆线程并行调研代码/资料/可行性，核实证据，出调研结论或方案 |
-| `cc-herdr-dispatch-review` | 手动或面板请求 | 方案或代码的交叉审查 + 反例测试，分诊并补强 |
+| `cc-herdr-dispatch-research` | 手动、面板请求，或 agent 提议后经你确认 | 立题、拆线程并行调研代码/资料/可行性，核实证据，出调研结论或方案 |
+| `cc-herdr-dispatch-review` | 手动、面板请求，或 agent 提议后经你确认 | 方案或代码的交叉审查 + 反例测试，分诊并补强 |
 | `cc-herdr-dispatch-dev` | 手动、面板请求，或 review 收尾时经用户确认 | 定契约、拆任务卡，子 agent 在各自 worktree 并行实现，验收后合并 |
 | `cc-herdr-dispatch-fix` | 手动、面板请求，或由上面几个调用 | 修复已确认的问题并补回归测试，应用到工作区，不提交 |
 | `cc-herdr-dispatch-test` | 手动、面板请求，或由上面几个调用 | 分片跑测试、分诊失败，可补测试 |

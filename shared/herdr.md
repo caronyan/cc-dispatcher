@@ -47,13 +47,18 @@ Codex 不可用时由你接管，是这条分工的例外，按各 skill 的降�
 
 | 层 | skill | 触发 | 可以调用 |
 |---|---|---|---|
-| 高层（决策视角） | cc-herdr-dispatch-research、cc-herdr-dispatch-review | 用户手动触发，或面板投递用户请求的命令 | 底层 |
+| 高层（决策视角） | cc-herdr-dispatch-research、cc-herdr-dispatch-review | 用户手动触发、面板投递用户请求的命令，或主 agent 提议、用户确认后用 Skill 工具调用 | 底层；经用户确认调用另一个高层 |
 | 底层（实施视角） | cc-herdr-dispatch-dev、-fix、-test | 用户手动触发、面板投递用户请求的命令，或由上层用 Skill 工具调用 | dev、fix → test |
 | 独立 | cc-herdr-dispatch-retro（复盘已结束的运行，改 skill 文件或项目文档） | 用户手动触发，或面板投递用户请求的命令 | 不调用其他 skill |
 
 - **只在本组内调用**：流程里要调用其他 skill 时，只调用 cc-herdr-dispatch-* 这一组。技能列表里缺了要调用的那个时，按调用方 SKILL.md 写的兜底做法由你自己做；同名的 cc-dev、cc-fix、cc-test 等是另一套流程，不调用它们。
-- **只往下调**：底层不调高层，test 不调 fix 或 dev（只在单独使用时问用户）。高层之间不互相调用，下一步怎么走由用户决定。
+- **往下直接调，往上和平级先确认**：流程里写明的往下调用直接做；test 不调 fix 或 dev（只在单独使用时问用户）。research、review 不由主 agent 自行启动，要按下面「提议后调用」先得到用户确认。
 - **调用方式**：用 Skill 工具，参数里带 `--parent .cc-dispatch/<调用方运行目录>`。被调用的 skill 照常在 `$ROOT/.cc-dispatch/` 下建自己的运行目录，`topic start` 自动把子运行登记成同一 Topic 的新 Task，`parent_task` 指向父 Task。调用方仍把子运行目录记进自己 `state.json.children`，交接时保留这个字段；不要把父 Task 的 `--task`、`--request` 传给子运行。
+- **提议后调用**：任何主 agent（包括各 skill 的运行和不在运行里的普通对话）判断下一步该做调研或审查时，先提议，不直接启动：
+  1. 在运行里时按「待决项」写一条 `decision`（id 用 `next`，或说明用途的短词），同时用 AskUserQuestion 问；不在运行里时只用 AskUserQuestion。选项写到具体对象（调研什么问题、审查哪份方案或哪段改动）和选了会怎样，给出推荐和理由，并总有一个「先放着」。
+  2. 用户选中某个调用选项就是批准：收到答案（对话里、面板消息或 `WAIT=answer`）后先 `ask --resolve`，再立刻用 Skill 工具调用，参数写对象，在运行里时加 `--parent .cc-dispatch/<本运行目录>`。不再二次确认，也不先停下汇报；被调用的 skill 不再为同一件事问一遍要不要做，只在它自己流程里的范围核对和确认点问。
+  3. 选「先放着」时，在运行里用 `topic task-add` 留一个对应 kind 的草稿，说明里写对象和产物路径，不派发。
+  4. 带 `--parent` 被调用的运行，收尾时不提议 research、review，下一步建议写进交还给调用方的结论，由调用方决定要不要提议；同一条调用链上 research、review 合计最多调用一次，防止来回调用。
 - **调用前后**：调用前先把自己的 `state.json` 写完整；被调用方交还结论后，控制回到调用方，先重读自己的 `state.json`，再按交还的结论继续。被调用方不替调用方决定后续怎么处理。
 
 ## Topic 与面板请求
@@ -74,7 +79,7 @@ Topic 是一个问题或目标，Task 是其中一次 skill 工作（`research`�
 
 **自己接着做的工作也要有 Task**：你不派子 agent、自己跑的工作（实跑、测试、诊断、反复调优），超出当前 Task 的标题和说明时，开跑前先在同一 Topic 新建 Task：建一个新运行目录，`topic start --run "<新运行目录>" --topic <id> --title "<现在在做的事>"`；旧 Task 做完的照常收尾，并在结论里写明后续转到新 Task。面板把后台命令归到开跑时还没结束的 Task：命令里写了运行目录的归那个运行；否则看命令的说明和内容里的词对得上哪个运行目录名（如 MI 对 `dev-…-mi`），再看开跑前你最后提到的运行目录，都没有就归最新的。开跑超过 5 分钟后才建的 Task 收不回它，命令说明里写上 Task 的简称最稳。
 
-**面板派发**：Claude Code 收到 `/cc-herdr-dispatch-<kind> --topic <id> --task <tid> --request <rid>`；其他 agent 收到 `按 cc-herdr-dispatch-<kind> skill 执行，参数：--topic <id> --task <tid> --request <rid>`。照常进入对应 skill 的准备步骤。research、review、retro 的这类命令是用户从面板发起的调用；主 agent 不自行调用这些高层或独立 skill。
+**面板派发**：Claude Code 收到 `/cc-herdr-dispatch-<kind> --topic <id> --task <tid> --request <rid>`；其他 agent 收到 `按 cc-herdr-dispatch-<kind> skill 执行，参数：--topic <id> --task <tid> --request <rid>`。照常进入对应 skill 的准备步骤。research、review、retro 的这类命令是用户从面板发起的调用；主 agent 不自行调用 retro，research、review 只按「提议后调用」在用户确认后调用。
 
 面板只向在线、状态为 `idle` 或 `done` 且当前程序与记录一致的负责人投递；`idle` 的文本发送带 `--if idle`，`done` 因 hc 不支持相应条件而在检查后直接发送。派发还要求该终端在仓库所有 Topic 中都没有由它控制的已绑定、未完成且未终止的 Task，也没有送到该终端后未绑定、未撤销的派发请求；细化只要求空闲，可跳过被挡住的派发。Topic 暂停、终止中、归档或删除中时不投递；终止期间也拒绝启动和激活运行，到期的自动重试、`recover` 和移交也不再启动或唤醒子 agent；终止进程中途退出时，再终止一次即可收尾。终止后清除暂停记录，继续只恢复仍为暂停的运行。暂停时仍可撤销请求。Claude Code 提示行已有未发送文字时也不投递，细化消息中的标题换行与控制字符会替换为空格。
 
@@ -374,6 +379,7 @@ python3 $HD ask --run $RD --add <文件>
 **收到答案**：
 - 用户在面板上回答时，答案写进 `$RD/answers.jsonl`，并以 `[cc-dispatch 面板] 待决项 <id>「…」…` 的消息发给你（主 agent 不在时只保存，接手的主 agent 会读到）。
 - `wait` 在用户回答后立刻返回 `WAIT=answer`；`wait`/`collect` 的输出里 `ANSWERS=<id,...>` 列出已回答但还没关的项，每项一行 `ANSWER <id>: <选项或回答>`。
+- 答案就是批准：照答案直接接着做（包括调用答案选定的 skill），不再为同一件事二次确认。
 - 同一个答案只处理一次：对话里的回答、面板消息和 `ANSWERS=` 指的是同一件事。处理完（把决定落实到 `state.json`、卡片或下一条 `send`）就关掉它：
   ```bash
   python3 $HD ask --run $RD --resolve <id> --decision "<定下的做法，一句话>"

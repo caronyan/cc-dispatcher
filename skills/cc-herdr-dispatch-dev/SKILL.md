@@ -160,7 +160,7 @@ git -C "$REPO" worktree remove --force "$WT_ROOT/T<n>"
 记录目录：.cc-dispatch/$RUN/
 ```
 
-如果改动涉及安全、并发或数据一致性，建议用户接着用 `/cc-herdr-dispatch-review` 对合并后的 diff 做一轮审查和反例测试。
+如果改动涉及安全、并发或数据一致性，按 shared/herdr.md「提议后调用」写 `decision`（id `next`）并用 AskUserQuestion 问：**审查合并后的改动 / 先放着**。选了审查时用 Skill 调用 cc-herdr-dispatch-review，参数写 `$base_sha..<合并后的提交> --parent .cc-dispatch/$RUN`，运行目录记进 `state.json.children`，在报告末尾补一行它的结论。
 
 ## 被其他 skill 调用时
 
