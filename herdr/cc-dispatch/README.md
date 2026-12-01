@@ -4,6 +4,9 @@ A Herdr panel for the cc-herdr-dispatch skills. Herdr's Agents list already show
 live and their state; this panel shows the dispatch layer on top: runs, each helper's round, report
 verdict and failure, history after the terminals are gone, and a hand-off to the dispatching Claude.
 
+面板按 Topic → Task 组织目标、草稿、请求、结论和运行明细。Topic 负责人接收面板请求与留言，
+每个 Task 的运行由自己的主 agent 控制。
+
 ## Install
 
 `./install.sh` at the repository root copies `mods/cc-dispatch/` to `~/.config/herdr-app/mods/` and
@@ -23,11 +26,56 @@ mod's icons through one).
 - `<repo>/.cc-dispatch/<kind>-<run>/agents/<call>/meta.json`, written by `shared/scripts/hd_dispatch.py`,
   including `report_check` and `failure` after `collect`.
 - hc labels on each helper terminal: `cc.run cc.call cc.kind cc.dir cc.mode cc.round cc.report cc.failure`.
-- `.cc-dispatch/topics/*/topic.json` supplies Task bindings, `depends_on` and `follows`.
+- `.cc-dispatch/topics/*/topic.json` supplies the owner, Task bindings, `depends_on`, `follows`,
+  `owner_changes`, `owner_notes` and `imported`; `buildTopics` exposes the last three as
+  `ownerChanges`, `ownerNotes` and `imported`.
 - `.cc-dispatch/messages/*.summary.json` supplies message counts. The list script reads these summaries
   after the run state sections, never message bodies. Missing summaries count as zero. Each Topic's
   unconfirmed answers and open outgoing questions are summed from every summary's `by_sender[topic]`,
   including summaries for deleted Topics; `by_sender.user` is excluded.
+
+## 负责人和交接
+
+Topic 标题后的负责人徽章显示程序图标和空闲、忙、在线或不在的状态，点击可“换负责人”。
+负责人不在且有排队请求或未确认留言时，Topic 下方显示等待数量与“换负责人”入口，
+折叠后仍可见。判断“不在”会核对记录的确切终端和程序，退回 shell 或换了程序也算不在。
+
+换负责人弹窗可选 agent 新开标签页，或复制接手提示。原负责人还有未完成 Task 时，
+弹窗列出每个 Task 的“去交接”，先交接再换负责人；`--force` 也不能绕过。
+原负责人空闲、输入框为空且没有未完成 Task 时，默认勾选“先请它把讨论整理成一份说明”：
+面板调用 `topic notes --request` 后显示“正在整理…”，等负责人写完并用
+`topic notes --ready` 确认，再生成接手提示；也可点“不等了，直接交接”。
+负责人忙、有草稿或无法确认输入框时说明原因；不在时直接交接。
+
+新负责人按提示运行 `topic takeover --topic <id>`，原负责人在线时提示带 `--force`。
+之后读 `READ=` 清单，运行 `topic peers`，对各运行用 `ask --list` 查看未答待决项，
+复述背景、方案和遗留问题后问用户下一步。暂停中的 Topic 换人后仍保持暂停。
+时间线记录“负责人 Claude Code → Codex”；命令与拒绝码见
+[shared/herdr.md](../../shared/herdr.md)「接手 Topic」。
+
+负责人不在时，新标签页派发会在绑定时自动接任并输出 `OWNER=claimed`；
+原负责人有未完成 Task 时只开工新 Task，输出 `OWNER_KEPT=<tid,...>`，负责人不变。
+Task 交接弹窗也会说明是否一并换负责人：前任是负责人且没有其他未完成 Task 才更换。
+请求记录 `delivered_at` 与 `delivered_to`，换人后未开工的派发、细化请求和未确认留言交给新负责人。
+
+## 导出导入 Topic
+
+本机空间的“新建 Topic”旁有“导入 Topic”，Topic 摘要顶部有“导出 Topic”。
+导出时选位置，默认文件名为 `<标题>-topic.md`，面板调用
+`topic export --topic <id> --out <file>`，从 `EXPORTED=` 读文件路径、从 `REDACTED=` 读移除数。
+文件包含讨论、结论、未答待决项、backlog 与整理稿，不含项目代码、制品、终端、空间和密钥；
+本机路径收成文件名，已知格式的疑似密钥会移除，面板提醒发出前再看一眼。
+
+导入选择 `-topic.md` 文件，面板调用 `topic import --file <file>`，从 `TOPIC=` 读新编号。
+未开工的 Task 草稿与 backlog 成为本机工作，其他 Task 留在导入文件中作为只读历史。
+新 Topic 沿用原标题，负责人为空，首个开工的 agent 认领并先读导入记录；缺代码或制品时
+向用户要，不因此停下。时间线的“导入自 <原标题>”可打开保存在 `imports/` 的文件。
+版本、JSON 或引用无效时显示 `IMPORT_INVALID`，失败不留下新 Topic 目录。
+
+Task 内的“导出讨论”“导入讨论”将请求送给当前负责人，负责人不在时不可点，先换负责人。
+新建或编辑 Task 草稿时仍可附带导入讨论，派发后由执行该 Task 的 agent 读取。
+Topic 导出导入及 Task 展开后的讨论操作只在本机空间提供，文件格式见
+[shared/herdr.md](../../shared/herdr.md)「导出导入 Topic」。
 
 ## Messages And Dependencies
 
@@ -37,12 +85,12 @@ Topic 摘要常驻“消息”入口，显示最近 5 条往来，以及可添�
 已删除的关注项仍可解除。
 
 点击信封或“消息”后，面板通过 `topic inbox --topic T --as-user --all` 按需读取
-`MESSAGE_DATA`，按对方 Topic 分组，显示排队、已送达、已读、已处理（主 agent 已处理）、
+`MESSAGE_DATA`，按对方 Topic 分组，显示排队、已送达、已读、已处理（负责人已处理）、
 已确认、已拒绝、待回答、已回答、已撤销、已作废。用户可给本 Topic 负责人留言或提问、
 撤销自己或本 Topic 发出的 open 问题、确认来信和答案；用户自己发出的留言（含导出、导入）
 不需要确认。其他 Topic 发来的留言或 open 问题可以拒绝并附拒绝意见：留言的拒绝意见作为
-通知发回对方 Topic，问题的拒绝作为答案回给提问方，本 Topic 的主 agent 不再处理它。
-确认来信只记为已读，处理仍由主 agent 完成。操作分别使用 `topic msg`、`topic msg-withdraw`、
+通知发回对方 Topic，问题的拒绝作为答案回给提问方，本 Topic 的负责人不再处理它。
+确认来信只记为已读，处理仍由负责人完成。操作分别使用 `topic msg`、`topic msg-withdraw`、
 `topic msg-ack`、`topic msg-reject --reason=…`，
 关注使用 `topic follow`；均带 `--as-user` 和仓库路径，自由文本以 `--text=…` 传入。
 操作后在对话框内重读消息，失败时保留输入并显示原因；归档 Topic 仍可查阅和确认历史消息。

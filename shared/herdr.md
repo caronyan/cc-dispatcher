@@ -8,7 +8,7 @@ cc-herdr-dispatch-research、-review、-dev、-fix、-test、-retro 共用的约
 
 这套 skill 靠 herdr-core（`hc`）把 Codex 跑成你名下的子终端：用户在 herdr 侧栏里看到每个子 agent 的状态，子 agent 出错或等人时 herdr 会把通知送进你的对话。所以它只在 herdr 终端里运行（环境变量 `HC_TERMINAL_ID` 有值）。不在 herdr 里时，告诉用户在 herdr 的终端里启动你（Claude Code、Codex 等）再用，到此为止。
 
-下文说"主 agent"就是你，"子 agent"是你派出去的 Codex（移交后也可能是 Claude Code）。各 skill 写的是 Claude Code 的工具；你是别的 agent 时，按下面"不是 Claude Code 时"换成你自己的做法，流程和规则不变。
+下文说"主 agent"就是负责一次运行的你，"子 agent"是你派出去的 Codex（移交后也可能是 Claude Code）。Topic 的"负责人"接收该 Topic 的面板请求和留言；各 Task 可以由不同的主 agent 控制。各 skill 写的是 Claude Code 的工具；你是别的 agent 时，按下面"不是 Claude Code 时"换成你自己的做法，流程和规则不变。
 
 ### 不是 Claude Code 时
 
@@ -58,16 +58,16 @@ Codex 不可用时由你接管，是这条分工的例外，按各 skill 的降�
 
 ## Topic 与面板请求
 
-Topic 是一个问题或目标，Task 是其中一次 skill 工作（`research`、`review`、`dev`、`fix`、`test`、`retro`）。Task 先是草稿，启动后绑定一个运行目录；dev 在运行内拆出的 `T1`、`T2` 等任务卡仍记在该运行的 `state.json.tasks`。Topic 的记录在 `$ROOT/.cc-dispatch/topics/<id>/`：`topic.json` 记 Task 和请求，`backlog.json` 记待细化条目，`summary.md` 记各 Task 的结论。
+Topic 是一个问题或目标，Task 是其中一次 skill 工作（`research`、`review`、`dev`、`fix`、`test`、`retro`）。Task 先是草稿，启动后绑定一个运行目录；dev 在运行内拆出的 `T1`、`T2` 等任务卡仍记在该运行的 `state.json.tasks`。Topic 的记录在 `$ROOT/.cc-dispatch/topics/<id>/`：`topic.json` 记负责人、Task 和请求，`backlog.json` 记待细化条目，`summary.md` 记各 Task 的结论。换负责人记在 `owner_changes`（前任、接手者、时间和原因 `takeover|new_tab|task_takeover`）；交接整理记在 `owner_notes`，导入来源记在 `imported`。
 
 **准备时绑定**：建好 `$RD` 后、摸底或派出子 agent 前，调用一次 `python3 $HD topic start --run "$RD"`。运行目录的实际路径必须是 `$ROOT/.cc-dispatch/<运行目录名>`，识别已有绑定时也核对这个路径。把收到的 `--topic`、`--task`、`--request`、`--parent` 及其值原样追加，未收到的参数不传；三者都没收到时先按下面「归到哪个 Topic」选；没有 `--task` 时加 `--title "<本次问题>"`。
 
-绑定成功后，先运行一次 `python3 $HD topic peers --run "$RD"`，发现同仓库未归档、未删除的 Topic 及其负责人、Task、结论与产物；`topic list` 仍只用于从本终端名下选择 Topic。涉及其他 Topic 时按下面「跨 Topic 协同」处理。
+绑定成功后，先运行一次 `python3 $HD topic peers --run "$RD"`，发现同仓库未归档、未删除的 Topic 及其负责人、Task、结论与产物；`topic list` 用于选择本终端负责或标为“可接手”的 Topic。涉及其他 Topic 时按下面「跨 Topic 协同」处理。
 
 - 带 `--topic <id> --task <tid> [--request <rid>]`：核对请求、Task 的 kind 与运行目录类型，再绑定。成功输出 `TOPIC=`、`TASK=`、`DETAIL=`；`DETAIL` 是 JSON 编码的 Task 说明，按 JSON 解码后作为本次需求（Task 附带了导入的讨论时，末尾列出这些文件，开始前先读完，作为背景与上下文），照常保留对应 skill 的范围核对和用户确认点（含 dev 派卡前的确认）。
 - 只有 `--parent <父运行目录>` 时，父运行的控制终端、Topic 负责人或用户可在同一 Topic 启动子运行。新 Task 的 `parent_task` 指向父 Task。
 - 只有 `--topic <id>` 时，由 Topic 负责人或用户在该 Topic 建新 Task 并绑定。用户在 herdr 外创建 Topic 时可用 `--owner` 指定负责人。Topic 尚无负责人时，首个在 herdr 中成功启动工作的终端成为负责人。
-- **归到哪个 Topic**：`--topic`、`--task`、`--parent` 都没收到（用户直接手动启动 skill）时，先运行 `python3 $HD topic list`，列出本终端名下未归档的 Topic 及其 Task（`TOPIC <id>\t<标题>`，下面每行 `<task>\t<kind>\t<运行目录>\t<标题>\t<结论>`）。本次对象来自其中某个 Topic 时（例如要审查的提交、要修的问题、要测的改动出自该 Topic 某个 Task 的运行），带 `--topic <id>` 启动；拿不准就看那几个运行目录里的产物再定。都对不上才新建。开场跟用户说一句归到了哪个 Topic（或新建了 Topic）。
+- **归到哪个 Topic**：`--topic`、`--task`、`--parent` 都没收到（用户直接手动启动 skill）时，先运行 `python3 $HD topic list`，列出本终端负责的 Topic，以及负责人不在的其他 Topic；归档和删除中的 Topic 不列出。每个 `TOPIC <id>\t<标题>` 后跟各 Task 的 `<task>\t<kind>\t<运行目录或 ->\t<标题>[\t<结论>]`，最后 `TOPICS=<n>` 是列出的 Topic 数。其他 Topic 的标题行末带 `\t可接手`；原负责人还有未完成 Task 时带 `\t可接手（先交接 k2,k3）`。本次对象来自其中某个 Topic 时（例如要审查的提交、要修的问题、要测的改动出自该 Topic 某个 Task 的运行），带 `--topic <id>` 启动；选中“可接手”的 Topic 时，先按「接手 Topic」运行 `topic takeover`，有遗留 Task 时先在面板交接这些 Task。拿不准就看那几个运行目录里的产物再定，都对不上才新建。开场跟用户说一句归到了哪个 Topic（或新建了 Topic）。
 - 没有 `--topic`、`--task`、`--parent`：自动新建 Topic 和 Task，标题用 `--title`，kind 默认取运行目录类型。只想先建 Topic、不启动运行时，才用 `python3 $HD topic init --title "<目标>" [--owner <终端地址>]`，记下 `TOPIC=`。
 - 拒绝时输出 `FAILURE=<代码>`、退出码 3。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TOPIC_STOPPING`、`TASK_TAKEN`、`KIND_MISMATCH`、`TOPIC_ARCHIVED` 或 `TOPIC_DELETING` 就停下，把代码与说明告诉用户，不派发、不另建 Topic 绕过。对同一 `$RD` 重试时仍传原参数。若运行已绑定，其控制终端也可只带 `--run "$RD"` 重试，恢复 `state.json` 中的绑定。
 - Topic 命令遇到 `NOT_OWNER` 时，核对本运行的 Topic 绑定和当前负责人；需要修改别人的 Topic 时，用下面的 `topic approval-request` 提交修改申请，等待用户在对方 Topic 的面板决定，结果以 notice 送回申请方。需要接手时走交接或接手流程，不改用对方的 `--run`，也不用 `--as-user` 冒充用户。消息回答或撤销遇到 `QUESTION_CLOSED` 时，按输出的 `STATE=` 和 `topic inbox --run "$RD" --all` 核对问题已回答、已撤销还是已作废，不重复回答或撤销；批量撤销中已列在 `WITHDRAWN=` 的项仍算成功。
@@ -76,7 +76,11 @@ Topic 是一个问题或目标，Task 是其中一次 skill 工作（`research`�
 
 **面板派发**：Claude Code 收到 `/cc-herdr-dispatch-<kind> --topic <id> --task <tid> --request <rid>`；其他 agent 收到 `按 cc-herdr-dispatch-<kind> skill 执行，参数：--topic <id> --task <tid> --request <rid>`。照常进入对应 skill 的准备步骤。research、review、retro 的这类命令是用户从面板发起的调用；主 agent 不自行调用这些高层或独立 skill。
 
-面板只向在线、状态为 `idle` 或 `done` 且当前识别出的 agent 与 Topic owner 一致的主 agent 投递；`idle` 的文本发送带 `--if idle`，`done` 因 hc 不支持相应条件而在检查后直接发送。派发还要求该主 agent 在仓库所有 Topic 中都没有已绑定、未完成且未终止的 Task，也没有已送达、未绑定且未撤销的派发请求；细化只要求空闲，可跳过被挡住的派发。Topic 暂停、终止中、归档或删除中时不投递；终止期间也拒绝启动和激活运行，到期的自动重试、`recover` 和移交也不再启动或唤醒子 agent；终止进程中途退出时，再终止一次即可收尾。终止后清除暂停记录，继续只恢复仍为暂停的运行。暂停时仍可撤销请求。Claude Code 提示行已有未发送文字时也不投递，细化消息中的标题换行与控制字符会替换为空格。`target=new_tab` 的请求由面板在新标签页启动，首条消息相同。主 agent 不用自己排队，也不为接请求改动 `wait`。已送达未确认的请求由用户在面板重发或改派。
+面板只向在线、状态为 `idle` 或 `done` 且当前程序与记录一致的负责人投递；`idle` 的文本发送带 `--if idle`，`done` 因 hc 不支持相应条件而在检查后直接发送。派发还要求该终端在仓库所有 Topic 中都没有由它控制的已绑定、未完成且未终止的 Task，也没有送到该终端后未绑定、未撤销的派发请求；细化只要求空闲，可跳过被挡住的派发。Topic 暂停、终止中、归档或删除中时不投递；终止期间也拒绝启动和激活运行，到期的自动重试、`recover` 和移交也不再启动或唤醒子 agent；终止进程中途退出时，再终止一次即可收尾。终止后清除暂停记录，继续只恢复仍为暂停的运行。暂停时仍可撤销请求。Claude Code 提示行已有未发送文字时也不投递，细化消息中的标题换行与控制字符会替换为空格。
+
+`target=new_tab` 的请求由面板在新标签页启动，首条消息相同。派发请求通过请求编号、agent、依赖和职责校验后，`topic start` 绑定时若负责人不在，且原负责人没有未完成 Task，新终端自动接任并输出 `OWNER=claimed`；原负责人有遗留 Task 时，新 Task 照常开工，负责人保持原样，输出 `OWNER_KEPT=<tid,...>`。遇到 `OWNER_KEPT`，向用户转述这些 Task，并建议先在面板交接后再换负责人。其他终端独立控制的 Task 由各自的主 agent 收尾。
+
+送达请求时同时记录 `delivered_at` 和 `delivered_to`（接收终端）。负责人更换后，尚未开工的 `target=owner` 派发请求、待细化请求会按新负责人重新投递，未确认留言也交给新负责人；历史消息的发送者保持原样，发给原申请终端的审批回执仍送原终端。旧请求已有 `delivered_at`、缺少 `delivered_to` 时，视为送给了当前负责人。负责人不用自己排队，也不为接请求改动 `wait`；同一负责人已送达未确认的请求由用户在面板重发或改派。
 
 **面板细化**：收到 `[cc-dispatch 面板] 请细化 Topic …` 时，读取消息指定的 `backlog.json` 条目，把它们拆成草稿。结合已有 Task、`topic peers` 的结论与产物，主动识别每个草稿要等谁、哪些 Task 要等它，并标记相应依赖和阻挡。每个草稿包含 `title`、`kind`，说明写在 `detail`；依赖写在 `depends_on` 数组，等待此草稿的 Task 写在 `blocks` 数组。将整批草稿组成 JSON 数组，用一次命令提交：
 
@@ -115,7 +119,7 @@ python3 $HD topic refined --topic <id> --ack <rid> --drafts '<JSON 数组或文�
 
 ## 跨 Topic 协同
 
-协同只在同一仓库内进行，由各 Topic 的主 agent 负责。准备阶段 `topic peers` 的结果包含负责人 `agent@终端`、在线状态、工作状态、关注标记，以及各 Task 的状态、结论与产物路径；也可以用 `python3 $HD topic peers --topic <id>` 或 `python3 $HD topic peers --repo "$ROOT"` 查看，后者不标关注关系。本次工作会碰到其他进行中 Topic 的文件、接口或结论时，先读对方的结论与产物，必要时留言告知或提问。
+协同只在同一仓库内进行，由各 Topic 的负责人处理。准备阶段 `topic peers` 的结果包含负责人 `agent@终端`、在线状态、工作状态、关注标记，以及各 Task 的状态、结论与产物路径；也可以用 `python3 $HD topic peers --topic <id>` 或 `python3 $HD topic peers --repo "$ROOT"` 查看，后者不标关注关系。本次工作会碰到其他进行中 Topic 的文件、接口或结论时，先读对方的结论与产物，必要时留言告知或提问。
 
 改动会影响其他 Topic（例如变更它依赖的接口、发现它的问题）时发 `note`，写清影响和产物路径；需要对方决定才能继续时发 `question`，写清问题和被挡住的工作。发出后照常 `wait` 或做其他工作，不轮询收件箱。没有其他工作可做时，等待消息提醒；问题没有超时或自动重发，确需重问时先撤销旧问题，再发新问题。
 
@@ -142,7 +146,7 @@ python3 $HD topic refined --topic <id> --ack <rid> --drafts '<JSON 数组或文�
 
 申请时即校验 `task` 的本地编号及 `depends`、`add_depends`、`remove_depends` 的引用格式，格式错误返回 `APPROVAL_INVALID`。执行时再核对目标是否存在、是否已绑定以及依赖是否成环。同一来源 Topic、Task、运行和终端重试相同操作与参数，即使 agent 显示名变化也会复用未决申请。面板以决定输出中的最后一条 `STATE=` 和最后一条 `FAILURE=` 判读执行结果。
 
-发送成功输出 `MESSAGE=`，回答输出 `ANSWERED=`，撤销输出 `WITHDRAWN=`，确认输出 `ACKED=`。正文限 4000 字符，长内容放产物并用 `--ref` 引用；`TEXT_TOO_LONG` 时缩短正文，`TEXT_EMPTY` 时补充说明。接收方不存在、已归档或删除中时分别拒绝为 `TOPIC_NOT_FOUND`、`TOPIC_ARCHIVED`、`TOPIC_DELETING`；核对接收方状态后再决定后续，不改投无关 Topic。主 agent 不能给本 Topic 发消息（`SELF_MESSAGE`）；面板可由用户向本 Topic 留言。主 agent 用本运行 `--run` 或自己负责的 `--topic` 操作，不带仅供用户身份使用的 `--as-user`。
+发送成功输出 `MESSAGE=`，回答输出 `ANSWERED=`，撤销输出 `WITHDRAWN=`，确认输出 `ACKED=`。正文限 4000 字符，长内容放产物并用 `--ref` 引用；`TEXT_TOO_LONG` 时缩短正文，`TEXT_EMPTY` 时补充说明。接收方不存在、已归档或删除中时分别拒绝为 `TOPIC_NOT_FOUND`、`TOPIC_ARCHIVED`、`TOPIC_DELETING`；核对接收方状态后再决定后续，不改投无关 Topic。负责人不能给本 Topic 发消息（`SELF_MESSAGE`）；面板可由用户向本 Topic 留言。主 agent 用本运行 `--run` 或自己负责的 `--topic` 操作，不带仅供用户身份使用的 `--as-user`。
 
 需要持续获知另一个 Topic 的进展时，用 `python3 $HD topic follow --run "$RD" --target <topic>` 关注；解除时在同一命令后加 `--remove`。关注是单向的，对方任一 Task 首次完成、放弃或终止会发 notice，不会建立派发依赖；需要阻挡派发时按「Task 依赖」写引用。对方删除后可解除仍保留的关注项。
 
@@ -253,6 +257,44 @@ python3 $HD handover --run $RD --call <调用名> [--to codex|claude|agy] [--why
 3. 向用户复述现状：需求、已完成、进行中、下一步，以及你打算怎么做。用户确认之前不派发、不 `send`、不合并、不清理。
 4. 用户确认后，先 `collect`，再照常 `wait`，按本文件继续。
 
+运行级 `adopt` 或 `takeover` 接手 Task 时，若前任也是 Topic 负责人，除本 Task 外没有由它控制的其他未完成 Task 才一并换负责人；前任负责人还有其他未完成 Task 时，只交接这个 Task，并输出 `OWNER_KEPT=<tid,...>`。读到它时向用户说明负责人保持原样，先在面板交接列出的 Task，再按下面「接手 Topic」处理。
+
+## 接手 Topic（新的负责人）
+
+用户决定换负责人时，在你自己的 herdr 终端运行：
+
+```bash
+python3 $HD topic takeover --topic <id> [--force] [--repo "$ROOT"]
+```
+
+原负责人仍在线时，按用户的交接决定带 `--force`；面板“换负责人”生成的提示已包含这个决定，照其中命令执行。负责人状态按记录的确切终端和程序判断：终端不存在、退出、退回 shell 或换成其他程序都是 `absent`；`idle`、`done` 是 `idle`，`working`、`blocked`、`error` 是 `busy`，其余是 `online`。暂停中的 Topic 可以换负责人，暂停状态保留；原负责人控制的未完成 Task（含暂停、交接中和无法确定控制者的 Task）要先在面板交接，`--force` 也不能绕过。
+
+成功输出 `TAKEOVER=adopted`；本终端已经是负责人时输出 `TAKEOVER=self`。之后每行 `READ=<路径>` 给出一份必读文件，依次是原负责人的 `owner_notes.file`（如有）、`imported.file`（如有）、Topic 的 `summary.md`。`PENDING_REQUESTS=<n>` 是待投递的请求数，`UNACKED_MESSAGES=<n>` 是未确认的消息与答案数。整理记录仍为 `requested` 时另有 `NOTES_PENDING=<file>`：先等说明写完或问用户是否直接接手；用户已选择“不等了，直接交接”时先读已存在的文件，缺的说明之后补齐。
+
+读完 `READ` 清单后，先运行 `python3 $HD topic peers --topic <id> [--repo "$ROOT"]`，了解各 Task 的结论、已完成、遗留和产物，再对其中每个运行执行 `python3 $HD ask --list --run <运行目录>`，查看未答待决项。向用户复述背景、当前方案、已定决定和遗留问题，再问下一步做什么。缺代码或制品时向用户要，先用已有讨论和结论完成接手，不因此停下。
+
+拒绝时输出 `FAILURE=<代码>`、退出码 3：
+
+| FAILURE | 处理 |
+|---|---|
+| `NOT_IN_HERDR` | 在新负责人的 herdr 终端运行，确保 `HC_TERMINAL_ID` 有值。 |
+| `OWNER_HAS_ACTIVE_TASKS` | 逐行读取 `BLOCKING_TASK=<tid>\t<run>\t<标题>`，先在面板交接这些 Task，再重试；`--force` 不能绕过。 |
+| `OWNER_LIVE` | 原负责人仍在线，向用户说明；用户决定直接交接后加 `--force`。 |
+| `TOPIC_ARCHIVED` | 请用户先取消归档，再接手。 |
+| `TOPIC_STOPPING` | 等终止结束后再接手。 |
+| `TOPIC_DELETING` | 向用户说明 Topic 正在删除。 |
+| `TOPIC_NOT_FOUND` | 用 `topic list` 核对仓库和 Topic id。 |
+
+**交接前整理讨论**：用户或面板可运行 `python3 $HD topic notes --topic <id> --request [--repo "$ROOT"]`；用户身份是没有 `HC_TERMINAL_ID`，或显式带 `--as-user`。agent 自行发起 `--request` 会收到 `FAILURE=NOT_OWNER`，把整理需求交给用户或面板发起。负责人空闲、输入框可投递且没有未完成 Task 时，成功输出 `NOTES=<file>`、`STATE=requested`，记录 `owner_notes`，并把整理指令直接送给原负责人。整理稿放在 Topic 的 `notes/` 下，包含背景与约束、当前完整方案、每轮拍板的决定、否掉的做法、未定问题和各 Task 的要点；不写终端、空间编号或密钥。
+
+收到整理指令的负责人把说明写到 `NOTES` 路径后，在当前负责人终端运行：
+
+```bash
+python3 $HD topic notes --topic <id> --ready [--repo "$ROOT"]
+```
+
+文件存在且非空时输出 `NOTES=<file>`、`STATE=ready`。文件缺失或为空返回 `FAILURE=NOTES_MISSING`，补齐后再确认；没有 `requested` 记录返回 `FAILURE=NOTES_NOT_REQUESTED`，核对整理请求；身份不符返回 `FAILURE=NOT_OWNER`，由当前负责人完成确认。`--request` 条件不满足时返回 `FAILURE=NOTES_UNAVAILABLE`，并带 `REASON=offline|busy|draft|agent|tasks`，分别表示负责人不在、忙、输入框有草稿、程序不符、还有未完成 Task。Topic 不存在、已归档、终止中或删除中时按上表的对应代码处理。换负责人成功后清除 `owner_notes` 准备记录，接手者仍按本次输出的 `READ` 读取说明文件。
+
 ## 接手运行（新的主 agent）
 
 原来的主 agent 已经不在了（终端被关、程序退出、herdr 或机器重启），或者用户在新会话里说"接着之前的运行""续上中断的卡片"时，你来接手。前后两个主 agent 是什么程序都可以（Claude Code、Codex 或别的能加载这套 skill 的 agent），做法一样。卡片和进度都在运行目录里（`state.json`、`log.md`、`agents/`），面板读的也是这些文件，接手后不需要另外同步面板。
@@ -271,8 +313,26 @@ python3 $HD handover --run $RD --call <调用名> [--to codex|claude|agy] [--why
    - `TAKEOVER=self`：这个运行本来就是你这个终端派发的（主 agent 在原终端里重启了），不用接手，照常继续。
    - `TAKEOVER=refused MAIN=live`：原主 agent 还开着（`MAIN_TERMINAL=`）。不要自己抢过来：告诉用户，然后停下。用户可以在原 agent 那里说"准备交接"（它按上面"主 agent 交接"交出来后你再运行 `takeover`），或关掉它，或明确同意你直接接手，这时加 `--force`。
    - `RUN_STOPPING`：运行正在终止，等它结束再接手。
+   - `OWNER_KEPT=<tid,...>`：运行已经接手，但前任负责人还有列出的其他未完成 Task，Topic 负责人保持原样；向用户说明并先在面板交接这些 Task。
 3. **复述并等确认**：读运行目录里的 `state.json`、`log.md`（有的话）和 `handoff.md`，再运行一次 `python3 $HD collect --run <运行目录>`。用几句话告诉用户：要做什么、做到哪（卡片进度）、哪些子 agent 在跑或已重开、哪些卡等用户决定、你打算的下一步。用户确认之前不派发、不 `send`、不合并、不清理。
 4. **继续**：运行是暂停的（`RUN_CONTROL=paused`）就 `python3 $HD resume --run <运行目录>`；是 `stopped` 就按用户的决定继续或收尾，继续时同样先 `resume`。然后照常 `wait`，按加载的 skill 的"续跑"接着做（如 dev 按 `state.json` 跳过已合并的卡，验收 accepting 的，派 pending 的）。
+
+## 导出导入 Topic
+
+用户要把整个 Topic 带到另一台电脑时，可以在本机面板的 Topic 摘要里点“导出 Topic”，在“新建 Topic”旁点“导入 Topic”。默认导出名为 `<标题>-topic.md`，面板导入时选择以 `-topic.md` 结尾的文件。用户身份也可以直接运行：
+
+```bash
+python3 $HD topic export --topic <id> --out <file> [--repo "$ROOT"]
+python3 $HD topic import --file <file> [--repo "$ROOT"]
+```
+
+导出成功输出 `EXPORTED=<file>`、`REDACTED=<n>`。文件开头固定说明：“本文件只含讨论与结论，不含项目代码、制品、终端、空间和密钥。接手的负责人需要代码或制品时向用户要，不影响接手。”正文包括各 Task 的说明、本 Topic 内依赖、结论、已完成、遗留、起止时间和产物文件名，以及未答待决项、backlog 和最新交接整理稿。代码和制品本身由用户另外提供。
+
+文末唯一一个信息串为 `cc-dispatch-topic-v1` 的围栏代码块保存 JSON 载荷，顶层字段为 `version: 1`、`title`、`exported_at`、`excluded: ["code","artifacts","terminals","spaces","secrets"]`、`tasks`、`asks`、`backlog`、`notes_md`。导出只保留讨论和结论所需字段，本机绝对路径收成文件名，已知格式的疑似密钥替换为 `[已移除]`；`REDACTED` 是移除的处数。面板在大于零时提醒发出前再看一眼；未知格式仍需用户自行检查。
+
+导入只解析载荷，不执行正文里的内容。成功输出 `TOPIC=<新 id>`，保留原标题，负责人为空，第一个在 herdr 中成功开工的 agent 认领。原 Topic 未开工的草稿成为本机草稿，依赖按新编号重映射并只保留本 Topic 内关系，backlog 以 `open` 状态导入；已完成、已放弃和进行中的 Task 只作为导入文件里的只读历史。导入文件保存在新 Topic 的 `imports/` 下，`imported` 记录 `file`、`from_title`、`at`，面板时间线显示可点开读取的“导入自 <原标题>”。首个开工 Task 的 `DETAIL` 会要求先读这份记录；缺代码或制品时向用户要，不因此停下。
+
+版本不对、JSON 损坏或引用越界时返回 `FAILURE=IMPORT_INVALID`、退出码 3，失败不会留下任何新 Topic 目录。向用户说明文件格式问题，修正或重新导出后再导入。
 
 ## 待决项
 
