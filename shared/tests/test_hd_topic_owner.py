@@ -1,0 +1,564 @@
+"""Topic owner transitions use temporary repositories and fake hc terminals."""
+import contextlib
+import io
+import json
+import os
+import shutil
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from test_hd_dispatch import Env, HD, module
+
+
+class TopicOwner(unittest.TestCase):
+    def setUp(self):
+        self.w = Env()
+        self.addCleanup(shutil.rmtree, self.w.root)
+        self.w.set_terminals({
+            "next": {"address": "t2", "status": "idle", "app": "codex", "argv": ["codex"]},
+            "other": {"address": "t3", "status": "idle", "app": "codex", "argv": ["codex"]},
+        })
+        env = mock.patch.dict(os.environ, self.w.env())
+        env.start()
+        self.addCleanup(env.stop)
+        self.hd = module()
+        nudge = mock.patch.object(self.hd, "nudge")
+        self.nudge = nudge.start()
+        self.addCleanup(nudge.stop)
+        self.topic = self.command("init", "--title", "Owner")["TOPIC"]
+        self.folder = self.hd.topic_dir(self.w.repo, self.topic)
+
+    def invoke(self, *args, code=0, **env):
+        output = io.StringIO()
+        with mock.patch.dict(os.environ, env), mock.patch.object(
+                sys, "argv", [str(HD), *map(str, args)]), contextlib.redirect_stdout(output):
+            try:
+                self.hd.main()
+                actual = 0
+            except SystemExit as error:
+                actual = error.code
+        self.assertEqual(actual, code, output.getvalue())
+        return output.getvalue()
+
+    def raw(self, name, *args, **env):
+        return self.invoke("topic", name, "--repo", self.w.repo, *args, **env)
+
+    def command(self, name, *args, **env):
+        return dict(line.split("=", 1) for line in self.raw(name, *args, **env).splitlines()
+                    if "=" in line and line.split("=", 1)[0].isupper())
+
+    def data(self):
+        return self.hd.load_topic(self.w.repo, self.topic)
+
+    def alter(self, **changes):
+        with self.hd.topic_lock(self.w.repo, self.topic):
+            data = self.data()
+            data.update(changes)
+            self.hd.save_topic(self.w.repo, self.topic, data)
+
+    def add_task(self, title="Task"):
+        return self.command("task-add", "--topic", self.topic, "--title", title, "--kind", "dev",
+                            HC_TERMINAL_ID=(self.data().get("owner") or {}).get("terminal") or "")["TASK"]
+
+    def stub_task(self, title="Task", controller="t1", state="running", **fields):
+        tid = self.add_task(title)
+        run = self.w.repo / ".cc-dispatch" / f"dev-{tid}"
+        run.mkdir()
+        self.hd.write_json(run / "control.json", {"state": state, "owner": controller})
+        with self.hd.topic_lock(self.w.repo, self.topic):
+            data = self.data()
+            data["tasks"][tid].update(run=run.name, **fields)
+            self.hd.save_topic(self.w.repo, self.topic, data)
+        return tid, run
+
+    def request_task(self, target="owner", agent=None):
+        tid = self.add_task()
+        flags = ["--agent", agent] if agent else []
+        request = self.command("request", "--topic", self.topic, "--task", tid,
+                               "--target", target, *flags,
+                               HC_TERMINAL_ID=(self.data().get("owner") or {}).get("terminal") or "")
+        return tid, request["REQUEST"]
+
+    def request_refine(self):
+        items = [self.command("backlog-add", "--topic", self.topic, "--text", title)["ITEM"]
+                 for title in ("First", "Second")]
+        rid = self.command("request", "--topic", self.topic, "--items", ",".join(items))["REQUEST"]
+        return items, rid
+
+    def takeover(self, *args, **env):
+        env.setdefault("HC_TERMINAL_ID", "t2")
+        return self.command("takeover", "--topic", self.topic, *args, **env)
+
+    def absent(self):
+        self.w.patch("parent", argv=["zsh"], app="claude-code")
+
+    def start(self, tid, request=None, run=None, **env):
+        run = run or self.w.run_dir
+        flags = ["--request", request] if request else []
+        return self.command("start", "--run", run, "--topic", self.topic, "--task", tid, *flags, **env)
+
+    def test_presence_uses_exact_terminal_and_actual_program(self):
+        owner = self.data()["owner"]
+        self.assertEqual(self.hd.owner_presence(None), "absent")
+        self.w.patch("parent", address="t9")
+        self.assertEqual(self.hd.owner_presence(owner), "absent")
+        for changes in ({"address": "t1", "state": "finished"},
+                        {"state": "live", "argv": ["zsh"]},
+                        {"argv": ["vim"]}, {"argv": ["codex"]}):
+            with self.subTest(changes=changes):
+                self.w.patch("parent", **changes)
+                self.assertEqual(self.hd.owner_presence(owner), "absent")
+
+    def test_presence_maps_status_strings_and_objects(self):
+        owner = {"terminal": "t2", "agent": "codex"}
+        for status, expected in (("idle", "idle"), ("done", "idle"), ("working", "busy"),
+                                 ("blocked", "busy"), ("error", "busy"), ("unknown", "online"),
+                                 (None, "online")):
+            for wrapped in (False, True):
+                info = {"state": "live", "foreground": {"argv": ["codex"]},
+                        "status": {"state": status, "app": "codex"} if wrapped else status}
+                with self.subTest(status=status, wrapped=wrapped), mock.patch.object(
+                        self.hd, "hc_json", return_value=info):
+                    self.assertEqual(self.hd.owner_presence(owner), expected)
+
+    def test_unfinished_includes_unknown_paused_and_handoff_but_not_other_controllers(self):
+        expected = []
+        for state in ("running", "paused", "handoff"):
+            tid, run = self.stub_task(state, state=state)
+            expected.append((tid, str(run), state))
+        tid, run = self.stub_task("Unknown", controller=None)
+        expected.append((tid, str(run), "Unknown"))
+        self.stub_task("Independent", controller="t3")
+        for fields in ({"finished_at": 0}, {"abandoned_at": 0}):
+            self.stub_task("Ended", **fields)
+        self.stub_task("Stopped", state="stopped")
+        _, retired = self.stub_task("Retired")
+        self.hd.write_json(retired / "control.json", {"state": "running", "retired": {"at": 0}})
+        _, finished = self.stub_task("Finished")
+        self.hd.write_json(finished / "state.json", {"finished": 0})
+        self.add_task("Draft")
+        self.assertEqual(self.hd.owner_unfinished_tasks(self.w.repo, self.data(), "t1"),
+                         sorted(expected))
+
+    def test_unfinished_falls_back_to_newest_call_parent_and_preserves_missing_runs(self):
+        tid, run = self.stub_task(controller=None)
+        for name, parent, at in (("old", "t1", 1), ("new", "t3", 2)):
+            folder = run / "agents" / name
+            folder.mkdir(parents=True)
+            self.hd.write_json(folder / "meta.json", {"parent": parent, "started_at": at})
+        self.assertEqual(self.hd.owner_unfinished_tasks(self.w.repo, self.data(), "t1"), [])
+        self.assertEqual(self.hd.owner_unfinished_tasks(self.w.repo, self.data(), "t3")[0][0], tid)
+        shutil.rmtree(run)
+        self.assertEqual(self.hd.owner_unfinished_tasks(self.w.repo, self.data(), "t1"),
+                         [(tid, str(run), "Task")])
+
+    def test_finished_tasks_do_not_require_readable_old_call_metadata(self):
+        _, run = self.stub_task(finished_at=0, controller=None)
+        folder = run / "agents" / "old"
+        folder.mkdir(parents=True)
+        (folder / "meta.json").write_text("{damaged")
+        self.assertEqual(self.hd.owner_unfinished_tasks(self.w.repo, self.data(), "t1"), [])
+        self.absent()
+        self.assertEqual(self.takeover()["TAKEOVER"], "adopted")
+
+    def test_owner_change_appends_small_snapshots_and_clears_notes_without_io(self):
+        data = self.data()
+        old = dict(data["owner"])
+        data["owner_notes"] = {"file": "old.md", "at": 1, "state": "ready"}
+        data["owner_changes"] = [{"previous": True}]
+        with mock.patch.object(self.hd.time, "time", return_value=42.25):
+            self.hd.set_topic_owner(data, {"agent": "codex", "terminal": "t2", "session": "secret"},
+                                    "takeover")
+        self.assertEqual(data["owner_changes"], [{"previous": True}, {
+            "from": {"agent": "claude", "terminal": "t1"},
+            "to": {"agent": "codex", "terminal": "t2"}, "at": 42.25, "why": "takeover"}])
+        self.assertNotIn("owner_notes", data)
+        self.assertEqual(self.data()["owner"], old)
+        self.nudge.assert_not_called()
+
+    def test_busy_follows_controller_across_topics_and_ignores_unknown_controller(self):
+        _, run = self.stub_task(controller="t2")
+        self.assertTrue(self.hd.topic_owner_busy(self.w.repo, "t2"))
+        self.assertFalse(self.hd.topic_owner_busy(self.w.repo, "t1"))
+        self.assertFalse(self.hd.topic_owner_busy(self.w.repo, None))
+        self.hd.write_json(run / "control.json", {"state": "paused"})
+        self.assertFalse(self.hd.topic_owner_busy(self.w.repo, "t1"))
+        self.assertFalse(self.hd.topic_owner_busy(self.w.repo, "t2"))
+
+    def test_dispatch_redelivers_after_owner_change_and_frees_old_and_new_owner(self):
+        tid, rid = self.request_task()
+        self.w.patch("parent", status="idle", screen="\u276f ")
+        self.assertEqual(self.command("deliver")["DELIVERED"], f"{self.topic}:{rid}")
+        receipt = self.data()["tasks"][tid]["request"]
+        self.assertEqual(receipt["delivered_to"], "t1")
+        self.assertTrue(self.hd.topic_owner_busy(self.w.repo, "t1"))
+        self.assertEqual(self.takeover("--force")["PENDING_REQUESTS"], "1")
+        self.assertEqual(self.data()["tasks"][tid]["request"], receipt)
+        self.assertFalse(self.hd.topic_owner_busy(self.w.repo, "t1"))
+        self.assertFalse(self.hd.topic_owner_busy(self.w.repo, "t2"))
+        self.assertEqual(self.command("deliver")["DELIVERED"], f"{self.topic}:{rid}")
+        self.assertEqual(self.data()["tasks"][tid]["request"]["delivered_to"], "t2")
+        self.assertTrue(self.hd.topic_owner_busy(self.w.repo, "t2"))
+        self.assertFalse(self.hd.topic_owner_busy(self.w.repo, "t1"))
+        self.assertEqual(self.command("deliver")["DELIVERED"], "")
+
+    def test_refinement_group_redelivers_all_items_without_rewriting_backlog_on_switch(self):
+        items, rid = self.request_refine()
+        self.w.patch("parent", status="done", screen="\u276f ")
+        self.assertEqual(self.command("deliver")["DELIVERED"], f"{self.topic}:{rid}")
+        path = self.folder / "backlog.json"
+        previous = path.read_bytes()
+        self.assertEqual(self.takeover("--force")["PENDING_REQUESTS"], "1")
+        self.assertEqual(path.read_bytes(), previous)
+        self.assertFalse(self.hd.topic_owner_busy(self.w.repo, "t1"))
+        self.assertFalse(self.hd.topic_owner_busy(self.w.repo, "t2"))
+        self.assertEqual(self.command("deliver")["DELIVERED"], f"{self.topic}:{rid}")
+        saved = self.hd.load_backlog(self.w.repo, self.topic)["items"]
+        self.assertEqual([item["id"] for item in saved], items)
+        self.assertTrue(all(item["request"]["delivered_to"] == "t2" for item in saved))
+        self.assertEqual(self.command("deliver")["DELIVERED"], "")
+
+    def test_legacy_delivered_requests_are_not_replayed_after_switch(self):
+        tid, _ = self.request_task()
+        self.request_refine()
+        data = self.data()
+        data["tasks"][tid]["request"]["delivered_at"] = 0
+        self.hd.save_topic(self.w.repo, self.topic, data)
+        backlog = self.hd.load_backlog(self.w.repo, self.topic)
+        for item in backlog["items"]:
+            item["request"]["delivered_at"] = 0
+        self.hd.save_backlog(self.w.repo, self.topic, backlog)
+        self.assertEqual(self.takeover("--force")["PENDING_REQUESTS"], "0")
+        self.assertEqual(self.command("deliver")["DELIVERED"], "")
+        self.assertFalse(self.hd.topic_owner_busy(self.w.repo, "t1"))
+        self.assertTrue(self.hd.topic_owner_busy(self.w.repo, "t2"))
+
+    def test_new_tab_requests_are_never_delivered_or_counted_busy_for_owner(self):
+        tid, _ = self.request_task("new_tab", "codex")
+        data = self.data()
+        data["tasks"][tid]["request"].update(delivered_at=0, delivered_to="t1")
+        self.hd.save_topic(self.w.repo, self.topic, data)
+        self.assertFalse(self.hd.topic_owner_busy(self.w.repo, "t1"))
+        self.assertEqual(self.takeover("--force")["PENDING_REQUESTS"], "0")
+
+    def test_takeover_requires_herdr_and_refuses_live_owner_without_force(self):
+        before = self.data()
+        self.assertEqual(self.takeover(HC_TERMINAL_ID="", code=3)["FAILURE"], "NOT_IN_HERDR")
+        self.assertEqual(self.takeover(code=3)["FAILURE"], "OWNER_LIVE")
+        self.assertEqual(self.data(), before)
+        self.assertEqual(self.takeover("--force")["TAKEOVER"], "adopted")
+        self.assertEqual(self.data()["owner"]["terminal"], "t2")
+        self.assertEqual(self.data()["owner_changes"][-1]["why"], "takeover")
+        self.nudge.assert_called_once_with(self.w.repo)
+
+    def test_takeover_self_preserves_notes_and_history_even_with_unfinished_task(self):
+        self.stub_task()
+        notes = {"file": str(self.folder / "notes" / "pending.md"), "at": 0, "state": "requested"}
+        self.alter(owner_notes=notes)
+        before = self.data()
+        result = self.takeover(HC_TERMINAL_ID="t1")
+        self.assertEqual((result["TAKEOVER"], result["NOTES_PENDING"]), ("self", notes["file"]))
+        self.assertEqual(self.data(), before)
+        self.nudge.assert_not_called()
+
+    def test_takeover_blocks_all_old_owners_unfinished_tasks_even_with_force(self):
+        tasks = [self.stub_task(state, state=state) for state in ("running", "paused", "handoff")]
+        tasks.append(self.stub_task("Unknown", controller=None))
+        self.stub_task("Independent", controller="t3")
+        self.absent()
+        before = self.data()
+        for flags in ((), ("--force",)):
+            output = self.raw("takeover", "--topic", self.topic, *flags,
+                              HC_TERMINAL_ID="t2", code=3)
+            self.assertIn("FAILURE=OWNER_HAS_ACTIVE_TASKS", output)
+            blocking = [line for line in output.splitlines() if line.startswith("BLOCKING_TASK=")]
+            self.assertEqual([line.split("=", 1)[1].split("\t")[:2] for line in blocking],
+                             [[tid, str(run)] for tid, run in sorted(tasks)])
+            self.assertLess(output.index("BLOCKING_TASK="), output.index("FAILURE="))
+        self.assertEqual(self.data(), before)
+
+    def test_takeover_refuses_lifecycle_markers_and_missing_topics(self):
+        for field, failure in (("archived", "TOPIC_ARCHIVED"), ("stopping_at", "TOPIC_STOPPING"),
+                               ("deleting", "TOPIC_DELETING")):
+            with self.subTest(field=field):
+                self.alter(**{field: 0})
+                self.assertEqual(self.takeover("--force", code=3)["FAILURE"], failure)
+                self.alter(**{field: None})
+        result = self.command("takeover", "--topic", "missing", "--force",
+                              HC_TERMINAL_ID="t2", code=3)
+        self.assertEqual(result["FAILURE"], "TOPIC_NOT_FOUND")
+
+    def test_takeover_preserves_pause_and_independent_tasks(self):
+        tid, run = self.stub_task(controller="t3", state="paused")
+        self.alter(paused_at=0, paused_runs=[run.name])
+        self.absent()
+        self.assertEqual(self.takeover()["TAKEOVER"], "adopted")
+        data = self.data()
+        self.assertEqual((data["paused_at"], data["paused_runs"]), (0, [run.name]))
+        self.assertEqual(data["tasks"][tid]["run"], run.name)
+        self.assertEqual(self.hd.control(run)["owner"], "t3")
+
+    def test_takeover_reads_notes_import_summary_and_counts_requests_and_unacked_messages(self):
+        self.request_task()
+        self.request_refine()
+        notes = {"file": str(self.folder / "notes" / "pending.md"), "at": 1, "state": "requested"}
+        imported = {"file": str(self.folder / "imports" / "old.md"), "from_title": "Old", "at": 1}
+        self.alter(owner_notes=notes, imported=imported)
+        messages = self.hd.load_messages(self.w.repo, self.topic)
+        for field in (None, "acked_at", "withdrawn_at", "dropped"):
+            item = self.hd.new_message(self.topic, {"terminal": "t1"}, "note", "Snapshot", [])
+            if field:
+                item[field] = 0
+            messages["items"].append(item)
+        self.hd.save_messages(self.w.repo, self.topic, messages)
+        other = self.command("init", "--title", "Other", HC_TERMINAL_ID="t3")["TOPIC"]
+        external = self.hd.load_messages(self.w.repo, other)
+        question = self.hd.new_message(other, {"topic": self.topic, "terminal": "t1"},
+                                       "question", "Question", [])
+        question["answer"] = {"text": "Answer", "at": 0, "acked_at": None}
+        external["items"].append(question)
+        self.hd.save_messages(self.w.repo, other, external)
+        previous = (self.hd.MSG_DIR(self.w.repo) / f"{self.topic}.json").read_bytes()
+        output = self.raw("takeover", "--topic", self.topic, "--force", HC_TERMINAL_ID="t2")
+        reads = [line.removeprefix("READ=") for line in output.splitlines() if line.startswith("READ=")]
+        self.assertEqual(reads, [notes["file"], imported["file"], str(self.folder / "summary.md")])
+        self.assertIn("PENDING_REQUESTS=2", output)
+        self.assertIn("UNACKED_MESSAGES=2", output)
+        self.assertIn("NOTES_PENDING=" + notes["file"], output)
+        self.assertNotIn("owner_notes", self.data())
+        self.assertEqual((self.hd.MSG_DIR(self.w.repo) / f"{self.topic}.json").read_bytes(), previous)
+
+    def test_new_tab_claims_absent_owner_after_validation_and_retry_is_idempotent(self):
+        tid, rid = self.request_task("new_tab", "codex")
+        self.alter(owner_notes={"file": "old.md", "at": 0, "state": "ready"})
+        self.absent()
+        result = self.start(tid, rid, HC_TERMINAL_ID="t2", CODEX_THREAD_ID="new-session")
+        self.assertEqual(result["OWNER"], "claimed")
+        data = self.data()
+        self.assertEqual((data["owner"]["terminal"], data["owner"]["session"]), ("t2", "new-session"))
+        self.assertEqual(data["owner_changes"][-1]["why"], "new_tab")
+        self.assertNotIn("owner_notes", data)
+        self.assertEqual(self.hd.control(self.w.run_dir)["owner"], "t2")
+        self.assertEqual(data["tasks"][tid]["consumed_request"], rid)
+        self.start(tid, rid, HC_TERMINAL_ID="t2", CODEX_THREAD_ID="new-session")
+        self.assertEqual(self.data()["owner_changes"], data["owner_changes"])
+        self.nudge.assert_called_once_with(self.w.repo)
+
+    def test_new_tab_starts_without_claiming_when_old_owner_has_paused_handoff_or_unknown_tasks(self):
+        blockers = [self.stub_task(state=state)[0] for state in ("paused", "handoff")]
+        blockers.append(self.stub_task(controller=None)[0])
+        tid, rid = self.request_task("new_tab", "codex")
+        owner = self.data()["owner"]
+        self.absent()
+        result = self.start(tid, rid, HC_TERMINAL_ID="t2")
+        self.assertEqual(result["OWNER_KEPT"], ",".join(blockers))
+        self.assertNotIn("OWNER", result)
+        self.assertEqual(self.data()["owner"], owner)
+        self.assertEqual(self.data()["tasks"][tid]["run"], self.w.run_dir.name)
+        self.nudge.assert_not_called()
+
+    def test_new_tab_does_not_replace_a_live_owner(self):
+        tid, rid = self.request_task("new_tab", "codex")
+        owner = self.data()["owner"]
+        result = self.start(tid, rid, HC_TERMINAL_ID="t2")
+        self.assertNotIn("OWNER", result)
+        self.assertNotIn("OWNER_KEPT", result)
+        self.assertEqual(self.data()["owner"], owner)
+        self.assertFalse(self.hd.topic_owner_busy(self.w.repo, "t1"))
+        self.assertTrue(self.hd.topic_owner_busy(self.w.repo, "t2"))
+
+    def test_new_tab_claim_keeps_independent_tasks_with_their_original_controller(self):
+        independent, run = self.stub_task(controller="t3")
+        self.hd.write_json(run / "control.json", {
+            "state": "running", "owner": "t3", "adopted": {"from": "t9"}})
+        tid, rid = self.request_task("new_tab", "codex")
+        self.absent()
+        self.assertEqual(self.start(tid, rid, HC_TERMINAL_ID="t2")["OWNER"], "claimed")
+        self.assertEqual(self.data()["tasks"][independent]["run"], run.name)
+        self.assertEqual(self.hd.control(run)["owner"], "t3")
+        self.assertTrue(self.hd.topic_deliverable(self.w.repo, self.topic)[0])
+
+    def test_pending_dependencies_prevent_new_tab_from_claiming_topic(self):
+        upstream, _ = self.stub_task()
+        tid, rid = self.request_task("new_tab", "codex")
+        data = self.data()
+        data["tasks"][tid]["depends_on"] = [upstream]
+        self.hd.save_topic(self.w.repo, self.topic, data)
+        self.absent()
+        result = self.start(tid, rid, HC_TERMINAL_ID="t2", code=3)
+        self.assertEqual(result["FAILURE"], "DEPENDS_PENDING")
+        self.assertEqual(self.data(), data)
+
+    def test_invalid_new_tab_start_cannot_claim_topic(self):
+        tid, rid = self.request_task("new_tab", "codex")
+        self.absent()
+        before = self.data()
+        for request, terminal, run, failure in (
+                ("stale", "t2", self.w.run_dir, "REQUEST_STALE"),
+                (rid, "t1", self.w.run_dir, "NOT_OWNER")):
+            result = self.start(tid, request, run, HC_TERMINAL_ID=terminal, code=3)
+            self.assertEqual(result["FAILURE"], failure)
+            self.assertEqual(self.data(), before)
+        wrong = self.w.repo / ".cc-dispatch" / "review-wrong"
+        wrong.mkdir()
+        self.assertEqual(self.start(tid, rid, wrong, HC_TERMINAL_ID="t2", code=3)["FAILURE"],
+                         "KIND_MISMATCH")
+        self.assertEqual(self.data(), before)
+
+    def test_first_claim_records_null_previous_owner(self):
+        self.alter(owner=None)
+        tid = self.add_task()
+        result = self.start(tid)
+        self.assertEqual(result["OWNER"], "claimed")
+        self.assertIsNone(self.data()["owner_changes"][-1]["from"])
+        self.assertEqual(self.data()["owner_changes"][-1]["to"], {"agent": "claude", "terminal": "t1"})
+
+    def test_independent_call_metadata_allows_delivery_while_handoff_still_blocks(self):
+        tid, run = self.stub_task(controller="t3")
+        folder = run / "agents" / "helper"
+        folder.mkdir(parents=True)
+        self.hd.write_json(folder / "meta.json", {"parent": "t3", "started_at": 1})
+        _, rid = self.request_task()
+        self.assertTrue(self.hd.topic_deliverable(self.w.repo, self.topic)[0])
+        self.w.patch("parent", status="idle", screen="\u276f ")
+        self.assertEqual(self.command("deliver")["DELIVERED"], f"{self.topic}:{rid}")
+        self.hd.write_json(run / "control.json", {"state": "handoff", "owner": "t3"})
+        self.assertFalse(self.hd.topic_deliverable(self.w.repo, self.topic)[0])
+        self.assertEqual(self.data()["tasks"][tid]["run"], run.name)
+
+    def test_control_only_owner_mismatch_still_blocks_transfer_window(self):
+        _, run = self.stub_task(controller="t3")
+        self.assertFalse(self.hd.topic_deliverable(self.w.repo, self.topic)[0])
+        self.hd.write_json(run / "control.json", {
+            "state": "running", "owner": "t3", "adopted": {"from": "t2"}})
+        self.assertTrue(self.hd.topic_deliverable(self.w.repo, self.topic)[0])
+
+    def adopt(self, with_other=False, action="adopt"):
+        tid = self.add_task("Moving")
+        self.start(tid)
+        blocking = self.stub_task("Still owned", state="paused")[0] if with_other else None
+        self.stub_task("Independent", controller="t3")
+        self.alter(owner_notes={"file": "previous.md", "at": 0, "state": "ready"})
+        if action == "adopt":
+            package_output = self.invoke("handoff", "--run", self.w.run_dir, "--no-notes")
+            package = next(line.split("=", 1)[1] for line in package_output.splitlines()
+                           if line.startswith("HANDOFF="))
+            flags = ["--from", package]
+        else:
+            flags = ["--force"]
+        output = self.invoke(action, "--run", self.w.run_dir, *flags, HC_TERMINAL_ID="t2")
+        self.assertEqual(self.hd.control(self.w.run_dir)["owner"], "t2")
+        return output, blocking
+
+    def test_adopt_switches_topic_owner_only_when_predecessor_has_no_other_tasks(self):
+        output, _ = self.adopt()
+        self.assertNotIn("OWNER_KEPT=", output)
+        self.assertEqual(self.data()["owner"]["terminal"], "t2")
+        self.assertEqual(self.data()["owner_changes"][-1]["why"], "task_takeover")
+        self.assertNotIn("owner_notes", self.data())
+        self.nudge.assert_called_once_with(self.w.repo)
+
+    def test_adopt_keeps_owner_and_notes_when_predecessor_has_other_unfinished_tasks(self):
+        output, blocking = self.adopt(with_other=True)
+        self.assertIn("OWNER_KEPT=" + blocking, output)
+        self.assertEqual(self.data()["owner"]["terminal"], "t1")
+        self.assertEqual(self.data()["owner_notes"]["file"], "previous.md")
+        self.assertNotIn("owner_changes", self.data())
+        self.nudge.assert_not_called()
+
+    def test_run_takeover_uses_the_same_other_task_guard(self):
+        output, blocking = self.adopt(with_other=True, action="takeover")
+        self.assertIn("OWNER_KEPT=" + blocking, output)
+        self.assertEqual(self.data()["owner"]["terminal"], "t1")
+
+    def notes_request(self, *args, **env):
+        env.setdefault("HC_TERMINAL_ID", "")
+        return self.command("notes", "--topic", self.topic, "--request", *args, **env)
+
+    def test_notes_request_sends_direct_instruction_and_owner_confirms_nonempty_file(self):
+        self.w.patch("parent", status="idle", screen="\u276f ")
+        result = self.notes_request()
+        path = Path(result["NOTES"])
+        self.assertEqual((result["STATE"], path.parent), ("requested", self.folder / "notes"))
+        self.assertTrue(path.is_absolute())
+        self.assertEqual(self.data()["owner_notes"]["file"], str(path))
+        message, = self.w.hc_state()["terminals"]["parent"]["sent"]
+        self.assertIn(str(path), message)
+        self.assertIn(f"topic notes --topic {self.topic} --ready", message)
+        self.assertEqual(self.hd.load_messages(self.w.repo, self.topic)["items"], [])
+        self.assertEqual(self.command("notes", "--topic", self.topic, "--ready", code=3)["FAILURE"],
+                         "NOTES_MISSING")
+        path.write_text(" \n")
+        self.assertEqual(self.command("notes", "--topic", self.topic, "--ready", code=3)["FAILURE"],
+                         "NOTES_MISSING")
+        path.write_text("Discussion and decisions.\n")
+        self.assertEqual(self.command("notes", "--topic", self.topic, "--ready")["STATE"], "ready")
+        self.assertEqual(self.data()["owner_notes"]["state"], "ready")
+
+    def test_notes_request_checks_user_identity_and_ready_checks_current_owner(self):
+        self.w.patch("parent", status="done", screen="\u276f ")
+        self.assertEqual(self.notes_request(HC_TERMINAL_ID="t1", code=3)["FAILURE"], "NOT_OWNER")
+        result = self.notes_request("--as-user", HC_TERMINAL_ID="t2")
+        Path(result["NOTES"]).write_text("Ready.\n")
+        for terminal in ("t2", ""):
+            self.assertEqual(self.command("notes", "--topic", self.topic, "--ready",
+                                          HC_TERMINAL_ID=terminal, code=3)["FAILURE"], "NOT_OWNER")
+        self.assertEqual(self.command("notes", "--topic", self.topic, "--ready")["STATE"], "ready")
+
+    def test_notes_ready_without_request_is_refused_and_old_owner_cannot_confirm_after_switch(self):
+        self.assertEqual(self.command("notes", "--topic", self.topic, "--ready", code=3)["FAILURE"],
+                         "NOTES_NOT_REQUESTED")
+        self.w.patch("parent", status="idle", screen="\u276f ")
+        result = self.notes_request()
+        self.takeover("--force")
+        Path(result["NOTES"]).write_text("Late.\n")
+        self.assertEqual(self.command("notes", "--topic", self.topic, "--ready", code=3)["FAILURE"],
+                         "NOT_OWNER")
+        self.assertEqual(self.command("notes", "--topic", self.topic, "--ready",
+                                      HC_TERMINAL_ID="t2", code=3)["FAILURE"], "NOTES_NOT_REQUESTED")
+
+    def test_notes_unavailable_reasons_cover_offline_busy_program_draft_and_tasks(self):
+        for changes, reason in (
+                ({"state": "finished", "status": "idle"}, "offline"),
+                ({"state": "live", "status": "working"}, "busy"),
+                ({"status": "idle", "argv": ["vim"]}, "agent"),
+                ({"argv": ["zsh"]}, "agent"),
+                ({"argv": ["claude"], "screen": "\u276f draft"}, "draft")):
+            with self.subTest(reason=reason, changes=changes), mock.patch.object(
+                    self.hd, "styled_screen", return_value="\u276f draft"):
+                self.w.patch("parent", **changes)
+                result = self.notes_request(code=3)
+                self.assertEqual((result["FAILURE"], result["REASON"]), ("NOTES_UNAVAILABLE", reason))
+                self.assertNotIn("owner_notes", self.data())
+        self.w.patch("parent", screen="\u276f ")
+        self.stub_task(state="paused")
+        result = self.notes_request(code=3)
+        self.assertEqual((result["FAILURE"], result["REASON"]), ("NOTES_UNAVAILABLE", "tasks"))
+        self.assertFalse(self.w.hc_state()["terminals"]["parent"].get("sent"))
+
+    def test_failed_notes_send_leaves_no_requested_record(self):
+        self.w.patch("parent", status="idle", screen="\u276f ", refuse=True)
+        result = self.notes_request(code=3)
+        self.assertEqual((result["FAILURE"], result["REASON"]), ("NOTES_UNAVAILABLE", "busy"))
+        self.assertNotIn("owner_notes", self.data())
+
+    def test_list_adds_absent_owners_topics_and_labels_their_blockers(self):
+        busy = self.command("init", "--title", "Live", HC_TERMINAL_ID="t3")["TOPIC"]
+        self.assertNotIn(f"TOPIC {busy}", self.raw("list", HC_TERMINAL_ID="t2"))
+        self.absent()
+        self.assertIn(f"TOPIC {self.topic}\tOwner\t\u53ef\u63a5\u624b\n",
+                      self.raw("list", HC_TERMINAL_ID="t2"))
+        blockers = [self.stub_task(state=state)[0] for state in ("paused", "handoff")]
+        self.stub_task("Independent", controller="t3")
+        self.assertIn(f"\t\u53ef\u63a5\u624b\uff08\u5148\u4ea4\u63a5 {','.join(blockers)}\uff09",
+                      self.raw("list", HC_TERMINAL_ID="t2"))
+        for field in ("archived", "deleting"):
+            self.alter(**{field: 0})
+            self.assertNotIn(f"TOPIC {self.topic}", self.raw("list", HC_TERMINAL_ID="t2"))
+            self.alter(**{field: None})
+
+
+if __name__ == "__main__":
+    unittest.main()

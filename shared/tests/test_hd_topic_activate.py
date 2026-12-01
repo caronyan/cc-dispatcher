@@ -247,6 +247,12 @@ class TopicActivation(unittest.TestCase):
         old = before["tasks"][self.task]
         self.assertEqual(task, {k: v for k, v in old.items() if k not in ("agent", "session")})
         after["tasks"][self.task] = old
+        if owned:
+            changes = after.pop("owner_changes")
+            self.assertEqual(len(changes), 1)
+            self.assertEqual(changes[0]["from"], {"agent": before["owner"]["agent"], "terminal": "t1"})
+            self.assertEqual(changes[0]["to"], {"agent": "codex", "terminal": "t2"})
+            self.assertEqual(changes[0]["why"], "task_takeover")
         self.assertEqual({**after, "owner": before["owner"]}, before)
         self.assertEqual(self.topic_data(unrelated), unrelated_before)
         self.assertEqual(self.hd.control(self.w.run_dir)["owner"], "t2")

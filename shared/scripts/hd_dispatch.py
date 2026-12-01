@@ -1937,15 +1937,20 @@ def adopt_package(run: Path, data: dict, me: dict, c: dict) -> dict:
     owned by this terminal. → what to print (KEY=value)."""
     old = (data.get("from") or {}).get("terminal")
     topic = run_topic(run)
+    owner_changed, owner_kept = False, []
     if topic:
         repo = repo_of_run(run)
         with topic_lock(repo, topic):
             topic_data = load_topic(repo, topic)
-            if (topic_data.get("owner") or {}).get("terminal") == old:
-                topic_data["owner"] = {
-                    "terminal": me["parent"], "agent": me["dispatcher_agent"], "session": me["session"],
-                    "space": me["space"], "cwd": me["claude_cwd"],
-                }
+            if (topic_data.get("owner") or {}).get("terminal") == old and old != me["parent"]:
+                owner_kept = [tid for tid, path, _ in owner_unfinished_tasks(repo, topic_data, old)
+                              if Path(path) != run]
+                if not owner_kept:
+                    set_topic_owner(topic_data, {
+                        "terminal": me["parent"], "agent": me["dispatcher_agent"], "session": me["session"],
+                        "space": me["space"], "cwd": me["claude_cwd"],
+                    }, "task_takeover")
+                    owner_changed = True
             # The Task's executor becomes the new main agent; handoffs keeps who it went from and to.
             task = topic_data.get("tasks", {}).get(read_json(run / "state.json", {}).get("task"))
             if task is not None and task.get("run") == run.name and old != me["parent"]:
@@ -1970,9 +1975,14 @@ def adopt_package(run: Path, data: dict, me: dict, c: dict) -> dict:
                         "at": prev.get("at") or int(time.time())})
     if live and old and old != me["parent"]:
         print(ADOPT_NOTE_LIVE.format(old=old))
-    return {"adopted": run.name, "calls": ",".join(moved) or "none", "live": ",".join(live) or "none",
-            "run_control": prev.get("state", "running"), "skill": data.get("skill"), "handoff": data["_dir"],
-            "agent": me["dispatcher_agent"] or "unknown"}
+    result = {"adopted": run.name, "calls": ",".join(moved) or "none", "live": ",".join(live) or "none",
+              "run_control": prev.get("state", "running"), "skill": data.get("skill"), "handoff": data["_dir"],
+              "agent": me["dispatcher_agent"] or "unknown"}
+    if owner_kept:
+        result["owner_kept"] = ",".join(owner_kept)
+    if owner_changed:
+        nudge(repo)
+    return result
 
 
 def cmd_adopt(a):
@@ -2209,6 +2219,48 @@ def topic_owner(terminal=None):
     return {"terminal": terminal, "agent": agent_on(g), "session": None,
             "space": (g.get("labels") or {}).get("herdr.space"),
             "cwd": (g.get("foreground") or {}).get("cwd") or g.get("cwd")}
+
+
+def owner_presence(owner: dict | None) -> str:
+    terminal = (owner or {}).get("terminal")
+    info = hc_json("get", terminal) if terminal else None
+    expected = main_key((owner or {}).get("agent"))
+    if (not agent_on(info) or not expected
+            or main_key(program_of(info)) != expected):
+        return "absent"
+    status = info.get("status")
+    state = status.get("state") if isinstance(status, dict) else status
+    if state in ("idle", "done"):
+        return "idle"
+    if state in ("working", "blocked", "error"):
+        return "busy"
+    return "online"
+
+
+def owner_unfinished_tasks(repo, data, terminal) -> list[tuple[str, str, str]]:
+    unfinished = []
+    for tid, task in sorted(data.get("tasks", {}).items()):
+        if not task.get("run"):
+            continue
+        run = Path(repo).resolve() / ".cc-dispatch" / task["run"]
+        if topic_task_done(task, run):
+            continue
+        controller = run_message_controller(run)
+        if not controller or controller == terminal:
+            unfinished.append((tid, str(run), task.get("title", "")))
+    return unfinished
+
+
+def set_topic_owner(data, new_owner: dict, why: str) -> None:
+    """The caller holds topic_lock and saves and nudges after committing the change."""
+    old = data.get("owner") or {}
+    data["owner"] = dict(new_owner)
+    data.setdefault("owner_changes", []).append({
+        "from": {key: old.get(key) for key in ("agent", "terminal")} if old.get("terminal") else None,
+        "to": {key: new_owner.get(key) for key in ("agent", "terminal")},
+        "at": time.time(), "why": why,
+    })
+    data.pop("owner_notes", None)
 
 
 def new_topic_data(tid, title, owner):
@@ -2786,13 +2838,14 @@ def bind_topic_run(repo, topic_id, task_id, data, run, request_id, agent, kind):
     if request_id is not None and request_id != allowed:
         fail(f"request is stale: {request_id}", failure="REQUEST_STALE", code=3)
     terminal = os.environ.get("HC_TERMINAL_ID")
+    owner_changed, owner_result = False, {}
     if terminal:
-        if not (data.get("owner") or {}).get("terminal"):
-            data["owner"] = topic_owner()
+        owner = data.get("owner") or {}
         controller = run_message_controller(run)
         request = task.get("request") or {}
-        allowed_terminal = terminal == data["owner"]["terminal"]
-        if request_id and request.get("target") == "new_tab":
+        allowed_terminal = not owner.get("terminal") or terminal == owner["terminal"]
+        new_tab = bool(request_id and request.get("target") == "new_tab")
+        if new_tab:
             expected = request.get("agent")
             allowed_terminal = (request.get("type") == "dispatch" and
                                 (not expected or (main_key(expected) or expected) == agent))
@@ -2803,6 +2856,14 @@ def bind_topic_run(repo, topic_id, task_id, data, run, request_id, agent, kind):
             allowed_terminal = run_message_controller(repo / ".cc-dispatch" / parent["run"]) == terminal
         if not allowed_terminal or (controller and controller != terminal):
             fail("caller does not own this start or run", failure="NOT_OWNER", code=3)
+        if not owner.get("terminal") or (new_tab and owner_presence(owner) == "absent"):
+            blocking = owner_unfinished_tasks(repo, data, owner.get("terminal")) if new_tab else []
+            if blocking:
+                owner_result["owner_kept"] = ",".join(tid for tid, _, _ in blocking)
+            else:
+                set_topic_owner(data, topic_owner(), "new_tab")
+                owner_changed = True
+                owner_result["owner"] = "claimed"
         if not controller:
             set_control(run, **(control(run) | {"owner": terminal}))
     if not task.get("run"):
@@ -2817,7 +2878,8 @@ def bind_topic_run(repo, topic_id, task_id, data, run, request_id, agent, kind):
     write_json(state_path, state)
     if not (topic_dir(repo, topic_id) / "backlog.json").exists():
         save_backlog(repo, topic_id, {"next_item": 1, "items": []})
-    out(topic=topic_id, task=task_id, detail=json.dumps(task_detail(task), ensure_ascii=False))
+    out(topic=topic_id, task=task_id, detail=json.dumps(task_detail(task), ensure_ascii=False), **owner_result)
+    return owner_changed
 
 
 def cmd_topic_start(a):
@@ -2840,8 +2902,10 @@ def cmd_topic_start(a):
     if a.task or bound:
         topic_id, task_id = (a.topic, a.task) if a.task else bound
         with topic_lock(repo, topic_id):
-            bind_topic_run(repo, topic_id, task_id, load_topic(repo, topic_id), run, a.request,
-                           agent, a.kind)
+            changed = bind_topic_run(repo, topic_id, task_id, load_topic(repo, topic_id), run, a.request,
+                                     agent, a.kind)
+        if changed:
+            nudge(repo)
         return
     parent_task = None
     if a.topic:  # a new Task in a chosen Topic
@@ -2862,7 +2926,9 @@ def cmd_topic_start(a):
             data = load_topic(repo, topic_id)
             topic_writable(data, active=True)
             task_id = add_topic_task(data, a.title or run.name, kind, parent_task=parent_task or None)
-            bind_topic_run(repo, topic_id, task_id, data, run, a.request, agent, a.kind)
+            changed = bind_topic_run(repo, topic_id, task_id, data, run, a.request, agent, a.kind)
+        if changed:
+            nudge(repo)
         return
     owner = topic_owner()
     while True:
@@ -2877,23 +2943,118 @@ def cmd_topic_start(a):
 
 
 def cmd_topic_list(a):
-    """This terminal's unarchived Topics (every one outside herdr) and their Tasks, for a main agent choosing
-    where new work belongs: `TOPIC <id>\t<title>` then `  <task>\t<kind>\t<run|->\t<title>[\t<summary>]`."""
+    """This terminal's open Topics and those whose absent owner can be replaced, with their Tasks."""
     repo = topic_repo(a)
     me = os.environ.get("HC_TERMINAL_ID")
     shown = 0
     for path in sorted((Path(repo) / ".cc-dispatch" / "topics").glob("*/topic.json")):
         data = read_json(path, {})
-        if not data or data.get("archived") or data.get("deleting") is not None:
+        if not data or data.get("archived") is not None or data.get("deleting") is not None:
             continue
+        suffix = ""
         if me and (data.get("owner") or {}).get("terminal") != me:
-            continue
+            if owner_presence(data.get("owner")) != "absent":
+                continue
+            unfinished = owner_unfinished_tasks(repo, data, (data.get("owner") or {}).get("terminal"))
+            suffix = ("\t可接手（先交接 " + ",".join(tid for tid, _, _ in unfinished) + "）"
+                      if unfinished else "\t可接手")
         shown += 1
-        print(f"TOPIC {data['id']}\t{data.get('title', '')}")
+        print(f"TOPIC {data['id']}\t{data.get('title', '')}{suffix}")
         for tid, task in data.get("tasks", {}).items():
             line = f"  {tid}\t{task.get('kind')}\t{task.get('run') or '-'}\t{task.get('title', '')}"
             print(line + (f"\t{task['summary_line']}" if task.get("summary_line") else ""))
     out(topics=shown)
+
+
+def cmd_topic_takeover(a):
+    terminal = os.environ.get("HC_TERMINAL_ID")
+    if not terminal:
+        fail("请在新负责人的 herdr 终端中接手 Topic。", failure="NOT_IN_HERDR", code=3)
+    repo = topic_repo(a)
+    with topic_lock(repo, a.topic):
+        data = load_topic(repo, a.topic)
+        topic_writable(data)
+        owner = data.get("owner") or {}
+        notes = data.get("owner_notes") or {}
+        if terminal == owner.get("terminal"):
+            result = "self"
+        else:
+            blocking = owner_unfinished_tasks(repo, data, owner.get("terminal"))
+            if blocking:
+                for tid, run, title in blocking:
+                    out(blocking_task=f"{tid}\t{run}\t{clean_line(title)}")
+                fail("原负责人还有未完成的 Task，请先在面板上交接这些 Task。",
+                     failure="OWNER_HAS_ACTIVE_TASKS", code=3)
+            if owner_presence(owner) != "absent" and not a.force:
+                fail("原负责人仍在线；用户确认后可用 --force 接手。", failure="OWNER_LIVE", code=3)
+            set_topic_owner(data, topic_owner(), "takeover")
+            save_topic(repo, a.topic, data)
+            result = "adopted"
+        reads = [notes.get("file"), (data.get("imported") or {}).get("file"),
+                 str(topic_dir(repo, a.topic) / "summary.md")]
+        pending = len(topic_pending_requests(data, load_backlog(repo, a.topic)))
+        unacked = sum(value.get("acked_at") is None and value.get("withdrawn_at") is None
+                      and value.get("dropped") is None
+                      for _, item, slot in topic_message_entries(repo, a.topic)
+                      for value in [item if slot == "item" else item["answer"]])
+    out(takeover=result)
+    for path in reads:
+        if path:
+            out(read=path)
+    out(pending_requests=pending, unacked_messages=unacked)
+    if notes.get("state") == "requested":
+        out(notes_pending=notes["file"])
+    if result == "adopted":
+        nudge(repo)
+
+
+def cmd_topic_notes(a):
+    repo = topic_repo(a)
+    terminal = os.environ.get("HC_TERMINAL_ID")
+    with topic_lock(repo, a.topic):
+        data = load_topic(repo, a.topic)
+        owner = data.get("owner") or {}
+        if a.ready:
+            if not terminal or terminal != owner.get("terminal") or a.as_user:
+                fail("只有当前负责人可以确认整理完成。", failure="NOT_OWNER", code=3)
+            notes = data.get("owner_notes") or {}
+            if notes.get("state") != "requested":
+                fail("尚未请求整理讨论。", failure="NOTES_NOT_REQUESTED", code=3)
+            path = Path(notes["file"])
+            try:
+                filled = path.is_file() and bool(path.read_text().strip())
+            except (OSError, UnicodeError):
+                filled = False
+            if not filled:
+                fail("整理文件不存在或为空。", failure="NOTES_MISSING", code=3)
+            notes["state"] = "ready"
+            save_topic(repo, a.topic, data)
+            out(notes=path, state="ready")
+            return
+        if terminal and not a.as_user:
+            fail("请由用户请求负责人整理讨论。", failure="NOT_OWNER", code=3)
+        topic_writable(data)
+        info, reason = terminal_delivery_check(owner.get("terminal"), owner.get("agent"))
+        if not reason and owner_unfinished_tasks(repo, data, owner.get("terminal")):
+            reason = "tasks"
+        if reason:
+            out(reason=reason)
+            fail("当前无法请负责人整理讨论。", failure="NOTES_UNAVAILABLE", code=3)
+        folder = topic_dir(repo, a.topic) / "notes"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / (datetime.now().strftime("%Y%m%d-%H%M%S-%f") + "-交接整理.md")
+        message = (
+            f"[cc-dispatch 面板] 用户请你整理 Topic {a.topic}「{clean_line(data.get('title'))}」的讨论，"
+            f"写入 {shlex.quote(str(path))}：包含背景与约束、当前完整方案、每轮拍板的决定、否掉的做法、"
+            "未定问题和各 Task 的要点；不要写终端或空间编号、密钥。写完运行 "
+            f"python3 {shlex.quote(str(Path(__file__).resolve()))} topic notes --topic {a.topic} "
+            f"--ready --repo {shlex.quote(str(repo))}。")
+        if not send_terminal_text(owner["terminal"], info, message):
+            out(reason="busy")
+            fail("负责人未接收整理指令。", failure="NOTES_UNAVAILABLE", code=3)
+        data["owner_notes"] = {"file": str(path), "at": time.time(), "state": "requested"}
+        save_topic(repo, a.topic, data)
+    out(notes=path, state="requested")
 
 
 # ---- cross-Topic messages: each mailbox and outbox belongs to one Topic lock ------------------------
@@ -4486,17 +4647,24 @@ def cmd_topic_delete(a):
 
 
 def topic_pending_requests(data, backlog):
+    terminal = (data.get("owner") or {}).get("terminal")
+
+    def pending(req):
+        # Older receipts without an address belong to the current owner and are not replayed.
+        return (req.get("delivered_at") is None
+                or req.get("delivered_to", terminal) != terminal)
+
     requests = []
     for tid, task in data["tasks"].items():
         req = task.get("request")
         if (not task.get("run") and req and req.get("type") == "dispatch"
-                and req.get("target") == "owner" and req.get("delivered_at") is None):
+                and req.get("target") == "owner" and pending(req)):
             requests.append((req, tid, None))
     refining = {}
     for item in backlog["items"]:
         req = item.get("request")
         if (req and req.get("type") == "refine" and req.get("target") == "owner"
-                and req.get("delivered_at") is None):
+                and pending(req)):
             group = refining.setdefault(req["id"], (req, None, []))
             group[2].append(item["id"])
     requests.extend(refining.values())
@@ -4504,17 +4672,21 @@ def topic_pending_requests(data, backlog):
 
 
 def topic_owner_busy(repo, terminal):
+    if not terminal:
+        return False
     for path in sorted((Path(repo) / ".cc-dispatch" / "topics").glob("*/topic.json")):
         with topic_lock(repo, path.parent.name):
             data = read_json(path, {})
-            if (data.get("owner") or {}).get("terminal") != terminal:
-                continue
             for task in data.get("tasks", {}).values():
-                if task.get("run") and not topic_task_done(task, Path(repo) / ".cc-dispatch" / task["run"]):
-                    return True
+                if task.get("run"):
+                    run = Path(repo) / ".cc-dispatch" / task["run"]
+                    if not topic_task_done(task, run) and run_message_controller(run) == terminal:
+                        return True
                 request = task.get("request") or {}
                 if (not task.get("run") and request.get("type") == "dispatch"
-                        and request.get("target") == "owner" and request.get("delivered_at") is not None):
+                        and request.get("target") == "owner" and request.get("delivered_at") is not None
+                        and (data.get("owner") or {}).get("terminal") == terminal
+                        and request.get("delivered_to", (data.get("owner") or {}).get("terminal")) == terminal):
                     return True
     return False
 
@@ -4524,14 +4696,17 @@ def terminal_delivery_check(terminal, expected_agent):
     if not terminal:
         return None, "offline"
     info = hc_json("get", terminal)
-    status = (info.get("status") or {}).get("state") if info else None
-    if not info or info.get("state") != "live":
+    if not isinstance(info, dict) or info.get("state") != "live" or "error" in info:
         return None, "offline"
-    if status not in ("idle", "done"):
-        return None, "busy"
     agent = main_key(agent_on(info))
-    if not agent or agent != main_key(expected_agent):
+    if not agent or main_key(program_of(info)) != agent or agent != main_key(expected_agent):
         return None, "agent"
+    status = info.get("status")
+    state = status.get("state") if isinstance(status, dict) else status
+    if state not in ("idle", "done"):
+        return None, "busy"
+    if not isinstance(status, dict):
+        info = {**info, "status": {"state": state}}
     if agent == "claude":
         screen = hc("read", terminal)
         prompts = re.findall(r"❯ ([^\r\n]*)", screen.stdout)
@@ -4823,12 +4998,12 @@ def deliver_topics(repo, waiting=None, report=True, updates=None):
                         continue
                     now = time.time()
                     if task_id:
-                        data["tasks"][task_id]["request"]["delivered_at"] = now
+                        data["tasks"][task_id]["request"].update(delivered_at=now, delivered_to=terminal)
                         save_topic(repo, tid, data)
                     else:
                         for item in backlog["items"]:
                             if (item.get("request") or {}).get("id") == request["id"]:
-                                item["request"]["delivered_at"] = now
+                                item["request"].update(delivered_at=now, delivered_to=terminal)
                         save_backlog(repo, tid, backlog)
                     owners.update((terminal, address))
                     delivered.append(f"{tid}:{request['id']}")
@@ -4885,6 +5060,7 @@ def cmd_topic_deliver(a):
 def cmd_topic(a):
     handlers = {"init": cmd_topic_init, "request": cmd_topic_request, "start": cmd_topic_start,
                 "finish": cmd_topic_finish, "abandon": cmd_topic_abandon, "list": cmd_topic_list,
+                "takeover": cmd_topic_takeover, "notes": cmd_topic_notes,
                 "peers": cmd_topic_peers, "follow": cmd_topic_follow, "msg": cmd_topic_msg,
                 "msg-withdraw": cmd_topic_msg_withdraw, "inbox": cmd_topic_inbox,
                 "msg-ack": cmd_topic_msg_ack,
@@ -4914,7 +5090,7 @@ def register_topic_parser(sub):
     for name in ("init", "task-add", "task-edit", "task-rm", "backlog-add", "backlog-edit", "backlog-rm",
                  "request", "deliver", "start", "finish", "abandon", "list", "refined", "pause", "resume", "stop",
                  "archive", "unarchive", "delete", "peers", "follow", "msg", "msg-withdraw", "inbox", "msg-ack",
-                 "msg-reject", "approval-request", "approval-decide", "approval-withdraw"):
+                 "msg-reject", "approval-request", "approval-decide", "approval-withdraw", "takeover", "notes"):
         c = commands.add_parser(name)
         c.set_defaults(topic_parser=c)
         c.add_argument("--repo", default=argparse.SUPPRESS)
@@ -4981,6 +5157,13 @@ def register_topic_parser(sub):
         elif name == "refined":
             c.add_argument("--ack", required=True)
             c.add_argument("--drafts", required=True)
+        elif name == "takeover":
+            c.add_argument("--force", action="store_true")
+        elif name == "notes":
+            action = c.add_mutually_exclusive_group(required=True)
+            action.add_argument("--request", action="store_true")
+            action.add_argument("--ready", action="store_true")
+            c.add_argument("--as-user", action="store_true")
         elif name == "follow":
             c.add_argument("--target", required=True)
             c.add_argument("--remove", action="store_true")

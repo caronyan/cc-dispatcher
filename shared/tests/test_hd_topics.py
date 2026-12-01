@@ -374,9 +374,9 @@ class Topics(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(f"TOPIC {mine['TOPIC']}\tBuild", r.stdout)
         self.assertIn(f"  {mine['TASK']}\tdev\t{self.w.run_dir.name}\tBuild\tbuilt it", r.stdout)
-        self.assertNotIn(other, r.stdout)
+        self.assertIn(f"TOPIC {other}\tSomeone else's\t可接手", r.stdout)
         self.assertNotIn(gone, r.stdout)
-        self.assertIn("TOPICS=1", r.stdout)
+        self.assertIn("TOPICS=2", r.stdout)
 
     def test_start_refuses_stale_taken_or_mismatched_requests(self):
         topic = self.init()

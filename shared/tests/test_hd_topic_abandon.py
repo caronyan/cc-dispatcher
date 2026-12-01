@@ -50,8 +50,8 @@ class TopicAbandon(unittest.TestCase):
         queued = self.add_task("Next task")
         request = self.command("request", "--topic", self.topic, "--task", queued)
         self.w.patch("parent", status="idle", screen="previous output\n\u276f ")
-        self.assertTrue(self.hd.topic_owner_busy(self.w.repo, "t1"))
-        self.assertEqual(self.command("deliver")["DELIVERED"], "")
+        self.assertFalse(self.hd.topic_owner_busy(self.w.repo, "t1"))
+        self.assertEqual(self.command("deliver")["DELIVERED"], f"{self.topic}:{request['REQUEST']}")
         before = time.time()
         self.assertEqual(self.abandon(), {"ABANDONED": self.task, "RUN": "-", "CLOSED": "-"})
         task = self.data()["tasks"][self.task]
@@ -64,7 +64,7 @@ class TopicAbandon(unittest.TestCase):
         self.assertEqual((self.folder / "summary.md").read_text(),
                          f"## {self.task} Task\uff08dev\uff09\n\u5df2\u653e\u5f03\uff1aNo one will continue\n\n")
         self.assertTrue(self.hd.topic_task_done(task, self.w.run_dir))
-        # Abandoning frees the owner, so the queued request is handed over right away.
+        # A missing controller does not keep the owner busy; the queued request was already delivered.
         self.assertIsNotNone(self.data()["tasks"][queued]["request"]["delivered_at"])
         self.assertEqual(self.command("deliver")["DELIVERED"], "")
         self.assertEqual(self.command("stop", "--topic", self.topic)["STOPPED"], "")

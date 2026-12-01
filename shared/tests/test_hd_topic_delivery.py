@@ -431,7 +431,7 @@ class TopicDelivery(unittest.TestCase):
         self.w.patch("next", status="idle")
         result = self.w.hd("adopt", "--run", str(run), "--from", package, HC_TERMINAL_ID="t3")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.deliver()["MESSAGE_DELIVERED"], self.b)
+        self.assertEqual(self.deliver()["MESSAGE_DELIVERED"], "", "adopt already nudged the new owner")
         self.assertEqual(len(self.sent("next")), 1)
         self.assertIn(" 3 ", self.sent("next")[0])
         for mid in (incoming, late):
