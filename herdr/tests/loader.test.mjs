@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { findRepo, knownRoots, loadRuns, loadReport, loadTask, loadDiff, earlierReports, handOver, topicCmd, loadSummary, loadOwnerDraft } from "../cc-dispatch/mods/cc-dispatch/loader.js";
+import { findRepo, knownRoots, loadRuns, loadReport, loadTask, loadDiff, earlierReports, handOver, topicCmd, loadSummary, loadOwnerDraft, loadHandoffPrompt } from "../cc-dispatch/mods/cc-dispatch/loader.js";
 import { TOPIC_SCRIPT, topicRepo, topicKey, findTopic } from "../cc-dispatch/mods/cc-dispatch/model.js";
 
 // The same I/O main.js gives the loader, on a real shell.
@@ -160,6 +160,34 @@ test("reports gone from /tmp are read from the run folder's copies", async () =>
   assert.deepEqual(await earlierReports(io, c), [join(repo, "report.r1.json")]);
   writeFileSync(join(repo, "new.txt"), "x");
   assert.match(await loadDiff(io, c), /\?\? new\.txt/);
+});
+
+test("handoff prompts prefer the batch file and retain legacy run prompts without a batch", async () => {
+  const { run } = fixture(), batch = join(run, "..", "handoffs", "panel batch");
+  const legacy = join(run, "prompt.md"), batchFile = join(batch, "prompt.md");
+  const prompt = "  Batch prompt with its original whitespace.\n";
+  mkdirSync(batch, { recursive: true });
+  writeFileSync(legacy, "Legacy run prompt\n");
+  writeFileSync(batchFile, prompt);
+  assert.equal(await loadHandoffPrompt(io, { control: { batch, prompt: legacy } }), prompt);
+  assert.equal(await loadHandoffPrompt(io, { control: { batch } }), prompt);
+  assert.equal(await loadHandoffPrompt(io, { control: { prompt: legacy } }), "Legacy run prompt\n");
+  assert.equal(await loadHandoffPrompt(io, { control: { batch: join(batch, "missing"), prompt: legacy } }), null);
+  assert.equal(await loadHandoffPrompt(io, { control: {} }), null);
+});
+
+test("loadRuns carries Topic release and run batch metadata through disk scanning", async () => {
+  const { repo, run } = fixture(), dir = join(repo, ".cc-dispatch/topics/topic-a");
+  const batch = join(repo, ".cc-dispatch/handoffs/panel"), release = { batch, by: "t1", at: 200, via: "panel", notes: null };
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "topic.json"), JSON.stringify({
+    id: "topic-a", release, tasks: { k1: { run: "review-0107" } },
+  }));
+  writeFileSync(join(run, "control.json"), JSON.stringify({ state: "handoff", batch, owner: "t1" }));
+  const loaded = await loadRuns(io, repo, []);
+  assert.deepEqual(loaded.topics[0].release, release);
+  assert.equal(loaded.topics[0].updatedAt, 200000);
+  assert.equal(loaded.runs[0].control.batch, batch);
 });
 
 test("handOver runs hd_dispatch.py handover in the background and logs beside the call", async () => {

@@ -15,6 +15,8 @@ const programs = [
   { key: "claude-code", name: "Claude Code", icon: "/icons/claude.svg", tint: true, installed: true, run: ["claude"] },
   { key: "codex", name: "Codex", icon: "/icons/codex.png", installed: true, run: ["codex"] },
 ];
+const batch = "/r/.cc-dispatch/handoffs/panel 'batch", promptFile = `${batch}/prompt.md`;
+const batchPrompt = "  脚本生成的交接提示：用 cc-herdr-dispatch-dev skill 接手。\n运行 takeover --batch <批次目录>，读 READ 文件。\n先复述 Topic 和 Task 进度及下一步，我确认之前不要继续。\n";
 const record = (tasks = {}, extra = {}) => ({
   topic: { id: "A", title: "讨论: A/B", owner, tasks, created_at: 1, ...extra }, backlog: { items: [] },
 });
@@ -45,9 +47,10 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
 
 function harness(initial = {}) {
   let props = initial, terms = [], chosen = "/tmp/讨论-topic.md", reply = () => ({ ok: true, out: "" });
+  let releaseReply = () => ({ ok: true, out: `BATCH=${batch}\nPROMPT=${promptFile}\nRUNS=2\nTOPICS=1` });
   let screenReply = () => ({ code: 0, stdout: "DRAFT=false\n", stderr: "" });
   let pickReply = () => ({ code: chosen ? 0 : 1, stdout: chosen ? `${chosen}\n` : "", stderr: "" });
-  const calls = [], scripts = [], screens = [], reads = [], actions = [], overlays = [], notifications = [], clipboard = [], pending = [], timers = [], files = new Map();
+  const calls = [], scripts = [], screens = [], reads = [], actions = [], overlays = [], notifications = [], clipboard = [], pending = [], timers = [], files = new Map([[promptFile, batchPrompt]]);
   let closed = 0;
   const cx = {
     notify() {}, stop_propagation() {}, sleep: async () => {},
@@ -75,7 +78,7 @@ function harness(initial = {}) {
     readTextFile: async (path, options) => { reads.push({ path, options }); return files.get(path) ?? null; },
     topicCmd: async (_files, hd, args) => {
       calls.push({ hd, args: Array.from(args) });
-      return reply(Array.from(args));
+      return (args[0] === "release" ? releaseReply : reply)(Array.from(args));
     },
     run: (name, args) => actions.push({ name, args: plain(args) }),
     openOverlay: (overlay) => overlays.push(plain(overlay)),
@@ -111,6 +114,7 @@ function harness(initial = {}) {
     cx, context, calls, scripts, screens, reads, actions, overlays, notifications, clipboard, files, drain, click, startDialog, dialog, panel,
     get closed() { return closed; },
     setTerms(value) { terms = value; }, setChosen(value) { chosen = value; }, setReply(value) { reply = value; },
+    setReleaseReply(value) { releaseReply = value; },
     setScreenReply(value) { screenReply = value; }, setPickReply(value) { pickReply = value; },
     async tick() { for (const fn of timers) fn(cx); await drain(); },
   };
@@ -168,6 +172,24 @@ test("Topic metadata and timeline preserve owner changes, notes and imports in t
   assert.deepEqual([empty.ownerChanges, empty.ownerNotes, empty.imported], [[], null, null]);
 });
 
+test("Topic release metadata reaches the owner badge and dialog, and updates topic ordering", () => {
+  const h = harness(), panel = h.panel();
+  for (const [via, word] of [["agent", "原 agent"], ["panel", "面板"]]) {
+    const release = { batch, by: "t1", at: 10, via, notes: null }, topic = topicOf({}, { release });
+    assert.deepEqual(topic.release, release);
+    assert.equal(topic.updatedAt, 10000);
+    assert.deepEqual(plain(panel.topicProps(topic).release), release);
+    const root = panel.renderOwner(colors, topic), badge = byId(root, `owner-release-${model.topicKey(topic)}`);
+    assert.equal(texts(badge).join(""), "已同意交出");
+    assert.equal(badge.attrs.text_color, colors.accent);
+    assert.equal(badge.attrs.tooltip, `来源：${word} · ${new Date(10000).toLocaleString()}`);
+  }
+  for (const topic of [topicOf(), topicOf({}, { release: "broken" })]) {
+    assert.equal(topic.release, null);
+    assert.doesNotMatch(texts(panel.renderOwner(colors, topic)).join(""), /已同意交出/);
+  }
+});
+
 test("requests delivered to an earlier owner queue again, while legacy and new-tab deliveries stay delivered", () => {
   for (const [request, expected] of [
     [{ delivered_at: null }, "queued"], [{ delivered_at: 3 }, "delivered"],
@@ -223,32 +245,41 @@ test("owner badges use theme colors for each state and hollow dots only for abse
   }
 });
 
-test("owner dialog refuses active Tasks and each 去交接 opens the corresponding Task takeover", async () => {
-  const h = harness(), panel = h.panel();
-  const runs = [
-    { dir: "/r/.cc-dispatch/dev-one", kind: "dev", calls: [], control: { state: "paused", owner: "t1" } },
-    { dir: "/r/.cc-dispatch/fix-two", kind: "fix", calls: [], parent: "t1", control: null },
-  ];
-  const topic = topicOf({ k1: { run: "dev-one", title: "实现" }, k2: { run: "fix-two", title: "修复" } }, {}, runs);
-  panel.runs = runs;
-  const p = { role: "owner-takeover", topic: panel.topicProps(topic), programs, repo: "/r" };
-  const view = await h.dialog(p), root = view.renderDialog();
-  assert.match(texts(root).join(""), /换负责人前先交接这些 Task/);
-  assert.equal(byId(root, "copy"), undefined);
-  assert.equal(byId(root, "go"), undefined);
-  assert.equal(byId(root, "owner-prepare"), undefined);
-  await h.click(byId(root, "owner-task-k2"));
-  const props = h.overlays.at(-1).props;
-  assert.equal(props.role, "takeover"); assert.equal(props.task.id, "k2");
-  assert.equal(props.willSwitchOwner, false);
-  assert.deepEqual(props.remaining.map((item) => item.id), ["k1"]);
-  assert.equal(h.calls.length, 0);
+test("owner dialog releases both unfinished Tasks together for live and absent owners", async () => {
+  for (const terms of [[term("working")], [term()], []]) {
+    const h = harness(), panel = h.panel();
+    h.setTerms(terms);
+    h.setReply(() => ({ ok: false, out: "FAILURE=NOTES_UNAVAILABLE\nREASON=tasks" }));
+    const runs = [
+      { dir: "/r/.cc-dispatch/dev-one", kind: "dev", calls: [], control: { state: "paused", owner: "t1" } },
+      { dir: "/r/.cc-dispatch/fix-two", kind: "fix", calls: [], parent: "t1", control: null },
+    ];
+    const topic = topicOf({ k1: { run: "dev-one", title: "实现" }, k2: { run: "fix-two", title: "修复" } }, {}, runs);
+    panel.runs = runs;
+    const p = { role: "owner-takeover", topic: panel.topicProps(topic), programs, repo: "/r",
+      hd: "/hd.py", on: "remote", space: "space-a" };
+    const view = await h.dialog(p), root = view.renderDialog();
+    assert.match(texts(root).join(""), /这些 Task 会一起交给新负责人：k1 · 实现k2 · 修复/);
+    assert.equal(byId(root, "owner-task-k2"), undefined);
+    await h.click(byId(root, "copy"));
+    assert.equal(h.clipboard[0], batchPrompt);
+    assert.doesNotMatch(h.clipboard[0], /--force/);
+    assert.deepEqual(h.calls.find((call) => call.args[0] === "release"), { hd: "/hd.py",
+      args: ["release", "--topic", "A", "--repo", "/r", "--as-user"] });
+    assert.deepEqual(plain(h.reads.at(-1)), { path: promptFile, options: { on: "remote" } });
+    await h.click(byId(view.renderDialog(), "go"));
+    assert.deepEqual(h.actions[0], { name: "tab.new",
+      args: { space: "space-a", folder: "/r", argv: ["codex"], task: batchPrompt } });
+    assert.equal(h.closed, 1);
+    assert.equal(h.calls.filter((call) => call.args[0] === "release").length, 2);
+    assert.equal(h.calls.length, terms[0]?.status === "idle" ? 3 : 2);
+  }
 });
 
-test("idle owner requests notes before launching, waits for ready, then passes a force takeover prompt", async () => {
+test("idle owner can request notes with unfinished Tasks, wait for ready, then release the whole Topic", async () => {
   const h = harness();
   h.setTerms([term({ state: "done" })]);
-  const p = { role: "owner-takeover", topic: { ...topicOf(), dir: "/r/.cc-dispatch/topics/A", unfinished: [] },
+  const p = { role: "owner-takeover", topic: { ...topicOf(), dir: "/r/.cc-dispatch/topics/A", unfinished: [{ id: "k1", title: "实现", run: "/r/.cc-dispatch/dev-one" }] },
     programs, repo: "/r", hd: "/hd.py", space: "space-a" };
   const notes = { file: "/r/.cc-dispatch/topics/A/notes/one.md", state: "requested" };
   h.files.set(`${p.topic.dir}/topic.json`, JSON.stringify({ owner, owner_notes: notes }));
@@ -259,16 +290,16 @@ test("idle owner requests notes before launching, waits for ready, then passes a
   assert.deepEqual(h.calls[0], { hd: "/hd.py",
     args: ["topic", "notes", "--topic", "A", "--request", "--repo", "/r", "--as-user"] });
   assert.equal(h.actions.length, 0);
+  assert.equal(h.calls.length, 1, "整理说明是可选的，等待结束后才 release");
   assert.match(texts(view.renderDialog()).join(""), /正在整理…/);
   h.files.set(`${p.topic.dir}/topic.json`, JSON.stringify({ owner, owner_notes: { ...notes, state: "ready" } }));
   await h.tick();
   assert.equal(h.actions.length, 1); assert.equal(h.closed, 1);
   assert.equal(h.actions[0].name, "tab.new");
   assert.deepEqual(h.actions[0].args.argv, ["codex"]);
-  const prompt = h.actions[0].args.task;
-  assert.match(prompt, /topic takeover --topic A.*--force/);
-  assert.match(prompt, /READ/); assert.match(prompt, /topic peers --topic A/); assert.match(prompt, /ask --list --run/);
-  assert.match(prompt, /复述.*下一步/);
+  assert.equal(h.actions[0].args.task, batchPrompt);
+  assert.doesNotMatch(h.actions[0].args.task, /--force/);
+  assert.deepEqual(h.calls[1], { hd: "/hd.py", args: ["release", "--topic", "A", "--repo", "/r", "--as-user"] });
   await h.tick();
   assert.equal(h.actions.length, 1, "ready 只执行一次");
 });
@@ -307,8 +338,9 @@ test("a draft leaves preparation unchecked with its reason on the first complete
   assert.equal(h.calls.length, 0, "首次显示草稿原因不必先发送整理请求");
   assert.equal(h.screens.length, 1);
   await h.click(byId(root, "copy"));
-  assert.equal(h.calls.length, 0);
-  assert.match(h.clipboard[0], /NOTES_PENDING 不阻止这次接手/);
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0].args[0], "release");
+  assert.equal(h.clipboard[0], batchPrompt);
 });
 
 test("unreadable or unsupported owner input remains unchecked with the unknown-input reason", async () => {
@@ -329,12 +361,13 @@ test("unreadable or unsupported owner input remains unchecked with the unknown-i
     assert.equal(byId(root, "owner-prepare").attrs.on_click, undefined);
     assert.equal(h.calls.length, 0);
     await h.click(byId(root, "copy"));
-    assert.equal(h.calls.length, 0);
-    assert.match(h.clipboard[0], /NOTES_PENDING 不阻止这次接手/);
+    assert.equal(h.calls.length, 1);
+    assert.equal(h.calls[0].args[0], "release");
+    assert.equal(h.clipboard[0], batchPrompt);
   }
 });
 
-test("absent owners and unchecked preparation skip an older pending-notes request in the prompt", async () => {
+test("absent owners and unchecked preparation release without waiting for an older pending-notes request", async () => {
   for (const present of [false, true]) {
     const h = harness(); h.setTerms(present ? [term()] : []);
     const p = { role: "owner-takeover", programs, repo: "/r", topic: {
@@ -347,12 +380,10 @@ test("absent owners and unchecked preparation skip an older pending-notes reques
     }
     assert.equal(view.prepare, false);
     await h.click(byId(view.renderDialog(), "copy"));
-    assert.equal(h.calls.length, 0);
-    assert.match(h.clipboard[0], /用户已选择直接交接/);
-    assert.match(h.clipboard[0], /已存在的 READ 文件/);
-    assert.match(h.clipboard[0], /NOTES_PENDING 不阻止这次接手/);
-    assert.doesNotMatch(h.clipboard[0], /先等整理完成|问我是否直接接手/);
-    assert.equal(h.clipboard[0].includes("--force"), present);
+    assert.deepEqual(h.calls[0].args, ["release", "--topic", "A", "--repo", "/r", "--as-user"]);
+    assert.equal(h.calls.length, 1);
+    assert.equal(h.clipboard[0], batchPrompt);
+    assert.doesNotMatch(h.clipboard[0], /--force/);
   }
 });
 
@@ -366,13 +397,14 @@ test("waiting can copy immediately with 不等了 and late ready cannot launch a
   assert.equal(h.clipboard.length, 0);
   await h.click(byId(view.renderDialog(), "owner-skip"));
   assert.equal(h.clipboard.length, 1); assert.equal(h.actions.length, 0);
-  assert.match(h.clipboard[0], /用户已选择直接交接/);
+  assert.equal(h.clipboard[0], batchPrompt);
+  assert.deepEqual(h.calls.at(-1).args, ["release", "--topic", "A", "--repo", "/r", "--as-user"]);
   h.files.set("/topics/A/topic.json", JSON.stringify({ owner, owner_notes: { file: "/notes/one", state: "ready" } }));
   await h.tick();
   assert.equal(h.clipboard.length, 1);
 });
 
-test("busy or absent owner skips preparation, and draft refusal preserves the modal and agent selection", async () => {
+test("busy or absent owner skips preparation, and unavailable notes fall through to release with the selected agent", async () => {
   for (const [terms, expected] of [[[term("working")], /正在忙/], [[], /已经不在/]]) {
     const h = harness(); h.setTerms(terms);
     const p = { role: "owner-takeover", topic: { ...topicOf(), unfinished: [] }, programs, repo: "/r" };
@@ -382,8 +414,10 @@ test("busy or absent owner skips preparation, and draft refusal preserves the mo
     assert.equal(byId(root, "owner-prepare")?.attrs.on_click, undefined);
     assert.match(texts(root).join(""), expected);
     await h.click(byId(root, "copy"));
-    assert.equal(h.calls.length, 0);
-    assert.equal(h.clipboard[0].includes("--force"), terms.length > 0);
+    assert.equal(h.calls.length, 1);
+    assert.equal(h.calls[0].args[0], "release");
+    assert.equal(h.clipboard[0], batchPrompt);
+    assert.doesNotMatch(h.clipboard[0], /--force/);
   }
   const h = harness(); h.setTerms([term()]);
   h.setReply(() => ({ ok: false, out: "FAILURE=NOTES_UNAVAILABLE\nREASON=draft" }));
@@ -391,11 +425,11 @@ test("busy or absent owner skips preparation, and draft refusal preserves the mo
   const view = await h.dialog(p);
   await h.click(byId(view.renderDialog(), "takeover-to-codex"));
   await h.click(byId(view.renderDialog(), "go"));
-  assert.equal(view.pick, "codex"); assert.equal(view.prepare, false); assert.equal(h.closed, 0);
+  assert.equal(view.pick, "codex"); assert.equal(view.prepare, false); assert.equal(h.closed, 1);
   assert.match(texts(view.renderDialog()).join(""), /输入框里有草稿/);
-  assert.equal(h.actions.length, 0);
-  await h.click(byId(view.renderDialog(), "go"));
-  assert.equal(h.calls.length, 1, "明确选择直接交接后不再请求整理");
+  assert.equal(h.calls.length, 2, "整理请求未能送达时，直接 release");
+  assert.equal(h.calls[1].args[0], "release");
+  assert.equal(h.actions[0].args.task, batchPrompt);
   assert.equal(h.actions[0].name, "tab.new");
 });
 
@@ -425,21 +459,19 @@ test("a changed owner during notes preparation keeps the modal and requires a fr
   assert.equal(byId(view.renderDialog(), "copy").attrs.on_click, undefined);
 });
 
-test("new unfinished Tasks invalidate the owner snapshot and block further copies or launches", async () => {
+test("unfinished Tasks may prevent optional notes but do not block a direct release", async () => {
   const h = harness(); h.setTerms([term()]);
   h.setReply(() => ({ ok: false, out: "FAILURE=NOTES_UNAVAILABLE\nREASON=tasks" }));
   const p = { role: "owner-takeover", topic: { ...topicOf(), unfinished: [] }, programs, repo: "/r" };
-  const view = await h.dialog(p), root = view.renderDialog();
-  const go = byId(root, "go"), copy = byId(root, "copy");
-  await h.click(go);
-  assert.equal(view.ownerStale, true);
-  assert.match(texts(view.renderDialog()).join(""), /请关闭弹窗并刷新 Topic.*先交接这些 Task/);
-  assert.equal(byId(view.renderDialog(), "go").attrs.on_click, undefined);
-  assert.equal(byId(view.renderDialog(), "copy").attrs.on_click, undefined);
-  go.attrs.on_click({}, h.cx); copy.attrs.on_click({}, h.cx);
-  await h.drain();
-  assert.equal(h.calls.length, 1, "旧按钮回调也不能绕过快照失效状态");
-  assert.equal(h.actions.length, 0); assert.equal(h.clipboard.length, 0); assert.equal(h.closed, 0);
+  const view = await h.dialog(p);
+  await h.click(byId(view.renderDialog(), "go"));
+  assert.equal(view.ownerStale, false);
+  assert.equal(view.prepare, false);
+  assert.match(texts(view.renderDialog()).join(""), /未完成的 Task.*与 Topic 一起直接交接/);
+  assert.equal(h.calls.length, 2);
+  assert.equal(h.calls[1].args[0], "release");
+  assert.equal(h.actions[0].args.task, batchPrompt);
+  assert.equal(h.closed, 1);
 });
 
 test("Task takeover states whether it also switches owner, and dispatch explains absent-owner behavior", async () => {
@@ -467,6 +499,105 @@ test("Task takeover states whether it also switches owner, and dispatch explains
     assert.match(texts(view.renderDialog()).join(""), expected);
     assert.equal(byId(view.renderDialog(), "executor-owner"), undefined);
   }
+});
+
+test("Task takeover releases running, completed and handed-off runs and uses the exact file for copy or a new tab", async () => {
+  for (const state of ["running", "handoff"]) for (const live of [false, true]) for (const done of [false, true]) {
+    const h = harness(), panel = h.panel();
+    h.setTerms(live ? [term("working")] : []);
+    const run = { dir: "/r/.cc-dispatch/dev-one", kind: "dev", calls: [], parent: "t1", hd: "/hd.py", control: { state, owner: "t1" } };
+    const topic = topicOf({ k1: { run: "dev-one", title: "实现", ...(done ? { finished_at: 3 } : {}) } }, {}, [run]);
+    const p = panel.taskTakeoverProps(topic, topic.tasks[0], done);
+    p.on = "remote";
+    const view = await h.dialog(p);
+    assert.equal(model.canTakeOverTask(topic.tasks[0], topic), true);
+    await h.click(byId(view.renderDialog(), "copy"));
+    assert.deepEqual(h.calls[0], { hd: "/hd.py", args: ["release", "--run", run.dir, "--repo", "/r", "--as-user"] });
+    assert.deepEqual(plain(h.reads.at(-1)), { path: promptFile, options: { on: "remote" } });
+    assert.equal(h.clipboard[0], batchPrompt);
+    assert.doesNotMatch(h.clipboard[0], /--force/);
+    await h.click(byId(view.renderDialog(), "go"));
+    assert.deepEqual(h.actions[0], { name: "tab.new",
+      args: { space: "space-a", folder: "/r", argv: ["codex"], task: batchPrompt } });
+    assert.equal(h.closed, 1);
+    assert.equal(h.calls.length, 2);
+  }
+});
+
+test("release failures and missing prompt files keep either dialog open without copying or launching", async () => {
+  const failures = [
+    { reply: { ok: false, out: "FAILURE=RUN_STOPPING\n运行正在终止" }, error: /RUN_STOPPING.*运行正在终止/, reads: 0 },
+    { reply: { ok: true, out: "FAILURE=TOPIC_DELETING" }, error: /TOPIC_DELETING/, reads: 0 },
+    { reply: { ok: true, out: `BATCH=${batch}` }, error: /BATCH 和 PROMPT/, reads: 0 },
+    { reply: { ok: true, out: `PROMPT=${promptFile}` }, error: /BATCH 和 PROMPT/, reads: 0 },
+    { reply: { ok: true, out: `BATCH=${batch}\nPROMPT=/missing/prompt.md` }, error: /无法读取交接提示/, reads: 1 },
+    { reply: { ok: true, out: `BATCH=${batch}\nPROMPT=/empty/prompt.md` }, error: /无法读取交接提示/, reads: 1 },
+  ];
+  for (const role of ["owner-takeover", "takeover"]) for (const way of ["copy", "go"]) for (const failure of failures) {
+    const h = harness();
+    h.setTerms([term("working")]);
+    h.files.set("/empty/prompt.md", " \n ");
+    h.setReleaseReply(() => failure.reply);
+    const p = { role, topic: { ...topicOf(), unfinished: [] }, programs, repo: "/r", hd: "/hd.py",
+      run: { dir: "/r/.cc-dispatch/dev-one" }, task: { id: "k1", title: "实现" }, mainKey: "claude" };
+    const view = await h.dialog(p);
+    await h.click(byId(view.renderDialog(), "takeover-to-codex"));
+    await h.click(byId(view.renderDialog(), way));
+    assert.match(texts(view.renderDialog()).join(""), failure.error);
+    assert.equal(view.sending, false);
+    assert.equal(view.pick, "codex");
+    assert.equal(h.closed, 0);
+    assert.equal(h.actions.length, 0);
+    assert.equal(h.clipboard.length, 0);
+    assert.equal(h.reads.length, failure.reads);
+    h.setReleaseReply(() => ({ ok: true, out: `BATCH=${batch}\nPROMPT=${promptFile}\nRUNS=1\nTOPICS=1` }));
+    await h.click(byId(view.renderDialog(), way));
+    assert.equal(way === "copy" ? h.clipboard[0] : h.actions[0].args.task, batchPrompt);
+  }
+});
+
+test("in-flight releases reject duplicate callbacks and closing either dialog cancels later copy or launch", async () => {
+  for (const role of ["owner-takeover", "takeover"]) for (const way of ["copy", "go"]) {
+    const h = harness();
+    h.setTerms([term("working")]);
+    let resolve;
+    h.setReleaseReply(() => new Promise((done) => { resolve = done; }));
+    const p = { role, topic: { ...topicOf(), unfinished: [] }, programs, repo: "/r", hd: "/hd.py",
+      run: { dir: "/r/.cc-dispatch/dev-one" }, task: { id: "k1", title: "实现" } };
+    const view = await h.dialog(p), button = byId(view.renderDialog(), way);
+    button.attrs.on_click({}, h.cx);
+    button.attrs.on_click({}, h.cx);
+    await Promise.resolve();
+    assert.equal(h.calls.length, 1);
+    assert.equal(byId(view.renderDialog(), "go").attrs.on_click, undefined);
+    assert.equal(byId(view.renderDialog(), "copy").attrs.on_click, undefined);
+    byId(view.renderDialog(), "cancel").attrs.on_click({}, h.cx);
+    resolve({ ok: true, out: `BATCH=${batch}\nPROMPT=${promptFile}` });
+    await h.drain();
+    assert.equal(h.closed, 1);
+    assert.equal(h.actions.length, 0);
+    assert.equal(h.clipboard.length, 0);
+  }
+});
+
+test("run prompt actions read batch prompts verbatim and release orphaned runs through the same command", async () => {
+  const h = harness(), panel = h.panel(), dir = "/r/.cc-dispatch/dev-one";
+  panel.ctx.on = "remote";
+  const run = { dir, id: "dev-one", hd: "/hd.py", parent: "t1", calls: [{ call: "T1", state: "live", status: "working" }],
+    control: { state: "handoff", batch, prompt: "/legacy/prompt.md" } };
+  h.files.set("/legacy/prompt.md", "旧的提示");
+  await h.click(byId(panel.renderControl(colors, run), `copyprompt-${dir}`));
+  assert.equal(h.clipboard[0], batchPrompt);
+  assert.equal(h.reads[0].path, promptFile);
+  assert.equal(h.calls.length, 0);
+  run.control = { state: "running" };
+  await h.click(byId(panel.renderTakeover(colors, run), `takeover-${dir}`));
+  assert.equal(h.clipboard[1], batchPrompt);
+  assert.deepEqual(h.calls[0], { hd: "/hd.py", args: ["release", "--run", dir, "--repo", "/r", "--as-user"] });
+  h.setReleaseReply(() => ({ ok: false, out: "FAILURE=RUN_STOPPING" }));
+  await h.click(byId(panel.renderTakeover(colors, run), `takeover-${dir}`));
+  assert.equal(h.clipboard.length, 2);
+  assert.match(h.notifications[0].body, /RUN_STOPPING/);
 });
 
 test("absent owners disable discussion actions with a useful tooltip, even if their terminal now runs another program", () => {
@@ -599,12 +730,14 @@ test("the toolbar places Topic import beside new Topic only in a local space", a
   assert.equal(byId(panel.render(h.cx), "import-topic"), undefined);
 });
 
-test("Topic wording uses 负责人 and retains 主 agent for run-level handover", () => {
+test("Topic wording uses 负责人 and retains 主 agent for run-level handover", async () => {
   for (const [start, end] of [
     ["  renderForm(", "  renderTakeoverAgents("], ["  moveDiscussion(", "  stepsFor("],
     ["  renderBacklog(", "  addingRows("], ["  renderOwner(", "  renderHandoffExecutor("],
   ]) assert.doesNotMatch(source.slice(source.indexOf(start), source.indexOf(end)), /主 agent/);
   assert.doesNotMatch(model.exportNote({ id: "k1", title: "Task" }, "/x"), /主 agent/);
   assert.doesNotMatch(model.discussionNotice("export", "/x", "A", "").title, /主 agent/);
-  assert.match(model.taskTakeoverPrompt({ dir: "/r", kind: "dev" }, { id: "k1", title: "Task" }, false), /主 agent/);
+  const h = harness(), view = await h.dialog({ role: "takeover", programs,
+    run: { dir: "/r/.cc-dispatch/dev-one" }, task: { id: "k1", title: "Task" }, mainName: "主 agent" });
+  assert.match(texts(view.renderDialog()).join(""), /主 agent/);
 });

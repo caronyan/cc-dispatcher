@@ -4,7 +4,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import { exec, hc, run, spaces, agents, terminals, panes, focused, theme, settings, layout, openOverlay, closeOverlay, readTextFile, knownAgents, checking, notify, props as blockProps } from "herdr";
-import { statsKey, callTags, callStage, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, mainLive, taskHandoff, takeoverPrompt, canTakeOverTask, taskTakeoverPrompt, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicRepo, topicKey, findTopic, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice, mainKey, ownerPresence, ownerUnfinished, topicTakeoverPrompt, topicExportName } from "./model.js";
+import { statsKey, callTags, callStage, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, mainLive, taskHandoff, canTakeOverTask, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicRepo, topicKey, findTopic, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice, mainKey, ownerPresence, ownerUnfinished, topicExportName } from "./model.js";
 import { findRepo, knownRoots, loadRuns, loadReport, loadTasks, loadDiff, loadEvents, loadStopReport, loadHandoff, loadHandoffPrompt, controlRun, handOver, earlierReports, loadStats, loadBg, loadOutput, loadLive, loadQuota, archiveRun, saveAnswer, topicCmd, loadSummary, loadOwnerDraft } from "./loader.js";
 import { assignTasks, bgView, bgSummary, liveMarkdown, BG_MORE } from "./bg.js";
 import { topicTotals, callSpend, fmtTok, fmtDur } from "./stats.js";
@@ -432,7 +432,7 @@ export default class Dispatch extends View {
       this.programs = p.programs ?? []; this.programsAt = 0; this.programsBusy = false; this.programsRequest = null;
       this.prepare = false; this.ownerInputChecking = false; this.notesReason = null;
       this.notesWaiting = false; this.notesReading = false; this.notesGeneration = 0; this.ownerStale = false;
-      if (ownerPresence(p.topic?.owner, agents()) === "idle" && !p.topic.unfinished?.length) this.checkOwnerDraft(cx, p);
+      if (ownerPresence(p.topic?.owner, agents()) === "idle") this.checkOwnerDraft(cx, p);
       this.refreshPrograms(cx, p.on ?? null);
       cx.timer.every(POLL, (cx) => { if (this.notesWaiting) this.refreshOwnerNotes(cx, p); });
       return;
@@ -446,6 +446,7 @@ export default class Dispatch extends View {
     if (["dispatch", "task", "backlog", "newtopic", "takeover"].includes(this.role)) {
       const p = blockProps() ?? {};
       this.sending = false; this.failed = null; this.kind = p.task?.kind ?? p.next?.kind ?? "dev";
+      this.takeoverGeneration = 0;
       const field = (value, rows, placeholder) => {
         const box = TextareaState.new({ value: value ?? "", rows, placeholder });
         box.on("change", (_e, cx) => cx.notify());
@@ -807,9 +808,8 @@ export default class Dispatch extends View {
   topicProps(topic) {
     return topic ? { id: topic.id, title: topic.title, implicit: topic.implicit, archived: topic.archived, pausedAt: topic.pausedAt,
       deleting: topic.deleting, follows: topic.follows ?? [], messages: topic.messages, repo: topicRepo(topic), dir: topicDir(topic), on: this.ctx?.on ?? null,
-      owner: topic.owner, presence: ownerPresence(topic.owner, agents()), ownerNotes: topic.ownerNotes,
-      unfinished: ownerUnfinished(topic, this.runs).map((item) => ({ ...item,
-        takeover: this.taskTakeoverProps(topic, topic.tasks.find((task) => task.id === item.id)) })),
+      owner: topic.owner, presence: ownerPresence(topic.owner, agents()), ownerNotes: topic.ownerNotes, release: topic.release,
+      unfinished: ownerUnfinished(topic, this.runs),
       tasks: topic.tasks.map((task) => ({ id: task.id, title: task.title, run: task.runDir, dependsOn: [...(task.dependsOn ?? [])] })),
       runs: topic.runs.map((r) => ({ id: r.id, dir: r.dir, repo: topicRepo(runTopic(r)), hd: r.hd })) } : null;
   }
@@ -1074,7 +1074,11 @@ export default class Dispatch extends View {
         .child(topic.owner?.agent ? this.renderExecutor(t, mainKey(topic.owner.agent)) : icon("handover", 13, t.muted)))
       .child(div().size(6).flex_none().rounded_full()
         .when(presence === "absent", (el) => el.border(1).border_color(color))
-        .when(presence !== "absent", (el) => el.bg(color)));
+        .when(presence !== "absent", (el) => el.bg(color)))
+      .when(Boolean(topic.release), (el) => el
+        .child(div().id(`owner-release-${topicKey(topic)}`).flex_none().text_size(S().label).text_color(t.accent)
+          .tooltip(`来源：${topic.release.via === "agent" ? "原 agent" : "面板"} · ${topic.release.at != null ? new Date(Number(topic.release.at) * 1000).toLocaleString() : "时间未知"}`)
+          .child("已同意交出")));
   }
 
   renderOwnerWaiting(t, topic) {
@@ -1293,7 +1297,7 @@ export default class Dispatch extends View {
   }
 
   /** The Task summary dialog: what the Task is, where it ended up, and each card with its status and report. */
-  // 交接: a new main agent, in a new tab, takes the Task's run over from its files (taskTakeoverPrompt).
+  // 交接: release the Task's run as a batch and pass its prompt to a new main agent.
   openTaskTakeover(topic, task, done) {
     this.showTaskTakeover(this.taskTakeoverProps(topic, task, done));
   }
@@ -1529,7 +1533,7 @@ export default class Dispatch extends View {
           cx.spawn(async (cx) => {
             const text = await loadHandoffPrompt(io(on), r);
             if (!text) return;
-            cx.write_to_clipboard(text.trim());
+            cx.write_to_clipboard(text);
             this.copied = r.dir; cx.notify();
             cx.timer.after(2000, (cx) => { if (this.copied === r.dir) { this.copied = null; cx.notify(); } });
           });
@@ -1537,9 +1541,7 @@ export default class Dispatch extends View {
         .child(action(`retire-${r.dir}`, "收尾", "archive", t, this.confirmRetire(r), { color: t.muted })));
   }
 
-  // Under the head: a run whose main agent is gone and that is not done. Copy resume prompt puts the
-  // words for a new main agent (any program that loads the skills) on the clipboard: it runs
-  // hd_dispatch.py takeover, which recovers lost helpers and adopts the run in one step.
+  // A run whose main agent is gone uses the same release batch as a Task's takeover dialog.
   renderTakeover(t, r) {
     const stats = this.stats.runs[r.dir];
     if (!needsTakeover(r, terminals(), stats?.status, Boolean(this.stats.finished?.[r.dir]))) return null;
@@ -1547,10 +1549,20 @@ export default class Dispatch extends View {
     return h_flex().flex_none().min_h(34).px(12).py(5).gap(8).items_center().border_t(1).border_color(t.border).bg(t.surface)
       .child(icon("handover", 11, t.accent))
       .child(div().flex_1().min_w(0).truncate().tooltip(String(takeoverBanner(r))).text_size(S().label).text_color(t.accent).child(takeoverBanner(r)))
-      .child(action(`takeover-${r.dir}`, this.copied === key ? "已复制" : "复制接手提示", "task", t, (_e, cx) => {
-        cx.write_to_clipboard(takeoverPrompt(r));
-        this.copied = key; cx.notify();
-        cx.timer.after(2000, (cx) => { if (this.copied === key) { this.copied = null; cx.notify(); } });
+      .child(action(`takeover-${r.dir}`, this.takeoverPending?.has(r.dir) ? "正在准备…" : this.copied === key ? "已复制" : "复制接手提示", "task", t, (_e, cx) => {
+        this.takeoverPending ??= new Set();
+        if (this.takeoverPending.has(r.dir)) return;
+        this.takeoverPending.add(r.dir); cx.notify();
+        const p = { run: r, on: this.ctx?.on ?? null, repo: topicRepo(runTopic(r)) };
+        cx.spawn(async (cx) => {
+          try {
+            const prompt = await this.releasePrompt(p, ["--run", r.dir]);
+            cx.write_to_clipboard(prompt);
+            this.copied = key;
+            cx.timer.after(2000, (cx) => { if (this.copied === key) { this.copied = null; cx.notify(); } });
+          } catch (e) { notify({ title: "交接失败", body: String(e?.message ?? e), level: "error" }); }
+          finally { this.takeoverPending.delete(r.dir); cx.notify(); }
+        });
       }, { color: t.accent }));
   }
 
@@ -2520,36 +2532,65 @@ export default class Dispatch extends View {
       .when(Boolean(this.programsError), (el) => el.child(note(t, this.programsError, t.ansi3)));
   }
 
+  async releasePrompt(p, args) {
+    const problem = sourceProblem(p);
+    if (problem) throw new Error(problem);
+    const files = io(p.on ?? null);
+    const res = await topicCmd(files, p.hd ?? p.run?.hd, ["release", ...args, "--repo", sourceRepo(p), "--as-user"]);
+    const failure = outputValue(res.out, "FAILURE");
+    if (!res.ok || failure) throw new Error(`创建交接批次失败：${[failure, commandError(res.out)].filter(Boolean).join(" · ")}`);
+    const batch = outputValue(res.out, "BATCH"), path = outputValue(res.out, "PROMPT");
+    if (!batch || !path) throw new Error("交接没有返回有效的 BATCH 和 PROMPT，请重试。");
+    const prompt = await files.readText(path);
+    if (!prompt?.trim()) throw new Error(`无法读取交接提示：${path}`);
+    return prompt;
+  }
+
+  requestTaskTakeover(cx, p, way, program, close) {
+    if (this.sending || (way === "tab" && !program)) return;
+    if (!this.requireSource(cx, p)) return;
+    this.sending = true; this.failed = null; cx.notify();
+    const generation = ++this.takeoverGeneration;
+    cx.spawn(async (cx) => {
+      try {
+        const prompt = await this.releasePrompt(p, ["--run", p.run.dir]);
+        if (generation !== this.takeoverGeneration) return;
+        if (way === "tab") {
+          run("tab.new", { space: p.space, folder: sourceRepo(p), argv: program.run, task: prompt });
+          close();
+        } else {
+          cx.write_to_clipboard(prompt); this.copied = "takeover";
+          cx.timer.after(2000, (cx) => { if (this.copied === "takeover") { this.copied = null; cx.notify(); } });
+        }
+      } catch (e) {
+        if (generation === this.takeoverGeneration) this.failed = String(e?.message ?? e);
+      } finally {
+        if (generation === this.takeoverGeneration) { this.sending = false; cx.notify(); }
+      }
+    });
+  }
+
   renderTaskTakeover(t, p, close) {
     const installed = this.programs.filter((program) => program.installed && program.run?.length);
     const picked = installed.find((program) => program.key === this.pick)
       ?? installed.find((program) => mainKey(program.key) !== mainKey(p.mainKey)) ?? installed[0] ?? null;
-    const prompt = taskTakeoverPrompt(p.run, p.task, p.live, p.done);
-    const go = (_e, cx) => {
-      if (!picked) return;
-      if (!this.requireSource(cx, p)) return;
-      run("tab.new", { space: p.space, folder: sourceRepo(p), argv: picked.run, task: prompt });
-      close(_e, cx);
-    };
-    const copy = (_e, cx) => {
-      cx.write_to_clipboard(prompt); this.copied = "takeover"; cx.notify();
-      cx.timer.after(2000, (cx) => { if (this.copied === "takeover") { this.copied = null; cx.notify(); } });
-    };
     return dialogFrame(t, "takeover", `交接 ${p.task.title}`, [
       v_flex().id("takeover-fields").flex_1().min_h(0).overflow_y_scrollbar().gap(10)
         .child(note(t, p.done ? "这个 Task 已经完成。新的 agent 会读它的结论、产物和运行记录，问你接下来要继续做什么；再开始做时 Task 会重新打开。"
-          : "新的 agent 会自己查这个 Task 的运行记录、卡片、回报和代码现状，接着做下去；不需要原来的 agent 先写交接材料。", t.foreground))
+          : "新的 agent 会自己查这个 Task 的运行记录、卡片、回报和代码现状，向你复述进度和下一步，确认后再继续；不需要原来的 agent 先写交接材料。", t.foreground))
         .child(note(t, p.live ? `${p.mainName} 还在线：交接后它对这个运行的操作会被拒绝，可以关掉它的标签页。`
           : `${p.mainName} 已经不在了。`, p.live ? t.ansi3 : t.muted))
         .child(note(t, p.willSwitchOwner ? "接手后它也会成为这个 Topic 的负责人。"
           : p.ownerIsPrevious ? `原负责人还有 ${(p.remaining ?? []).map((item) => `${item.id}「${item.title}」`).join("、")} 没做完，接手后负责人不变。`
           : "只交接这个 Task，Topic 的负责人不变。", p.willSwitchOwner ? t.accent : t.muted))
-        .child(this.renderTakeoverAgents(t, installed, picked)),
+        .child(this.renderTakeoverAgents(t, installed, picked, !this.sending)),
       this.failed && note(t, this.failed, t.ansi1),
     ], [
       dialogButton("cancel", "取消", t, close),
-      dialogButton("copy", this.copied === "takeover" ? "已复制" : "复制提示", t, copy),
-      dialogButton("go", "新开标签页并交接", t, go, "primary", Boolean(picked)),
+      dialogButton("copy", this.copied === "takeover" ? "已复制" : "复制提示", t,
+        (_e, cx) => this.requestTaskTakeover(cx, p, "copy", null, close), "secondary", !this.sending),
+      dialogButton("go", this.sending ? "正在准备交接…" : "新开标签页并交接", t,
+        (_e, cx) => this.requestTaskTakeover(cx, p, "tab", picked, close), "primary", Boolean(picked) && !this.sending),
     ], close);
   }
 
@@ -2566,31 +2607,43 @@ export default class Dispatch extends View {
     });
   }
 
-  finishOwnerTakeover(cx, p, skipNotes = false) {
+  finishOwnerTakeover(cx, p) {
     const next = this.ownerNext;
-    if (!next) return;
+    if (!next || this.sending) return;
     if (!this.requireSource(cx, p)) return;
-    const prompt = topicTakeoverPrompt(p.topic, p.hd, sourceRepo(p), ownerPresence(p.topic.owner, agents()) !== "absent", skipNotes);
-    this.ownerNext = null; this.notesWaiting = false; this.notesGeneration++;
-    if (next.way === "tab") {
-      run("tab.new", { space: p.space, folder: sourceRepo(p), argv: next.program.run, task: prompt });
-      this.ownerClose();
-    } else {
-      cx.write_to_clipboard(prompt); this.copied = "owner"; cx.notify();
-      cx.timer.after(2000, (cx) => { if (this.copied === "owner") { this.copied = null; cx.notify(); } });
-    }
+    this.ownerNext = null; this.notesWaiting = false; this.sending = true; this.failed = null;
+    const generation = ++this.notesGeneration;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const prompt = await this.releasePrompt(p, ["--topic", p.topic.id]);
+        if (generation !== this.notesGeneration) return;
+        if (next.way === "tab") {
+          run("tab.new", { space: p.space, folder: sourceRepo(p), argv: next.program.run, task: prompt });
+          this.ownerClose();
+        } else {
+          cx.write_to_clipboard(prompt); this.copied = "owner";
+          cx.timer.after(2000, (cx) => { if (this.copied === "owner") { this.copied = null; cx.notify(); } });
+        }
+      } catch (e) {
+        if (generation === this.notesGeneration) this.failed = String(e?.message ?? e);
+      } finally {
+        if (generation === this.notesGeneration) { this.sending = false; cx.notify(); }
+      }
+    });
   }
 
   requestOwnerTakeover(cx, p, way, program, close) {
-    if (this.sending || this.notesWaiting || this.ownerInputChecking || this.ownerStale || (way === "tab" && !program) || p.topic.unfinished?.length) return;
+    if (this.sending || this.notesWaiting || this.ownerInputChecking || this.ownerStale || (way === "tab" && !program)) return;
     if (!this.requireSource(cx, p)) return;
     this.ownerNext = { way, program }; this.ownerClose = close; this.failed = null;
     if (!this.prepare || ownerPresence(p.topic.owner, agents()) !== "idle") {
-      this.finishOwnerTakeover(cx, p, true); return;
+      this.finishOwnerTakeover(cx, p); return;
     }
     this.sending = true; cx.notify();
     const generation = ++this.notesGeneration;
     cx.spawn(async (cx) => {
+      let unavailable = false;
       try {
         const res = await topicCmd(io(p.on ?? null), p.hd,
           ["topic", "notes", "--topic", p.topic.id, "--request", "--repo", sourceRepo(p), "--as-user"]);
@@ -2600,10 +2653,12 @@ export default class Dispatch extends View {
           this.notesReason = {
             offline: "负责人已不在，无法先整理讨论。", busy: "负责人正在忙，无法先整理讨论。",
             draft: "负责人的输入框里有草稿，无法先整理讨论。", agent: "终端里的程序已变，无法先整理讨论。",
-            tasks: "负责人还有未完成的 Task，请关闭弹窗并刷新 Topic，先交接这些 Task 后再换负责人。",
+            tasks: "负责人还有未完成的 Task，无法先整理讨论，将与 Topic 一起直接交接。",
           }[reason];
-          if (this.notesReason) this.prepare = false;
-          if (reason === "tasks") this.ownerStale = true;
+          if (outputValue(res.out, "FAILURE") === "NOTES_UNAVAILABLE") {
+            this.notesReason ??= "负责人无法接收整理请求，将直接交接。";
+            this.prepare = false; unavailable = true; return;
+          }
           throw new Error(this.notesReason ?? `请求整理失败：${commandError(res.out)}`);
         }
         this.notesFile = outputValue(res.out, "NOTES");
@@ -2613,8 +2668,12 @@ export default class Dispatch extends View {
         if (generation === this.notesGeneration) { this.failed = String(e?.message ?? e); this.ownerNext = null; }
       } finally {
         if (generation === this.notesGeneration) {
-          this.sending = false; cx.notify();
-          if (this.notesWaiting) this.refreshOwnerNotes(cx, p);
+          this.sending = false;
+          if (unavailable) this.finishOwnerTakeover(cx, p);
+          else {
+            cx.notify();
+            if (this.notesWaiting) this.refreshOwnerNotes(cx, p);
+          }
         }
       }
     });
@@ -2643,13 +2702,6 @@ export default class Dispatch extends View {
   renderOwnerTakeover(t, p, close) {
     const topic = p.topic, unfinished = topic.unfinished ?? [];
     const name = topic.owner?.agent ? `负责人（${agentLabel(mainKey(topic.owner.agent))}）` : "原负责人";
-    if (unfinished.length) return dialogFrame(t, "owner-takeover", "换负责人", [
-      v_flex().id("owner-blocking").flex_1().min_h(0).overflow_y_scrollbar().gap(10)
-        .child(note(t, `${name}还有 ${unfinished.map((item) => `${item.id}「${item.title}」`).join("、")} 没做完，换负责人前先交接这些 Task。`, t.ansi3))
-        .children(unfinished.map((item) => h_flex().gap(8).items_center()
-          .child(div().flex_1().min_w(0).text_size(S().small).child(`${item.id} · ${item.title}`))
-          .child(action(`owner-task-${item.id}`, "去交接", "handover", t, () => this.showTaskTakeover(item.takeover), { color: t.accent })))),
-    ], [dialogButton("cancel", "关闭", t, close)], close);
     const presence = ownerPresence(topic.owner, agents());
     const installed = this.programs.filter((program) => program.installed && program.run?.length);
     const picked = installed.find((program) => program.key === this.pick)
@@ -2658,7 +2710,11 @@ export default class Dispatch extends View {
     const waiting = this.notesWaiting, busy = this.sending || waiting || this.ownerInputChecking || this.ownerStale;
     return dialogFrame(t, "owner-takeover", "换负责人", [
       v_flex().id("owner-fields").flex_1().min_h(0).overflow_y_scrollbar().gap(12)
-        .child(note(t, `${name}${presence === "absent" ? "已经不在了" : presence === "busy" ? "正在忙" : presence === "idle" ? "当前空闲" : "当前在线"}。新的负责人会先读 Topic 记录，复述现状后问你下一步。`, t.foreground))
+        .child(note(t, `${name}${presence === "absent" ? "已经不在了" : presence === "busy" ? "正在忙" : presence === "idle" ? "当前空闲" : "当前在线"}。新的负责人会先读 Topic 和运行记录，复述进度、接手范围和下一步，确认后再继续。`, t.foreground))
+        .when(unfinished.length > 0, (el) => el
+          .child(v_flex().id("owner-tasks").gap(6).flex_none()
+            .child(note(t, "这些 Task 会一起交给新负责人：", t.accent))
+            .children(unfinished.map((item) => note(t, `${item.id} · ${item.title}`).tooltip(item.run)))))
         .when(presence !== "absent", (el) => el
           .child(h_flex().id("owner-prepare").gap(8).items_center().flex_none()
             .when(canPrepare && !busy, (box) => box.cursor_pointer().on_click((_e, cx) => { this.prepare = !this.prepare; cx.notify(); }))
@@ -2673,10 +2729,10 @@ export default class Dispatch extends View {
       this.failed && note(t, this.failed, t.ansi1),
     ], [
       dialogButton("cancel", "取消", t, close),
-      waiting ? dialogButton("owner-skip", "不等了，直接交接", t, (_e, cx) => this.finishOwnerTakeover(cx, p, true), "primary")
+      waiting ? dialogButton("owner-skip", "不等了，直接交接", t, (_e, cx) => this.finishOwnerTakeover(cx, p), "primary")
         : dialogButton("copy", this.copied === "owner" ? "已复制" : "复制提示", t,
           (_e, cx) => this.requestOwnerTakeover(cx, p, "copy", null, close), "secondary", !busy),
-      !waiting && dialogButton("go", this.ownerInputChecking ? "正在检查输入框…" : this.sending ? "正在请求整理…" : "新开标签页并交接", t,
+      !waiting && dialogButton("go", this.ownerInputChecking ? "正在检查输入框…" : this.sending ? "正在准备交接…" : "新开标签页并交接", t,
         (_e, cx) => this.requestOwnerTakeover(cx, p, "tab", picked, close), "primary", Boolean(picked) && !busy),
     ], close);
   }
@@ -2971,6 +3027,7 @@ export default class Dispatch extends View {
   renderDialog() {
     const t = theme(), p = blockProps() ?? {}, close = () => {
       if (p.role === "owner-takeover") { this.notesGeneration++; this.notesWaiting = false; this.ownerNext = null; }
+      if (p.role === "takeover") this.takeoverGeneration++;
       if (p.role === "timeline") this.exportClosed = true;
       closeOverlay(p.overlay);
     };

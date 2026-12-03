@@ -644,6 +644,7 @@ export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
       pausedAt: epochMs(raw.paused_at), deleting: Boolean(raw.deleting), owner: raw.owner ?? null,
       ownerChanges: Array.isArray(raw.owner_changes) ? raw.owner_changes.filter(objectJSON) : [],
       ownerNotes: objectJSON(raw.owner_notes) ? raw.owner_notes : null,
+      release: objectJSON(raw.release) ? raw.release : null,
       imported: objectJSON(raw.imported) ? raw.imported : null,
       createdAt: epochMs(raw.created_at) ?? 0, tasks: [], backlog: [], runs: [], updatedAt: 0,
       follows: Array.isArray(raw.follows) ? raw.follows.filter((id) => typeof id === "string") : [],
@@ -698,7 +699,7 @@ export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
       id: `run:${baseName(run.dir)}`, title: baseName(run.dir), implicit: true,
       archived: run.archived ?? null, pausedAt: run.control?.state === "paused" ? epochMs(run.control.at) : null,
       deleting: false, owner: null, createdAt: run.startedAt || 0, tasks: [task], backlog: [], runs: [run], updatedAt: 0,
-      ownerChanges: [], ownerNotes: null, imported: null,
+      ownerChanges: [], ownerNotes: null, release: null, imported: null,
       follows: [], messages: { unacked: 0, openIn: 0, answersUnacked: 0, openOut: 0 },
       approvals: parseApprovals(null),
     });
@@ -731,7 +732,7 @@ export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
       taskContexts.get(task).group = task.group;
     }
     topic.updatedAt = Math.max(topic.createdAt, topic.archived || 0, topic.pausedAt || 0, lastMessageAt,
-      epochMs(topic.ownerNotes?.at) || 0, epochMs(topic.imported?.at) || 0,
+      epochMs(topic.ownerNotes?.at) || 0, epochMs(topic.release?.at) || 0, epochMs(topic.imported?.at) || 0,
       ...topic.ownerChanges.map((change) => epochMs(change.at) || 0),
       ...[...topic.approvals.open, ...topic.approvals.history].flatMap((item) => [item.createdAt, item.decidedAt || 0]),
       ...topic.tasks.flatMap((t) => [t.createdAt, t.startedAt || 0, t.finishedAt || 0, t.abandonedAt || 0, t.request?.at || 0, t.request?.deliveredAt || 0]),
@@ -2149,22 +2150,6 @@ export function ownerPresence(owner, agents) {
   return ["idle", "done"].includes(state) ? "idle" : ["working", "blocked", "error"].includes(state) ? "busy" : "online";
 }
 
-const shellWord = (s) => /^[\w./:@-]+$/.test(s) ? s : `'${String(s).replace(/'/g, "'\\''")}'`;
-
-/** The new owner learns the whole Topic before asking the person what to do next. */
-export function topicTakeoverPrompt(topic, hd, repo, live, skipNotes = false) {
-  const cmd = hd ? `python3 ${shellWord(hd)}` : "python3 <cc-dispatcher>/shared/scripts/hd_dispatch.py";
-  const args = `--topic ${shellWord(topic.id)}${repo ? ` --repo ${shellWord(repo)}` : ""}`;
-  return [
-    `在 herdr 中接手 Topic「${topic.title}」（${topic.id}）的负责人。用户已在面板上决定交接。`,
-    `先运行 \`${cmd} topic takeover ${args}${live ? " --force" : ""}\`。`,
-    skipNotes ? "用户已选择直接交接；逐个读完输出中已存在的 READ 文件，NOTES_PENDING 不阻止这次接手，缺的整理说明之后再补。"
-      : "逐个读完输出中的 READ 文件；如有 NOTES_PENDING，先等整理完成或问我是否直接接手。",
-    `再运行 \`${cmd} topic peers ${args}\`，了解各 Task 的结论、已完成、遗留和产物；对其中的运行执行 \`${cmd} ask --list --run <运行目录>\`，查看未答待决项。`,
-    "向我复述背景、当前方案、已定决定和遗留问题，然后问我下一步做什么。",
-  ].join("\n");
-}
-
 /** Whether a run's main agent still runs: its parent terminal (the newest dispatcher or adopter) runs an agent. */
 export const mainLive = (r, terminals) => Boolean(r?.parent && agentIn((terminals ?? []).find((x) => x.address === r.parent)));
 
@@ -2184,41 +2169,14 @@ export function needsTakeover(r, terminals, cards, finished = false) {
 export const skillOf = (r) => `cc-herdr-dispatch-${r?.kind && r.kind !== "probe" ? r.kind : "dev"}`;
 
 /**
- * What the person gives a new main agent (Claude Code, Codex, any agent that loads the skills) to carry
- * the run on: the skill, the run folder and the one command that takes it over (hd_dispatch.py takeover).
- */
-export function takeoverPrompt(r) {
-  const hd = r?.hd ? `python3 ${shellWord(r.hd)}` : "python3 <cc-dispatcher>/shared/scripts/hd_dispatch.py";
-  return `用 ${skillOf(r)} skill 接手 herdr 里一次主 agent 已经不在的运行，运行目录 ${r.dir}。`
-    + `按 shared/herdr.md「接手运行」做：先运行 \`${hd} takeover --run ${shellWord(r.dir)}\`，照它的输出做，再向我复述现状。`
-    + "我确认之前，不要派发、发送、合并或清理。";
-}
-
-/**
  * Whether a Task offers 交接 (a new main agent takes its run over, whether or not the old one is still there or
- * wrote anything; a finished Task too, to carry it on): it has a run that is not abandoned, stopping or already
- * handed off, in a Topic that is not archived or being deleted.
+ * wrote anything; a finished or handed-off Task too): it has a run that is not abandoned or stopping,
+ * in a Topic that is not archived or being deleted.
  */
 export function canTakeOverTask(task, topic) {
   const r = task?.run, state = r?.control?.state ?? "running";
-  return Boolean(r?.dir) && task.abandonedAt == null && !["stopping", "handoff"].includes(state)
+  return Boolean(r?.dir) && task.abandonedAt == null && state !== "stopping"
     && !topic?.archived && !topic?.deleting;
-}
-
-/**
- * What the panel gives the agent taking a Task over: the takeover command (with --force while the old main
- * agent still runs: the person chose to hand it over), and to find out where the Task stands from its files,
- * since the old one may have written nothing (an API key ran dry), then carry on as its skill says.
- */
-export function taskTakeoverPrompt(r, task, live, done = false) {
-  const hd = r?.hd ? `python3 ${shellWord(r.hd)}` : "python3 <cc-dispatcher>/shared/scripts/hd_dispatch.py";
-  return [
-    `用 ${skillOf(r)} skill 接手 herdr 里 Task「${task.title}」（${task.id}）的运行，运行目录 ${r.dir}。用户已在面板上决定由你接手。`,
-    `按 shared/herdr.md「接手运行」做：先运行 \`${hd} takeover --run ${shellWord(r.dir)}${live ? " --force" : ""}\`，照它的输出做。`,
-    "原来的主 agent 可能没写交接材料（比如它的额度或 API 余额用完了）：以运行目录里的 state.json、log.md、agents/ 下的回报、worktree 和 git 现状为准，自己查清做到哪一步、还剩什么。",
-    done ? "这个 Task 已经完成：读它的结论和产物，向我简短复述后问我接下来要继续做什么；再派发或继续时脚本会把它重新打开。"
-      : "向我简短复述现状后，按这个 skill 的流程接着做，原有的确认点照常保留。",
-  ].join("\n");
 }
 
 /** The line under the head of a run waiting for a new main agent. */

@@ -1,42 +1,42 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import { takeoverPrompt, taskTakeoverPrompt, topicTakeoverPrompt } from "../cc-dispatch/mods/cc-dispatch/model.js";
+import { loadHandoffPrompt, topicCmd } from "../cc-dispatch/mods/cc-dispatch/loader.js";
 
-function commandArgs(command) {
-  const parsed = spawnSync("sh", ["-c", `set -- ${command}; printf '%s\\000' "$@"`], { encoding: "utf8" });
-  assert.equal(parsed.status, 0, parsed.stderr);
-  return parsed.stdout.split("\0").slice(0, -1);
-}
-
-const commands = (prompt) => Array.from(prompt.matchAll(/`(python3 [^`]+)`/g), (match) => match[1]);
-
-for (const [name, root] of [["spaces", "/my project"], ["single quotes", "/my project's tools"]]) {
-  const run = { dir: `${root}/.cc-dispatch/dev-one`, hd: `${root}/shared/scripts/hd_dispatch.py`, kind: "dev" };
-
-  test(`run takeover commands preserve paths with ${name} as single arguments`, () => {
-    const [command] = commands(takeoverPrompt(run));
-    assert.deepEqual(commandArgs(command), ["python3", run.hd, "takeover", "--run", run.dir]);
-  });
-
-  test(`Task takeover commands preserve paths with ${name} and force only a live main agent`, () => {
-    for (const live of [false, true]) for (const done of [false, true]) {
-      const [command] = commands(taskTakeoverPrompt(run, { id: "k1", title: "Task" }, live, done));
-      assert.deepEqual(commandArgs(command), [
-        "python3", run.hd, "takeover", "--run", run.dir, ...(live ? ["--force"] : []),
-      ]);
+for (const [name, folder] of [["spaces", "my project"], ["single quotes", "my project's tools"]]) {
+  test(`panel release commands preserve paths with ${name} and use the script's prompt`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "cc-release-argv-")), repo = join(root, folder);
+    const hd = join(repo, "hd dispatch.py"), batch = join(repo, ".cc-dispatch/handoffs/panel batch");
+    const prompt = "  Script prompt: read the batch and confirm the scope before continuing.\n";
+    mkdirSync(batch, { recursive: true });
+    writeFileSync(join(batch, "prompt.md"), prompt);
+    writeFileSync(hd, [
+      "import json, sys",
+      "from pathlib import Path",
+      'repo = Path(sys.argv[sys.argv.index("--repo") + 1])',
+      '(repo / "argv.json").write_text(json.dumps(sys.argv[1:]))',
+      'batch = repo / ".cc-dispatch/handoffs/panel batch"',
+      'print(f"BATCH={batch}\\nPROMPT={batch / \'prompt.md\'}\\nRUNS=1\\nTOPICS=1")',
+    ].join("\n"));
+    const io = {
+      sh: async (script, args) => {
+        const result = spawnSync("sh", ["-c", script, "cc-dispatch-panel", ...args], {
+          encoding: "utf8", env: { ...process.env, HC_TERMINAL_ID: "panel-terminal" },
+        });
+        return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+      },
+      readText: async (path) => readFileSync(path, "utf8"),
+    };
+    for (const scope of [["--topic", "A"], ["--run", join(repo, ".cc-dispatch/dev one")]]) {
+      const args = ["release", ...scope, "--repo", repo, "--as-user"];
+      const result = await topicCmd(io, hd, args);
+      assert.equal(result.ok, true, result.out);
+      assert.deepEqual(JSON.parse(readFileSync(join(repo, "argv.json"), "utf8")), args);
+      assert.equal(result.out, `BATCH=${batch}\nPROMPT=${batch}/prompt.md\nRUNS=1\nTOPICS=1`);
+      assert.equal(await loadHandoffPrompt(io, { control: { batch } }), prompt);
     }
   });
 }
-
-test("Topic takeover and peer commands retain quoted paths and their existing arguments", () => {
-  const hd = "/my project's tools/shared/scripts/hd_dispatch.py", repo = "/my project's repo";
-  const topic = { id: "A", title: "Topic" };
-  for (const live of [false, true]) {
-    const [takeover, peers] = commands(topicTakeoverPrompt(topic, hd, repo, live));
-    assert.deepEqual(commandArgs(takeover), [
-      "python3", hd, "topic", "takeover", "--topic", "A", "--repo", repo, ...(live ? ["--force"] : []),
-    ]);
-    assert.deepEqual(commandArgs(peers), ["python3", hd, "topic", "peers", "--topic", "A", "--repo", repo]);
-  }
-});

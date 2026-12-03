@@ -67,7 +67,7 @@ export async function controlRun({ sh }, r, op) {
   return { ok: res.code === 0, text };
 }
 
-/** Invoke hd_dispatch.py with literal argv, including the leading "topic" command. */
+/** Invoke hd_dispatch.py with literal argv, including the leading command ("topic", "release", ...). */
 export async function topicCmd({ sh }, hd, args) {
   const res = await sh(TOPIC_SCRIPT, [hd ?? "", ...args]);
   const out = [res.stdout, res.stderr].filter(Boolean).join("\n").trim();
@@ -109,7 +109,10 @@ export async function handOver({ sh }, r, c, to) {
 export const loadHandoff = ({ readText }, r) => r.control?.package ? readText(`${r.control.package}/handoff.md`) : Promise.resolve(null);
 
 /** A run being handed off: the prompt for the next main agent, or null. */
-export const loadHandoffPrompt = ({ readText }, r) => r.control?.prompt ? readText(r.control.prompt) : Promise.resolve(null);
+export const loadHandoffPrompt = ({ readText }, r) => {
+  const path = r.control?.batch ? `${r.control.batch}/prompt.md` : r.control?.prompt;
+  return path ? readText(path) : Promise.resolve(null);
+};
 
 /** A stopped run's stop.md, or null. */
 export const loadStopReport = ({ readText }, r) => readText(r.control?.report || `${r.dir}/stop.md`);

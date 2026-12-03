@@ -9,7 +9,7 @@ import {
   summary, callDetail, runSpace, splitBySpace, callStage, runStage, stageSummary, groupByStage, SETTLED, cardCounts, ago, handoffAsk, handoffText, prettyReport, taskPath, timelineMarkdown, eventWords,
   CONTROL_SEP, parseControls, controlOps, controlBanner, quotaAgent, runQuotaAgent, quotaView, runParent, activeRuns, callTags,
   ARCHIVE_SEP, parseArchived, canArchive, archivedAway, cardView, parkedWhy, handoffAsks,
-  agentIn, mainLive, needsTakeover, takeoverPrompt, takeoverBanner, skillOf, canTakeOverTask, taskTakeoverPrompt, taskHandoff,
+  agentIn, mainLive, needsTakeover, takeoverBanner, skillOf, canTakeOverTask, taskHandoff,
   ASKS_SEP, ANSWERS_SEP, parseAsks, pendingItems, pendingMap, itemLine, answerRecord, answerText, LIST_SCRIPT,
   TOPIC_SEP, BACKLOG_SEP, STATE_SEP, parseTopics, parseStates, buildTopics, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicKey,
 } from "../cc-dispatch/mods/cc-dispatch/model.js";
@@ -1252,12 +1252,9 @@ test("needsTakeover: the main agent is gone and the run is not done", () => {
   assert.equal(needsTakeover(run([working]), [], {}, true), false, "state.json says finished");
 });
 
-test("takeoverPrompt names the skill, the run and the takeover command, for any main agent", () => {
+test("takeover banners name any main agent and skills retain run kinds", () => {
   const r = { dir: "/r/.cc-dispatch/review-0107", kind: "review", hd: "/h/hd_dispatch.py", mainAgent: "codex" };
-  const p = takeoverPrompt(r);
-  assert.match(p, /cc-herdr-dispatch-review skill/);
-  assert.match(p, /`python3 \/h\/hd_dispatch\.py takeover --run \/r\/\.cc-dispatch\/review-0107`/);
-  assert.match(p, /确认之前/);
+  assert.equal(skillOf(r), "cc-herdr-dispatch-review");
   assert.equal(skillOf({ kind: "probe" }), "cc-herdr-dispatch-dev");
   assert.equal(takeoverBanner(r), "主 agent（Codex） 已经不在了 · 把提示交给新的主 agent");
   assert.equal(takeoverBanner({}), "主 agent 已经不在了 · 把提示交给新的主 agent");
@@ -1420,24 +1417,10 @@ test("a Task offers 交接 whether it goes on or has finished, and whether or no
   assert.equal(canTakeOverTask({ ...task, finishedAt: 1 }, {}), true);
   assert.equal(canTakeOverTask({ ...task, run: { dir: "/r", control: { retired: { at: 1 } } } }, {}), true);
   assert.equal(canTakeOverTask({ ...task, abandonedAt: 1 }, {}), false);
-  assert.equal(canTakeOverTask({ ...task, run: { dir: "/r", control: { state: "handoff" } } }, {}), false);
+  assert.equal(canTakeOverTask({ ...task, run: { dir: "/r", control: { state: "handoff" } } }, {}), true);
   assert.equal(canTakeOverTask({ ...task, run: { dir: "/r", control: { state: "stopping" } } }, {}), false);
   assert.equal(canTakeOverTask(task, { archived: true }), false);
   assert.equal(canTakeOverTask(task, { deleting: true }), false);
-});
-
-test("taskTakeoverPrompt has the new agent take over from the run's files, forcing only while the old one runs", () => {
-  const r = { dir: "/repo/.cc-dispatch/x", hd: "/hd.py", kind: "fix" };
-  const gone = taskTakeoverPrompt(r, { id: "t3", title: "修登录" }, false);
-  assert.match(gone, /cc-herdr-dispatch-fix/);
-  assert.match(gone, /修登录/);
-  assert.ok(gone.includes("`python3 /hd.py takeover --run /repo/.cc-dispatch/x`"));
-  assert.match(gone, /state\.json/);
-  assert.match(gone, /没写交接材料/);
-  const live = taskTakeoverPrompt(r, { id: "t3", title: "修登录" }, true);
-  assert.ok(live.includes("takeover --run /repo/.cc-dispatch/x --force`"));
-  assert.doesNotMatch(gone, /已经完成/);
-  assert.match(taskTakeoverPrompt(r, { id: "t3", title: "修登录" }, false, true), /已经完成.*问我接下来要继续做什么/);
 });
 
 test("the Task head's 交接 button sits beside its summary button and opens the takeover dialog", () => {
