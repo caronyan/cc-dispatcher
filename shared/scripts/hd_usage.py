@@ -241,7 +241,9 @@ def note(agent: str, over: list, runs: list) -> str:
     return (f"CC_HANDOFF=usage USAGE={usage} RUNS={' '.join(str(r) for r in runs)}\n"
             f"你作为主 agent 所用的 {AGENT_LABEL.get(agent, agent)} 账号额度快用完了（{what}，阈值 {threshold():.0f}%）。"
             f"先问用户要不要现在交接给别的主 agent：Claude Code 用 AskUserQuestion，其他 agent 直接在对话里问，然后停下等回答。"
-            f"问之前不要开始交接，也不要开始新的派发。用户同意：按 herdr.md「主 agent 交接」做（--why usage）。"
+            f"问之前不要开始交接，也不要开始新的派发。用户同意：按 herdr.md「主 agent 交接」写总说明，"
+            f"运行 handoff --all --notes <总说明文件> --why usage，一次交出本终端在当前仓库名下的全部未完成运行和负责的 Topic，"
+            f"把提示词原样交给用户后停下。"
             f"用户不同意：照常继续，这个窗口重置前不会再提示。")
 
 

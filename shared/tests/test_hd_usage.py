@@ -78,6 +78,8 @@ class Usage(unittest.TestCase):
         self.assertIn("CC_HANDOFF=usage USAGE=claude:5h:91", note)
         self.assertIn(str(self.run_dir), note)
         self.assertIn("AskUserQuestion", note)
+        self.assertIn("问之前不要开始交接", note)
+        self.assertIn("handoff --all --notes <总说明文件> --why usage", note)
         self.assertIsNone(self.hook())  # once
         self.magpie(95, 93)
         self.assertIn("USAGE=claude:7d:93", self.hook())  # another window

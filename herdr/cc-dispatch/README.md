@@ -26,9 +26,11 @@ mod's icons through one).
 - `<repo>/.cc-dispatch/<kind>-<run>/agents/<call>/meta.json`, written by `shared/scripts/hd_dispatch.py`,
   including `report_check` and `failure` after `collect`.
 - hc labels on each helper terminal: `cc.run cc.call cc.kind cc.dir cc.mode cc.round cc.report cc.failure`.
-- `.cc-dispatch/topics/*/topic.json` supplies the owner, Task bindings, `depends_on`, `follows`,
-  `owner_changes`, `owner_notes` and `imported`; `buildTopics` exposes the last three as
-  `ownerChanges`, `ownerNotes` and `imported`.
+- `.cc-dispatch/topics/*/topic.json` 提供负责人、Task 绑定、`depends_on`、`follows`、
+  `owner_changes`、`owner_notes`、`release` 和 `imported`；`buildTopics` 映射为
+  `ownerChanges`、`ownerNotes`、`release`、`imported`，`topicProps` 继续透传 `release`。
+- `.cc-dispatch/handoffs/<id>/` 保存交接批次 `batch.json` 和统一提示 `prompt.md`；
+  原 agent 发起时还有总说明副本 `notes.md`。运行的完整 `control` 保留 `batch`。
 - `.cc-dispatch/messages/*.summary.json` supplies message counts. The list script reads these summaries
   after the run state sections, never message bodies. Missing summaries count as zero. Each Topic's
   unconfirmed answers and open outgoing questions are summed from every summary's `by_sender[topic]`,
@@ -36,22 +38,35 @@ mod's icons through one).
 
 ## 负责人和交接
 
+下文命令里的 `$HD` 是 `shared/scripts/hd_dispatch.py` 的绝对路径，`$RD` 是运行目录。
+
 Topic 标题后的负责人徽章显示程序图标和空闲、忙、在线或不在的状态，点击可“换负责人”。
 负责人不在且有排队请求或未确认留言时，Topic 下方显示等待数量与“换负责人”入口，
 折叠后仍可见。判断“不在”会核对记录的确切终端和程序，退回 shell 或换了程序也算不在。
+Topic 有 `release` 时，徽章旁用 accent 色显示“已同意交出”，悬停说明来源和时间。
 
-换负责人弹窗可选 agent 新开标签页，或复制接手提示。原负责人还有未完成 Task 时，
-弹窗列出每个 Task 的“去交接”，先交接再换负责人；`--force` 也不能绕过。
-原负责人空闲、输入框为空且没有未完成 Task 时，默认勾选“先请它把讨论整理成一份说明”：
-面板调用 `topic notes --request` 后显示“正在整理…”，等负责人写完并用
-`topic notes --ready` 确认，再生成接手提示；也可点“不等了，直接交接”。
-负责人忙、有草稿或无法确认输入框时说明原因；不在时直接交接。
+换负责人弹窗可选 agent 新开标签页，或复制接手提示，列出“这些 Task 会一起交给新负责人”。
+确认后面板以用户身份运行 `python3 $HD release --topic <id>`，把该 Topic 和原负责人在其中
+的未完成 Task 一起纳入批次，从输出的 `PROMPT=` 文件复制提示或作为新标签页的首条消息。
+原负责人空闲时可选“先请它把讨论整理成一份说明”，也可“不等了，直接交接”；
+批次交接不依赖原 agent 响应或先写材料，它可能已无额度、卡住或离线。
 
-新负责人按提示运行 `topic takeover --topic <id>`，原负责人在线时提示带 `--force`。
-之后读 `READ=` 清单，运行 `topic peers`，对各运行用 `ask --list` 查看未答待决项，
-复述背景、方案和遗留问题后问用户下一步。暂停中的 Topic 换人后仍保持暂停。
+Task 行的“交接”同样可新开标签页或复制提示，交接中的运行也可使用。确认后面板以用户身份运行
+`python3 $HD release --run $RD`，交出该运行及其 Task，从 `PROMPT=` 取同一格式的批次提示。
+运行 handoff 行的“复制提示”在 `control.batch` 存在时读批次的 `prompt.md`，否则读 `control.prompt`。
+
+对原 agent 说“准备交接”时，它写总说明并运行一次 `handoff --all --notes <总说明文件>`。
+这个入口和面板的两个入口都由新 agent 运行 `python3 $HD takeover --batch <批次目录>` 接手，
+批次已经记录用户同意，原 agent 在线或状态无法确认都可接手。之后读每个 `READ=` 文件，
+运行 `topic peers`、对各运行用 `ask --list` 查待决项。原 agent 留过材料就读；没有时，
+自己从运行的 `state.json`、`log.md`、`agents/` 回报、worktree 和 git 现状，以及 Topic 的
+`summary.md`、Task 结论、待决项和未确认消息整理进度与实际接手范围，复述后等用户确认。
+`RUN_ADOPTED=`、`TOPIC_ADOPTED=` 是成功项，`SKIPPED_RUN=`、`TOPIC_SKIPPED=` 是跳过项；
+`OWNER_KEPT=` 时核对批次外的遗留 Task，建议在面板“换负责人”一并交出，
+`BATCH_CLOSED` 时核对最新批次提示。暂停中的 Topic 换人后仍保持暂停，
+原 agent 之后恢复响应也不能操作已交出的运行和 Topic。
 时间线记录“负责人 Claude Code → Codex”；命令与拒绝码见
-[shared/herdr.md](../../shared/herdr.md)「接手 Topic」。
+[shared/herdr.md](../../shared/herdr.md)「接手 Topic」「接手运行」。
 
 负责人不在时，新标签页派发会在绑定时自动接任并输出 `OWNER=claimed`；
 原负责人有未完成 Task 时只开工新 Task，输出 `OWNER_KEPT=<tid,...>`，负责人不变。

@@ -63,7 +63,7 @@ Codex 不可用时由你接管，是这条分工的例外，按各 skill 的降�
 
 ## Topic 与面板请求
 
-Topic 是一个问题或目标，Task 是其中一次 skill 工作（`research`、`review`、`dev`、`fix`、`test`、`retro`）。Task 先是草稿，启动后绑定一个运行目录；dev 在运行内拆出的 `T1`、`T2` 等任务卡仍记在该运行的 `state.json.tasks`。Topic 的记录在 `$ROOT/.cc-dispatch/topics/<id>/`：`topic.json` 记负责人、Task 和请求，`backlog.json` 记待细化条目，`summary.md` 记各 Task 的结论。换负责人记在 `owner_changes`（前任、接手者、时间和原因 `takeover|new_tab|task_takeover`）；交接整理记在 `owner_notes`，导入来源记在 `imported`。
+Topic 是一个问题或目标，Task 是其中一次 skill 工作（`research`、`review`、`dev`、`fix`、`test`、`retro`）。Task 先是草稿，启动后绑定一个运行目录；dev 在运行内拆出的 `T1`、`T2` 等任务卡仍记在该运行的 `state.json.tasks`。Topic 的记录在 `$ROOT/.cc-dispatch/topics/<id>/`：`topic.json` 记负责人、Task 和请求，`backlog.json` 记待细化条目，`summary.md` 记各 Task 的结论。换负责人记在 `owner_changes`（前任、接手者、时间和原因 `takeover|new_tab|task_takeover`）；交接整理记在 `owner_notes`，同意交出记在 `release`（批次、原负责人、时间、来源和可选说明），导入来源记在 `imported`。
 
 **准备时绑定**：建好 `$RD` 后、摸底或派出子 agent 前，调用一次 `python3 $HD topic start --run "$RD"`。运行目录的实际路径必须是 `$ROOT/.cc-dispatch/<运行目录名>`，识别已有绑定时也核对这个路径。把收到的 `--topic`、`--task`、`--request`、`--parent` 及其值原样追加，未收到的参数不传；三者都没收到时先按下面「归到哪个 Topic」选；没有 `--task` 时加 `--title "<本次问题>"`。
 
@@ -72,7 +72,7 @@ Topic 是一个问题或目标，Task 是其中一次 skill 工作（`research`�
 - 带 `--topic <id> --task <tid> [--request <rid>]`：核对请求、Task 的 kind 与运行目录类型，再绑定。成功输出 `TOPIC=`、`TASK=`、`DETAIL=`；`DETAIL` 是 JSON 编码的 Task 说明，按 JSON 解码后作为本次需求（Task 附带了导入的讨论时，末尾列出这些文件，开始前先读完，作为背景与上下文），照常保留对应 skill 的范围核对和用户确认点（含 dev 派卡前的确认）。
 - 只有 `--parent <父运行目录>` 时，父运行的控制终端、Topic 负责人或用户可在同一 Topic 启动子运行。新 Task 的 `parent_task` 指向父 Task。
 - 只有 `--topic <id>` 时，由 Topic 负责人或用户在该 Topic 建新 Task 并绑定。用户在 herdr 外创建 Topic 时可用 `--owner` 指定负责人。Topic 尚无负责人时，首个在 herdr 中成功启动工作的终端成为负责人。
-- **归到哪个 Topic**：`--topic`、`--task`、`--parent` 都没收到（用户直接手动启动 skill）时，先运行 `python3 $HD topic list`，列出本终端负责的 Topic，以及负责人不在的其他 Topic；归档和删除中的 Topic 不列出。每个 `TOPIC <id>\t<标题>` 后跟各 Task 的 `<task>\t<kind>\t<运行目录或 ->\t<标题>[\t<结论>]`，最后 `TOPICS=<n>` 是列出的 Topic 数。其他 Topic 的标题行末带 `\t可接手`；原负责人还有未完成 Task 时带 `\t可接手（先交接 k2,k3）`。本次对象来自其中某个 Topic 时（例如要审查的提交、要修的问题、要测的改动出自该 Topic 某个 Task 的运行），带 `--topic <id>` 启动；选中“可接手”的 Topic 时，先按「接手 Topic」运行 `topic takeover`，有遗留 Task 时先在面板交接这些 Task。拿不准就看那几个运行目录里的产物再定，都对不上才新建。开场跟用户说一句归到了哪个 Topic（或新建了 Topic）。
+- **归到哪个 Topic**：`--topic`、`--task`、`--parent` 都没收到（用户直接手动启动 skill）时，先运行 `python3 $HD topic list`，列出本终端负责的 Topic，以及负责人不在的其他 Topic；归档和删除中的 Topic 不列出。每个 `TOPIC <id>\t<标题>` 后跟各 Task 的 `<task>\t<kind>\t<运行目录或 ->\t<标题>[\t<结论>]`，最后 `TOPICS=<n>` 是列出的 Topic 数。其他 Topic 的标题行末带 `\t可接手`；原负责人还有未完成 Task 时带 `\t可接手（先交接 k2,k3）`。本次对象来自其中某个 Topic 时（例如要审查的提交、要修的问题、要测的改动出自该 Topic 某个 Task 的运行），带 `--topic <id>` 启动；选中“可接手”的 Topic 时，按「接手 Topic」操作；有遗留 Task 时建议用户在面板“换负责人”，把该 Topic 和原负责人在其中的未完成 Task 一起交出，再用批次提示接手。拿不准就看那几个运行目录里的产物再定，都对不上才新建。开场跟用户说一句归到了哪个 Topic（或新建了 Topic）。
 - 没有 `--topic`、`--task`、`--parent`：自动新建 Topic 和 Task，标题用 `--title`，kind 默认取运行目录类型。只想先建 Topic、不启动运行时，才用 `python3 $HD topic init --title "<目标>" [--owner <终端地址>]`，记下 `TOPIC=`。
 - 拒绝时输出 `FAILURE=<代码>`、退出码 3。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TOPIC_STOPPING`、`TASK_TAKEN`、`KIND_MISMATCH`、`TOPIC_ARCHIVED` 或 `TOPIC_DELETING` 就停下，把代码与说明告诉用户，不派发、不另建 Topic 绕过。对同一 `$RD` 重试时仍传原参数。若运行已绑定，其控制终端也可只带 `--run "$RD"` 重试，恢复 `state.json` 中的绑定。
 - Topic 命令遇到 `NOT_OWNER` 时，核对本运行的 Topic 绑定和当前负责人；需要修改别人的 Topic 时，用下面的 `topic approval-request` 提交修改申请，等待用户在对方 Topic 的面板决定，结果以 notice 送回申请方。需要接手时走交接或接手流程，不改用对方的 `--run`，也不用 `--as-user` 冒充用户。消息回答或撤销遇到 `QUESTION_CLOSED` 时，按输出的 `STATE=` 和 `topic inbox --run "$RD" --all` 核对问题已回答、已撤销还是已作废，不重复回答或撤销；批量撤销中已列在 `WITHDRAWN=` 的项仍算成功。
@@ -83,7 +83,7 @@ Topic 是一个问题或目标，Task 是其中一次 skill 工作（`research`�
 
 面板只向在线、状态为 `idle` 或 `done` 且当前程序与记录一致的负责人投递；`idle` 的文本发送带 `--if idle`，`done` 因 hc 不支持相应条件而在检查后直接发送。派发还要求该终端在仓库所有 Topic 中都没有由它控制的已绑定、未完成且未终止的 Task，也没有送到该终端后未绑定、未撤销的派发请求；细化只要求空闲，可跳过被挡住的派发。Topic 暂停、终止中、归档或删除中时不投递；终止期间也拒绝启动和激活运行，到期的自动重试、`recover` 和移交也不再启动或唤醒子 agent；终止进程中途退出时，再终止一次即可收尾。终止后清除暂停记录，继续只恢复仍为暂停的运行。暂停时仍可撤销请求。Claude Code 提示行已有未发送文字时也不投递，细化消息中的标题换行与控制字符会替换为空格。
 
-`target=new_tab` 的请求由面板在新标签页启动，首条消息相同。派发请求通过请求编号、agent、依赖和职责校验后，`topic start` 绑定时若负责人不在，且原负责人没有未完成 Task，新终端自动接任并输出 `OWNER=claimed`；原负责人有遗留 Task 时，新 Task 照常开工，负责人保持原样，输出 `OWNER_KEPT=<tid,...>`。遇到 `OWNER_KEPT`，向用户转述这些 Task，并建议先在面板交接后再换负责人。其他终端独立控制的 Task 由各自的主 agent 收尾。
+`target=new_tab` 的请求由面板在新标签页启动，首条消息相同。派发请求通过请求编号、agent、依赖和职责校验后，`topic start` 绑定时若负责人不在，且原负责人没有未完成 Task，新终端自动接任并输出 `OWNER=claimed`；原负责人有遗留 Task 时，新 Task 照常开工，负责人保持原样，输出 `OWNER_KEPT=<tid,...>`。遇到 `OWNER_KEPT`，向用户转述这些 Task，并建议在面板“换负责人”，把该 Topic 和原负责人在其中的未完成 Task 一起交出。其他终端独立控制的 Task 由各自的主 agent 收尾。
 
 送达请求时同时记录 `delivered_at` 和 `delivered_to`（接收终端）。负责人更换后，尚未开工的 `target=owner` 派发请求、待细化请求会按新负责人重新投递，未确认留言也交给新负责人；历史消息的发送者保持原样，发给原申请终端的审批回执仍送原终端。旧请求已有 `delivered_at`、缺少 `delivered_to` 时，视为送给了当前负责人。负责人不用自己排队，也不为接请求改动 `wait`；同一负责人已送达未确认的请求由用户在面板重发或改派。
 
@@ -237,60 +237,71 @@ python3 $HD handover --run $RD --call <调用名> [--to codex|claude|agy] [--why
 
 ## 主 agent 交接
 
-你自己的会话快到上限，或用户说"准备交接"/"交接给别的 agent"时，把这次运行交给下一个主 agent。接手的可以是任何能加载这套 skill 的 agent（Claude Code、Codex 等），由用户在新终端里启动。子 agent 不动，接着干自己的活。
+用户说"准备交接"/"交接给别的 agent"，或同意额度交接时，一次交出本终端在当前仓库控制的全部未完成运行和负责的 Topic。接手的可以是任何能加载这套 skill 的 agent（Claude Code、Codex 等），由用户在新终端里启动。正在跑的子 agent 继续干自己的活。
+
+三个入口都生成 `$ROOT/.cc-dispatch/handoffs/<id>/` 下的交接批次，接手统一运行 `python3 $HD takeover --batch <批次目录>`：
+
+| 入口 | 交出范围与材料 |
+|---|---|
+| 对原 agent 说“准备交接” | 原 agent 写总说明，运行一次 `handoff --all --notes <总说明文件>`，交出本终端名下的全部；只有 Topic、没有运行也可交接。 |
+| 面板“换负责人” | 面板以用户身份运行 `release --topic <id>`，一起交出该 Topic 和原负责人在其中的未完成 Task；弹窗列出“这些 Task 会一起交给新负责人”。 |
+| 面板 Task“交接” | 面板以用户身份运行 `release --run $RD`，交出该运行及其 Task；Topic 负责人是否随之更换按运行接手规则判断。 |
+
+面板入口记录用户的同意后即可交接，生成批次无需联系或等待原 agent，也不要求它先写材料；它可能已经没有额度、卡住或不再响应。接手者按「接手运行」自己整理材料与实际范围，复述后等用户确认。
 
 **触发**：
+
 - 手动：用户在对话里说准备交接。
 - 自动提示：你所用账号的额度（magpie 读到的 5 小时、7 天等窗口；读不到时用 agent 自己报的额度）有窗口超过阈值时，`wait`/`collect` 的输出里（Claude Code 还会在工具调用后的提示里）出现 `CC_HANDOFF=usage USAGE=<agent>:<窗口>:<百分比>`。这时**先问用户**要不要交接：Claude Code 用 AskUserQuestion，其他 agent 直接在对话里问，然后停下等回答；问之前不要开始交接，也不要开始新的派发。用户同意才按下面的步骤交接（`--why usage`）；不同意就照常继续，同一个窗口重置前不会再提示。
 
 **步骤**：
+
 1. 停止开始新的主 agent 工作：不再派发、不 `send`、不合并、不清理。正在跑的子 agent 不打断。手上正在写的东西（如 `state.json`）先写完。
-2. 写 `$RD/handoff-notes.md`，给下一个主 agent 看，读者不知道这次对话里发生过什么。写：用户的原始需求和后来补充的要求；已完成和已定下的事（含为什么这样定）；进行中的事（哪个调用在做什么、等它回来后要做什么）；下一步；用户表达过的偏好；踩过的坑和不要再试的做法。只写事实和决定，不要复制大段日志。
-3. 有子运行（别的 skill 开的运行目录，如 review 交给 fix 的）时，先对子运行做同样的交接，再做本运行：
+2. 写一份非空的总说明文件，覆盖本终端负责的各 Topic、Task 和运行；有当前运行时可放在 `$RD/handoff-notes.md`，只有 Topic 时也要写。写：用户的原始需求和后来补充的要求；已完成和已定下的事（含为什么这样定）；进行中的事（哪个调用在做什么、等它回来后要做什么）；下一步；用户表达过的偏好；踩过的坑和不要再试的做法。读者不知道这次对话里发生过什么，只写事实和决定，不复制大段日志。
+3. 运行一次：
+
    ```bash
-   python3 $HD handoff --run $RD [--why manual|usage]
+   python3 $HD handoff --all --notes <总说明文件> [--why manual|usage] [--repo "$ROOT"]
    ```
-   脚本把运行置为 `handoff`（新派发、`send` 都会被拒绝，`wait` 立刻结束），在 `$RD/handoff/<序号>/` 写交接包：`handoff.md`（接手说明、你的笔记、每个调用的状态、state.json、仓库状态）和 `prompt.md`。缺 `handoff-notes.md` 时报 `NOTES_MISSING`，补上再运行。
-4. 把输出里 `----- prompt for the next main agent -----` 和 `----- end -----` 之间的提示词原样贴给用户，告诉用户：在 herdr 里新开一个终端，启动 Claude Code 或 Codex，把这段提示词发给它（面板上这次运行的"复制提示"按钮也能复制）。
-5. 然后停下，不再做这次运行的任何事。后台的 `wait` 会以 `RUN_CONTROL=handoff` 结束，忽略即可。
 
-用户改主意不交接了：`python3 $HD resume --run $RD`，运行回到交接前的状态（`HANDOFF=cancelled`），你照常继续。
+   脚本统一枚举本终端控制的未完成运行，包含跨 Topic 的运行、本终端控制的子运行，以及暂停、停止和已在交接中的运行，排除已完成与归档运行；同时记录本终端负责的未归档、未删除 Topic。各运行进入 `handoff` 并在自己的 `handoff/<序号>/` 留交接包，已有的运行专属 `handoff-notes.md` 继续使用，没有就用总说明。Topic 写 `release`，批次留总说明副本 `notes.md` 和统一的 `prompt.md`。
+   输出 `BATCH=<目录>`、每个成功项的 `RUN=`/`TOPIC=` 和 `PROMPT=<prompt.md>`。`NOTES_MISSING` 时补齐总说明；`RUN_STOPPING`、`TOPIC_STOPPING`、`TOPIC_DELETING` 时先处理相应状态，整体预检失败不会改动；`NOTHING_TO_HAND_OFF` 表示当前没有可交出的范围。中途出现 `FAILED_RUN=<目录名>\t<原因>` 时，批次保留成功项，向用户说明未交出的运行，以实际输出的批次范围为准。
+4. 把输出里 `----- prompt for the next main agent -----` 和 `----- end -----` 之间的提示词原样贴给用户，告诉用户：在 herdr 里新开终端，启动接手的 agent，把这段提示词发给它。面板上运行的“复制提示”在 `control.batch` 存在时也复制本批次提示，否则复制该运行原有的提示。
+5. 然后停下，停止操作交出的运行和 Topic。后台的 `wait` 会以 `RUN_CONTROL=handoff` 结束，忽略即可。
 
-**接手（你是新的主 agent）**：提示词会让你读 `handoff.md`。照其中"接手步骤"做：
-1. 加载其中写明的 skill，读完 `handoff.md`。
-2. 运行 `python3 $HD adopt --run <运行目录> --from <交接包>`。它把每个调用记到你的终端名下，运行回到交接前的状态，并把运行标记为归你所有：之后原来的主 agent 再操作会被拒绝（`RUN_CONTROL=adopted`）。输出 `LIVE=` 列出仍在跑的子 agent。herdr 仍把它们的通知（`<hc>…</hc>`）发给原来的终端（终端的父级在启动时就定了），所以你只靠 `wait`/`collect` 获知它们的状态。
-3. 向用户复述现状：需求、已完成、进行中、下一步，以及你打算怎么做。用户确认之前不派发、不 `send`、不合并、不清理。
-4. 用户确认后，先 `collect`，再照常 `wait`，按本文件继续。
+用户改主意不交接了，由原 agent 运行 `python3 $HD handoff --cancel --batch <批次目录>`。仍可撤销的运行回到交接前状态，Topic 的本批次 `release` 清除，输出 `HANDOFF=cancelled`、`RUNS=<n>`、`TOPICS=<n>`；`ADOPTED_ALREADY=` 列出的运行已归别人，不再改动。`NOT_OWNER` 时核对发起终端，`BATCH_CLOSED` 时按 `STATE=` 说明批次已经关闭。
 
-运行级 `adopt` 或 `takeover` 接手 Task 时，若前任也是 Topic 负责人，除本 Task 外没有由它控制的其他未完成 Task 才一并换负责人；前任负责人还有其他未完成 Task 时，只交接这个 Task，并输出 `OWNER_KEPT=<tid,...>`。读到它时向用户说明负责人保持原样，先在面板交接列出的 Task，再按下面「接手 Topic」处理。
+新的主 agent 按「接手运行」的批次步骤处理。接手后原 agent 对运行的操作会被 `RUN_CONTROL=adopted` 拒绝，对已换负责人的 Topic 写入会被 `NOT_OWNER` 拒绝；面板发起的交接也一样，即使原 agent 之后恢复响应。
 
 ## 接手 Topic（新的负责人）
 
-用户决定换负责人时，在你自己的 herdr 终端运行：
+收到批次提示时，在你自己的 herdr 终端运行 `python3 $HD takeover --batch <批次目录>`，按「接手运行」读结果、整理范围并等用户确认。面板“换负责人”会一起交出该 Topic 和原负责人在其中的未完成 Task，原负责人在线或状态无法确认都不阻挡这次批次接手。暂停中的 Topic 换负责人后仍保持暂停。
+
+没有批次提示时，可运行：
 
 ```bash
-python3 $HD topic takeover --topic <id> [--force] [--repo "$ROOT"]
+python3 $HD topic takeover --topic <id> [--repo "$ROOT"]
 ```
 
-原负责人仍在线时，按用户的交接决定带 `--force`；面板“换负责人”生成的提示已包含这个决定，照其中命令执行。负责人状态按记录的确切终端和程序判断：终端不存在、退出、退回 shell 或换成其他程序都是 `absent`；`idle`、`done` 是 `idle`，`working`、`blocked`、`error` 是 `busy`，其余是 `online`。暂停中的 Topic 可以换负责人，暂停状态保留；原负责人控制的未完成 Task（含暂停、交接中和无法确定控制者的 Task）要先在面板交接，`--force` 也不能绕过。
+Topic 有有效的 `release`（`release.by` 与当前负责人一致），且没有传 `--force` 时，这条命令等价于 `takeover --batch <release.batch>`，输出批次结果并额外保留 `TAKEOVER=adopted`。没有 `release` 时按单 Topic 规则判断负责人和遗留 Task。
 
-成功输出 `TAKEOVER=adopted`；本终端已经是负责人时输出 `TAKEOVER=self`。之后每行 `READ=<路径>` 给出一份必读文件，依次是原负责人的 `owner_notes.file`（如有）、`imported.file`（如有）、Topic 的 `summary.md`。`PENDING_REQUESTS=<n>` 是待投递的请求数，`UNACKED_MESSAGES=<n>` 是未确认的消息与答案数。整理记录仍为 `requested` 时另有 `NOTES_PENDING=<file>`：先等说明写完或问用户是否直接接手；用户已选择“不等了，直接交接”时先读已存在的文件，缺的说明之后补齐。
+负责人状态按记录的确切终端和程序判断：终端不存在、退出、退回 shell 或换成其他程序都是 `absent`；`idle`、`done` 是 `idle`，`working`、`blocked`、`error` 是 `busy`，其余是 `online`。没有同意交出的记录而遇到 `OWNER_LIVE` 时，告诉用户可以对原 agent 说“准备交接”，或在面板“换负责人”生成批次；只有用户明确同意直接接手时，才在原 `topic takeover` 命令加 `--force`。
 
-读完 `READ` 清单后，先运行 `python3 $HD topic peers --topic <id> [--repo "$ROOT"]`，了解各 Task 的结论、已完成、遗留和产物，再对其中每个运行执行 `python3 $HD ask --list --run <运行目录>`，查看未答待决项。向用户复述背景、当前方案、已定决定和遗留问题，再问下一步做什么。缺代码或制品时向用户要，先用已有讨论和结论完成接手，不因此停下。
+单 Topic 成功输出 `TAKEOVER=adopted`；本终端已经是负责人时输出 `TAKEOVER=self`。读每个 `READ=` 文件：原负责人的 `owner_notes.file`（如有）、`imported.file`（如有）和 Topic 的 `summary.md`；`PENDING_REQUESTS=` 是待投递请求数，`UNACKED_MESSAGES=` 是未确认消息与答案数。再运行 `python3 $HD topic peers --topic <id> [--repo "$ROOT"]`，对各运行用 `python3 $HD ask --list --run $RD` 查未答待决项。原 agent 没有响应、整理稿缺失或仍为 `requested`（`NOTES_PENDING=`）时，用现有 Topic 记录、Task 结论、运行记录和代码现状自己补齐材料，复述背景、方案、已接手范围、遗留问题与下一步，等用户确认后再行动。缺代码或制品时向用户要，先用已有讨论和结论完成接手。
 
-拒绝时输出 `FAILURE=<代码>`、退出码 3：
+拒绝时按 `FAILURE=` 处理：
 
 | FAILURE | 处理 |
 |---|---|
 | `NOT_IN_HERDR` | 在新负责人的 herdr 终端运行，确保 `HC_TERMINAL_ID` 有值。 |
-| `OWNER_HAS_ACTIVE_TASKS` | 逐行读取 `BLOCKING_TASK=<tid>\t<run>\t<标题>`，先在面板交接这些 Task，再重试；`--force` 不能绕过。 |
-| `OWNER_LIVE` | 原负责人仍在线，向用户说明；用户决定直接交接后加 `--force`。 |
+| `OWNER_HAS_ACTIVE_TASKS` | 逐行读取 `BLOCKING_TASK=<tid>\t<run>\t<标题>`，建议用户在面板“换负责人”，把 Topic 和原负责人在其中的未完成 Task 一起交出，再按批次提示接手。 |
+| `OWNER_LIVE` | 告诉用户可对原 agent 说“准备交接”或在面板交接；用户明确同意直接接手后才加 `--force`。 |
 | `TOPIC_ARCHIVED` | 请用户先取消归档，再接手。 |
 | `TOPIC_STOPPING` | 等终止结束后再接手。 |
 | `TOPIC_DELETING` | 向用户说明 Topic 正在删除。 |
 | `TOPIC_NOT_FOUND` | 用 `topic list` 核对仓库和 Topic id。 |
 
-**交接前整理讨论**：用户或面板可运行 `python3 $HD topic notes --topic <id> --request [--repo "$ROOT"]`；用户身份是没有 `HC_TERMINAL_ID`，或显式带 `--as-user`。agent 自行发起 `--request` 会收到 `FAILURE=NOT_OWNER`，把整理需求交给用户或面板发起。负责人空闲、输入框可投递且没有未完成 Task 时，成功输出 `NOTES=<file>`、`STATE=requested`，记录 `owner_notes`，并把整理指令直接送给原负责人。整理稿放在 Topic 的 `notes/` 下，包含背景与约束、当前完整方案、每轮拍板的决定、否掉的做法、未定问题和各 Task 的要点；不写终端、空间编号或密钥。
+**交接前可选的讨论整理**：面板在原负责人空闲时可提供“先请它把讨论整理成一份说明”，也可“不等了，直接交接”；整理稿不是生成批次或接手的前提。用户或面板可运行 `python3 $HD topic notes --topic <id> --request [--repo "$ROOT"]`；用户身份是没有 `HC_TERMINAL_ID`，或显式带 `--as-user`。agent 自行发起 `--request` 会收到 `FAILURE=NOT_OWNER`，把整理需求交给用户或面板发起。负责人空闲、输入框可投递且没有未完成 Task 时，成功输出 `NOTES=<file>`、`STATE=requested`，记录 `owner_notes`，并把整理指令直接送给原负责人。整理稿放在 Topic 的 `notes/` 下，包含背景与约束、当前完整方案、每轮拍板的决定、否掉的做法、未定问题和各 Task 的要点；不写终端、空间编号或密钥。
 
 收到整理指令的负责人把说明写到 `NOTES` 路径后，在当前负责人终端运行：
 
@@ -298,29 +309,62 @@ python3 $HD topic takeover --topic <id> [--force] [--repo "$ROOT"]
 python3 $HD topic notes --topic <id> --ready [--repo "$ROOT"]
 ```
 
-文件存在且非空时输出 `NOTES=<file>`、`STATE=ready`。文件缺失或为空返回 `FAILURE=NOTES_MISSING`，补齐后再确认；没有 `requested` 记录返回 `FAILURE=NOTES_NOT_REQUESTED`，核对整理请求；身份不符返回 `FAILURE=NOT_OWNER`，由当前负责人完成确认。`--request` 条件不满足时返回 `FAILURE=NOTES_UNAVAILABLE`，并带 `REASON=offline|busy|draft|agent|tasks`，分别表示负责人不在、忙、输入框有草稿、程序不符、还有未完成 Task。Topic 不存在、已归档、终止中或删除中时按上表的对应代码处理。换负责人成功后清除 `owner_notes` 准备记录，接手者仍按本次输出的 `READ` 读取说明文件。
+文件存在且非空时输出 `NOTES=<file>`、`STATE=ready`。文件缺失或为空返回 `FAILURE=NOTES_MISSING`，补齐后再确认；没有 `requested` 记录返回 `FAILURE=NOTES_NOT_REQUESTED`，核对整理请求；身份不符返回 `FAILURE=NOT_OWNER`，由当前负责人完成确认。`--request` 条件不满足时返回 `FAILURE=NOTES_UNAVAILABLE`，并带 `REASON=offline|busy|draft|agent|tasks`，分别表示负责人不在、忙、输入框有草稿、程序不符、还有未完成 Task；用户仍可在面板直接交接。Topic 不存在、已归档、终止中或删除中时按上表的对应代码处理。换负责人成功后清除 `owner_notes` 和 `release`，接手者仍按本次输出的 `READ` 读取说明文件。
 
 ## 接手运行（新的主 agent）
 
-原来的主 agent 已经不在了（终端被关、程序退出、herdr 或机器重启），或者用户在新会话里说"接着之前的运行""续上中断的卡片"时，你来接手。前后两个主 agent 是什么程序都可以（Claude Code、Codex 或别的能加载这套 skill 的 agent），做法一样。卡片和进度都在运行目录里（`state.json`、`log.md`、`agents/`），面板读的也是这些文件，接手后不需要另外同步面板。
+收到交接提示，或用户在新会话里说"接着之前的运行""续上中断的卡片"时，你来接手。前后两个主 agent 是什么程序都可以（Claude Code、Codex 或别的能加载这套 skill 的 agent），做法一样。面板读运行目录和 Topic 记录，接手后不需要另外同步面板。
 
-1. **确定运行**：用户给了运行目录（面板上的"复制接手提示"和 Task 的"交接"会带上）就用它。面板的"交接"提示里已写明是用户决定由你接手，并给出要用的命令（原主 agent 还在时带 `--force`），照它运行即可，不必再问；原主 agent 可能没留交接材料，以运行目录里的 `state.json`、`log.md`、`agents/` 下的回报、worktree 和 git 现状为准。没给时运行
+**收到批次提示**（对原 agent 说“准备交接”、面板“换负责人”、面板 Task“交接”三个入口相同）：
+
+1. 加载提示中列出的各运行所用 skill；只有 Topic 时加载 cc-herdr-dispatch-dev 并读本文件。运行：
+
+   ```bash
+   python3 $HD takeover --batch <批次目录>
+   ```
+
+   批次已记录用户同意，原 agent 在线或无法确认在线状态都可接手，不需要 `--force`。脚本先接手运行，再处理 Topic；按输出确认实际范围：
+
+   | 输出 | 处理 |
+   |---|---|
+   | `RUN_ADOPTED=<目录名>\t<task或->\t<来源>` | 来源为 `handoff`、`panel` 或 `self`，表示已接手或本来就归本终端。`LIVE=` 是仍在跑的子 agent；`RECOVERED=`/`FRESH=`/`FAILED=` 说明中断调用的恢复结果。 |
+   | `TOPIC_ADOPTED=<id>` | 该 Topic 已换负责人，记入向用户复述的范围。 |
+   | `SKIPPED_RUN=<目录名>\t<控制者>` | 运行已由第三方控制，跳过；向用户说明当前控制者，不当作已接手。 |
+   | `TOPIC_SKIPPED=<topic>\tstale` | 负责人或 `release` 已变化，核对当前 Topic 记录，不当作已接手。 |
+   | `OWNER_KEPT=<topic>:<tid,...>` | 已接手的运行保留，但 Topic 还有批次之外的原负责人 Task，负责人保持原样；建议用户在面板“换负责人”，生成包含这些 Task 的新批次。各运行的中间输出若也有 `OWNER_KEPT=<tid,...>`，以最后的 Topic 结果为准。 |
+   | `TAKEOVER=self` | 该批次已经由本终端接手，仍读本次 `READ=` 清单，不重复派发或处理。 |
+   | `FAILURE=BATCH_CLOSED`、`STATE=` | 批次已取消或由其他终端接手，告诉用户并核对最新交接提示；停止接手这个旧批次。 |
+
+2. 读输出里的每个 `READ=` 文件：批次 `notes.md`（如有）、各运行包的 `handoff.md`、各 Topic 的 `owner_notes.file`（如有）、`imported.file`（如有）和 `summary.md`。原 agent 入口有总说明；面板入口可能没有任何原 agent 留下的材料，有就读，没有就自己整理：运行的 `state.json`、`log.md`、`agents/` 回报、worktree 和 git 现状，以及 Topic 的 `summary.md`、Task 结论、待决项和未确认消息。由这些记录核实哪些 Topic、Task 和运行已接手、哪些被跳过，以及各自进度。
+3. 对每个已接手 Topic 运行 `python3 $HD topic peers --topic <id> [--repo "$ROOT"]`，对每个已接手运行执行 `python3 $HD ask --list --run $RD`。`PENDING_REQUESTS=<n>`、`UNACKED_MESSAGES=<n>` 是各 Topic 合计的待投递请求和未确认消息与答案数，一并纳入接手说明。
+4. 向用户复述：实际接手和跳过的 Topic、Task、运行，各自做到哪、已定决定、等用户决定的事，以及你打算的下一步。用户确认之前不派发、不 `send`、不合并、不清理。确认后按下方“继续”处理每个运行；已完成 Task 先读结论，由用户决定后续工作。
+
+**没有批次提示，接手单个运行**：
+
+1. **确定运行**：用户给了运行目录或单运行提示就用它；已有单运行交接包时仍可照包内命令 `python3 $HD adopt --run $RD --from <交接包>` 接手。没给时运行：
+
    ```bash
    python3 $HD runs
    ```
+
    它列出当前仓库里没跑完、没归档的运行，新的在前：`RUN=`（运行目录）、`skill=`、`state=`、`main=live|gone|none(<程序>)`、子 agent 数（`live=`、`lost=`）、`cards=`（已合并/目标）、`open=`（为什么算没跑完）、`parent=`（它是哪个运行调用的下层运行）。`RUNS=0` 时告诉用户没有可接手的运行（要看已结束的加 `--all`），到此为止。只有一个就向用户确认；多个就列给用户选（Claude Code 用 AskUserQuestion）。有 `parent=` 的下层运行，先接手它的上层运行，由上层按自己的流程处理它。
 2. **接手**：
+
    ```bash
-   python3 $HD takeover --run <运行目录>
+   python3 $HD takeover --run $RD
    ```
+
    脚本自己判断：运行正在交接就 `adopt` 交接包；原主 agent 已不在，就先把中断的子 agent 照 `recover` 重开（运行随之暂停），按交接的格式整理一份交接包，再 `adopt`。看输出：
+
    - `TAKEOVER=adopted`：你已是这个运行的主 agent，原来的主 agent 之后再操作会被拒绝。读 `READ=` 指向的 `handoff.md`（交接说明、每个子 agent 的状态、state.json、仓库状态；其中的 adopt 步骤已经做完）。`RECOVERED=`/`FRESH=`/`FAILED=` 是重开的子 agent（同 `recover`）。`RESUME_MAIN=` 是续上原主 agent 自己会话的命令：用户想让原会话接着做时把它给用户，在 herdr 新终端里运行，那个会话再运行一次 `takeover` 即可。
    - `TAKEOVER=self`：这个运行本来就是你这个终端派发的（主 agent 在原终端里重启了），不用接手，照常继续。
-   - `TAKEOVER=refused MAIN=live`：原主 agent 还开着（`MAIN_TERMINAL=`）。不要自己抢过来：告诉用户，然后停下。用户可以在原 agent 那里说"准备交接"（它按上面"主 agent 交接"交出来后你再运行 `takeover`），或关掉它，或明确同意你直接接手，这时加 `--force`。
+   - `MAIN_LIVE` / `TAKEOVER=refused MAIN=live`，或 `MAIN_UNKNOWN`：告诉用户可以在原 agent 那里说“准备交接”，或用面板 Task“交接”/“换负责人”取得批次提示，再运行 `takeover --batch`。没有批次时，只有用户明确同意直接接手，才在原单运行命令加 `--force`。
    - `RUN_STOPPING`：运行正在终止，等它结束再接手。
-   - `OWNER_KEPT=<tid,...>`：运行已经接手，但前任负责人还有列出的其他未完成 Task，Topic 负责人保持原样；向用户说明并先在面板交接这些 Task。
-3. **复述并等确认**：读运行目录里的 `state.json`、`log.md`（有的话）和 `handoff.md`，再运行一次 `python3 $HD collect --run <运行目录>`。用几句话告诉用户：要做什么、做到哪（卡片进度）、哪些子 agent 在跑或已重开、哪些卡等用户决定、你打算的下一步。用户确认之前不派发、不 `send`、不合并、不清理。
-4. **继续**：运行是暂停的（`RUN_CONTROL=paused`）就 `python3 $HD resume --run <运行目录>`；是 `stopped` 就按用户的决定继续或收尾，继续时同样先 `resume`。然后照常 `wait`，按加载的 skill 的"续跑"接着做（如 dev 按 `state.json` 跳过已合并的卡，验收 accepting 的，派 pending 的）。
+   - `OWNER_KEPT=<tid,...>`：运行已经接手，但前任负责人还有列出的其他未完成 Task，Topic 负责人保持原样；建议用户在面板“换负责人”，把 Topic 和原负责人在其中的未完成 Task 一起交出。
+
+3. **复述并等确认**：读运行目录里的 `state.json`、`log.md`（有的话）和 `handoff.md`，再运行一次 `python3 $HD collect --run $RD`，用 `ask --list --run $RD` 查待决项。向用户说明需求、卡片进度、哪些子 agent 在跑或已重开、接手范围、等用户决定的事和下一步。用户确认之前不派发、不 `send`、不合并、不清理。
+
+**继续**：用户确认后，对每个运行先 `python3 $HD collect --run $RD`；运行是暂停的（`RUN_CONTROL=paused`）就 `python3 $HD resume --run $RD`，是 `stopped` 就按用户决定继续或收尾，继续时同样先 `resume`。然后照常 `wait`，按加载的 skill 的“续跑”接着做（如 dev 按 `state.json` 跳过已合并的卡，验收 accepting 的，派 pending 的）。herdr 子 agent 终端的父级在启动时已定，接手后 `<hc>…</hc>` 通知仍可能送给原终端，新主 agent 靠 `wait`/`collect` 获知状态。
 
 ## 导出导入 Topic
 
