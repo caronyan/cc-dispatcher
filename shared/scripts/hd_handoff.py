@@ -86,11 +86,45 @@ WHY = {"manual": "负责人决定移交", "context_limit": "它的会话上下�
        "usage": "负责人自己的用量快到上限", "lost": "它的终端意外断了",
        "recover": "它的终端意外断了（herdr 重启、崩溃或终端被关），这次运行由 recover 恢复",
        "takeover": "它的会话已经不在了（终端被关、程序退出或 herdr 重启），没来得及交接",
-       "forced": "用户让你接手（它还开着，但之后再操作这次运行会被拒绝）"}
+       "forced": "用户让你接手（它还开着，但之后再操作这次运行会被拒绝）",
+       "panel": "用户在面板上交接，原来的 agent 可能已经没有响应"}
 
 
 def why_words(why: str) -> str:
     return WHY.get(why, why)
+
+
+def batch_prompt(batch: Path, data: dict, hd: str) -> str:
+    """The same consent and first steps for agent and panel handoffs."""
+    repo = Path(data["repo"])
+    command = f"python3 {shlex.quote(str(hd))}"
+    reasons = {"manual": "用户要求交接", "usage": "额度快用完", "panel": "用户在面板上交接"}
+    skills = []
+    for entry in data["runs"]:
+        run = repo / ".cc-dispatch" / entry["run"]
+        kind = run.name.split("-", 1)[0]
+        skill = f"cc-herdr-dispatch-{kind if kind in ('research', 'review', 'fix', 'test', 'retro') else 'dev'}"
+        skills.append(f"{shlex.quote(str(run))} 加载 {skill}")
+    load = "；".join(skills) if skills else "cc-herdr-dispatch-dev，读 shared/herdr.md"
+    material = ("原 agent 写了交接说明 notes.md。"
+                if data["via"] == "agent" else
+                "原 agent 没有留交接材料时，以运行目录的 state.json、log.md、agents/ 下的回报、"
+                "worktree 和 git 现状、Topic 的 summary.md 为准，自己理清进度和接手范围；已有的整理稿和交接包也要读。")
+    checks = [f"{command} topic peers --repo {shlex.quote(str(repo))} --topic {shlex.quote(topic)}"
+              for topic in data["topics"]]
+    checks += [f"{command} ask --list --run {shlex.quote(str(repo / '.cc-dispatch' / entry['run']))}"
+               for entry in data["runs"]]
+    return (
+        f"你将接手 herdr 里的协作工作（仓库 {shlex.quote(str(repo))}，"
+        f"原因：{reasons.get(data['why'], data['why'])}）。这是用户决定的交接，"
+        "原来的 agent 可能还开着，也可能已经没有响应，不用等它。\n"
+        f"1. 加载 skill：{load}。\n"
+        f"2. 运行：{command} takeover --batch {shlex.quote(str(batch))}\n"
+        f"3. 读输出里每个 READ= 文件。{material}\n"
+        f"4. 对每个接手的 Topic 运行 topic peers，对每个运行 ask --list：{'；'.join(checks)}。\n"
+        "5. 向我复述：接手了哪些 Topic 和 Task、各自做到哪、等我决定的事、你打算的下一步。"
+        "我确认之前，不要派发、发送、合并或清理。\n"
+    )
 
 
 # ---- what the session did --------------------------------------------------------------------------
@@ -434,7 +468,9 @@ def dispatcher_package(run: Path, pkg: Path, why: str, frm: dict, calls: list, n
         f"把 {skill} 这次运行的主 agent 工作交给你。" + (
             "中断的子 agent 已由 recover 在原会话（找不到时是新会话）里重开，运行处于暂停：它们停着，等你和用户确认后再继续。"
             if why == "recover" else "上一位没来得及交接就离开了：下面若有交接说明，可能是更早写的，以 state.json、log 和各调用的回报为准。还在干活的子 agent 没有停，你接手后照常收它们的回报。"
-            if why == "takeover" else "子 agent 没有停：在干活的继续干，你接手后照常收它们的回报。"),
+            if why == "takeover" else "用户从面板同意交出，没有等待原 agent 响应。下面若有旧说明，先核实；"
+            "以 state.json、log、各调用的回报、工作区和 git 现状为准。恢复的子 agent 停在暂停状态，等你和用户确认后再继续。"
+            if why == "panel" else "子 agent 没有停：在干活的继续干，你接手后照常收它们的回报。"),
         "",
         "## 接手步骤",
         "",

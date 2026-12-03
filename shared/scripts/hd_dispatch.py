@@ -18,10 +18,12 @@ usage:
   hd_dispatch.py freeze   --run DIR --call ID [--ask SECONDS] [--why WORD]
   hd_dispatch.py handover --run DIR --call ID [--to codex|claude|agy] [--effort E] [--ask S] [--why WORD]
                           [--note TEXT] [--notify]
-  hd_dispatch.py handoff  --run DIR [--why manual|usage] [--no-notes]
+  hd_dispatch.py handoff  (--run DIR [--no-notes] | --all --notes FILE [--repo DIR]) [--why manual|usage]
+  hd_dispatch.py handoff  --cancel --batch DIR
+  hd_dispatch.py release  (--topic ID | --run DIR) [--repo DIR] [--as-user]
   hd_dispatch.py adopt    --run DIR --from PACKAGE
   hd_dispatch.py recover  --run DIR [--call NAME] [--fresh]
-  hd_dispatch.py takeover --run DIR [--force]
+  hd_dispatch.py takeover (--run DIR [--force] | --batch DIR)
   hd_dispatch.py runs     [--repo DIR] [--all] [--json]
   hd_dispatch.py retire   --run DIR [--keep] [--force]
   hd_dispatch.py topic abandon --repo DIR --topic ID --task ID --reason TEXT [--force]
@@ -1151,11 +1153,16 @@ def agy_ready(model: str) -> str | None:
 
 
 @contextlib.contextmanager
-def run_topic_guard(run: Path):
+def run_topic_guard(run: Path, *, snapshot=False):
     """Bound runs take Topic then run, as Topic pause/resume do. An unbound run can acquire its first
-    Topic while holding the run lock: it cannot be a target of that Topic's controls until binding."""
-    topic = run_topic(run)
+    Topic while holding the run lock: it cannot be a target of that Topic's controls until binding.
+    A snapshot leaves state.json untouched until the caller has checked its authority."""
     repo = repo_of_run(run)
+    if snapshot:
+        bound = topic_binding_snapshot(repo, run)
+        topic = bound[0] if bound else None
+    else:
+        topic = run_topic(run)
     while True:
         with contextlib.ExitStack() as locks:
             if topic:
@@ -1984,8 +1991,16 @@ def call_rows(run: Path) -> list:
     return rows
 
 
-@run_topic_held
 def cmd_handoff(a):
+    if getattr(a, "cancel", False):
+        return cancel_batch(Path(a.batch).resolve())
+    if getattr(a, "all", False):
+        return handoff_all(a)
+    return handoff_run(a)
+
+
+@run_topic_held
+def handoff_run(a):
     """Stop this dispatcher's new work on the run and leave a package for the next main agent."""
     run = Path(a.run).resolve()
     refuse_if_adopted(run)
@@ -2000,25 +2015,30 @@ def cmd_handoff(a):
     if not notes.exists() and not a.no_notes:
         fail(f"NOTES_MISSING: write {notes} first (what the user asked for, what is done and decided, "
              "what is under way, what comes next, what to watch out for)", code=2)
-    prev = c.get("prev") if c["state"] == "handoff" else c
     me = dispatcher()
+    pkg, seq = handoff_held(run, a.why, me, notes.read_text() if notes.exists() else None)
+    out(handoff=pkg, prompt=pkg / "prompt.md", notes="yes" if notes.exists() else "no", seq=seq)
+    print_prompt(pkg)
+
+
+def handoff_held(run: Path, why: str, me: dict, notes, batch=None):
+    """The caller holds Topic then run and has rechecked the controller."""
+    c = control(run)
+    prev = c.get("prev") if c["state"] == "handoff" else c
     seq = 1 + max([int(p.name) for p in (run / "handoff").glob("*") if p.name.isdigit()] or [0])
     pkg = run / "handoff" / str(seq)
     # First, so a wait still running for the old dispatcher ends and run/send refuse from here on.
-    set_control(run, state="handoff", prev=prev, seq=seq, why=a.why, by=me["parent"],
-                package=str(pkg), prompt=str(pkg / "prompt.md"))
+    extra = {"batch": str(batch)} if batch else {}
+    set_control(run, state="handoff", prev=prev, seq=seq, why=why, by=me["parent"],
+                package=str(pkg), prompt=str(pkg / "prompt.md"), **extra)
     try:
         children = json.loads((run / "state.json").read_text()).get("children") or []
     except (OSError, ValueError, AttributeError):
         children = []
     frm = {"terminal": me["parent"], "agent": me["dispatcher_agent"], "session": me["session"], "space": me["space"]}
-    handoff_lib().dispatcher_package(run, pkg, a.why, frm, call_rows(run),
-                                     notes.read_text() if notes.exists() else None,
+    handoff_lib().dispatcher_package(run, pkg, why, frm, call_rows(run), notes,
                                      str(Path(__file__).resolve()), prev, children)
-    out(handoff=pkg, prompt=pkg / "prompt.md", notes="yes" if notes.exists() else "no", seq=seq)
-    print("----- prompt for the next main agent -----")
-    print((pkg / "prompt.md").read_text().rstrip())
-    print("----- end -----")
+    return pkg, seq
 
 
 RECOVER_FRESH_MSG = ("你接手的是一个被意外中断的子 agent 任务（上一个会话的终端消失了，找不到可以接回的会话）。"
@@ -2091,23 +2111,28 @@ def lost_calls(run: Path) -> list:
     return [c for c in calls(run) if (lambda m: m.get("lost") or is_lost(m, observe(m)))(load(run, c))]
 
 
-def main_of(run: Path, c: dict = None) -> dict:
-    """The run's main agent: {terminal, agent, session, space, cwd} as the newest dispatch or adopt recorded
-    them, its confirmed `presence` (live|absent|unknown), `live` and `now` (what it runs)."""
-    c = c or control(run)
+def recorded_main(run: Path, c: dict = None) -> dict:
+    """Read the controller's recorded identity without observing or contacting its terminal."""
+    c = c if c is not None else control(run)
     metas = [load(run, x) for x in calls(run)]
     newest = max(metas, key=lambda m: max((m.get("adopted") or {}).get("at") or 0, m.get("started_at") or 0),
                  default={})
     term = c.get("owner") or newest.get("parent")
-    info = hc_json("get", term, observation=True) if term else {"state": "gone"}
+    return {"terminal": term, "agent": newest.get("dispatcher_agent"), "session": newest.get("session"),
+            "space": newest.get("space"), "cwd": newest.get("claude_cwd") or str(run.parent.parent)}
+
+
+def main_of(run: Path, c: dict = None) -> dict:
+    """The recorded main agent and its confirmed presence (live|absent|unknown)."""
+    m = recorded_main(run, c)
+    info = hc_json("get", m["terminal"], observation=True) if m["terminal"] else {"state": "gone"}
     presence = main_presence(info)
-    now = agent_on(info) if presence == "live" else None
-    session = newest.get("session")
-    if not session and main_key(newest.get("dispatcher_agent")) == "agy":  # its id may not reach its tools
-        session = agy_conversation(str(run), newest.get("started_at") or 0)
-    return {"terminal": term, "agent": newest.get("dispatcher_agent"), "session": session,
-            "space": newest.get("space"), "cwd": newest.get("claude_cwd") or str(run.parent.parent),
-            "live": presence == "live", "now": now, "presence": presence}
+    if not m["session"] and main_key(m["agent"]) == "agy":  # its id may not reach its tools
+        newest = max((load(run, x) for x in calls(run)), key=lambda item: max(
+            (item.get("adopted") or {}).get("at") or 0, item.get("started_at") or 0), default={})
+        m["session"] = agy_conversation(str(run), newest.get("started_at") or 0)
+    return {**m, "live": presence == "live", "now": agent_on(info) if presence == "live" else None,
+            "presence": presence}
 
 
 def resume_main(m: dict):
@@ -2207,7 +2232,7 @@ def adopting_run(run):
         nudge(repo)
 
 
-def adopt_package(run: Path, data: dict, me: dict, c: dict) -> dict:
+def adopt_package(run: Path, data: dict, me: dict, c: dict, defer_topics=()) -> dict:
     """Record this main agent as every call's parent and put the run back in its state before the handoff,
     owned by this terminal. Callers hold Topic then run through authorization and this write."""
     old = (data.get("from") or {}).get("terminal")
@@ -2217,7 +2242,8 @@ def adopt_package(run: Path, data: dict, me: dict, c: dict) -> dict:
         repo = repo_of_run(run)
         with topic_lock(repo, topic):
             topic_data = load_topic(repo, topic)
-            if (topic_data.get("owner") or {}).get("terminal") == old and old != me["parent"]:
+            if (topic not in defer_topics and (topic_data.get("owner") or {}).get("terminal") == old
+                    and old != me["parent"]):
                 owner_kept = [tid for tid, path, _ in owner_unfinished_tasks(repo, topic_data, old)
                               if Path(path) != run]
                 if not owner_kept:
@@ -2226,7 +2252,9 @@ def adopt_package(run: Path, data: dict, me: dict, c: dict) -> dict:
                         "space": me["space"], "cwd": me["claude_cwd"],
                     }, "task_takeover")
             # The Task's executor becomes the new main agent; handoffs keeps who it went from and to.
-            task = topic_data.get("tasks", {}).get(read_json(run / "state.json", {}).get("task"))
+            bound = topic_binding_snapshot(repo, run)
+            task_id = bound[1] if bound and bound[0] == topic else read_json(run / "state.json", {}).get("task")
+            task = topic_data.get("tasks", {}).get(task_id)
             if task is not None and task.get("run") == run.name and old != me["parent"]:
                 frm = task.get("agent") or (data.get("from") or {}).get("agent")
                 task.setdefault("handoffs", []).append({"from": frm, "to": me["dispatcher_agent"], "at": int(time.time())})
@@ -2290,9 +2318,9 @@ def adopt_held(run: Path, data: dict, me: dict):
 
 # ---- taking a run over -----------------------------------------------------------------------------
 
-MAIN_LIVE = ("MAIN_LIVE: this run's main agent ({agent}, terminal {term}) is still running. Do not take the run "
-             "from it on your own. Tell the user and stop: they can tell that agent \"准备交接\" (it hands the run "
-             "off; then run takeover again), close it, or, if they say so, let you take over anyway with --force "
+MAIN_LIVE = ("MAIN_LIVE: this run's main agent ({agent}, terminal {term}) is still running. Tell the user: "
+             "ask that agent \"准备交接\" (it runs handoff --all), or hand over in the panel; then use the "
+             "batch prompt to take over. With the user's approval, --force still takes this run over "
              "(from then on the old one is refused).")
 
 
@@ -2300,6 +2328,8 @@ def cmd_takeover(a):
     """One step for a new main agent to carry on a run: adopt it when it is being handed off; else, when its
     main agent is gone (or --force), reopen its lost helpers (recover), leave a package as handoff would and
     adopt it. Refuses while the old main agent still runs, unless --force."""
+    if getattr(a, "batch", None):
+        return takeover_batch(Path(a.batch).resolve())
     run = Path(a.run).resolve()
     if not run.is_dir() or not ((run / "agents").is_dir() or (run / "state.json").exists()):
         fail(f"NO_RUN: {run} is not a cc-dispatch run folder (<repo>/.cc-dispatch/<run>)", code=2)
@@ -2354,6 +2384,441 @@ def takeover_held(run: Path, a, me: dict):
 
 def skill_of(run: Path) -> str:
     return f"cc-herdr-dispatch-{run_kind(run) if run_kind(run) != 'probe' else 'dev'}"
+
+
+# ---- consent batches: always take the batch lock before Topic then run ------------------------------
+
+BATCH_FORMAT = "cc-dispatch-batch/1"
+
+
+def handoff_repo(a):
+    if getattr(a, "run", None):
+        return repo_of_run(a.run)
+    folder = getattr(a, "repo", None) or "."
+    top = subprocess.run(["git", "-C", folder, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    return Path(top.stdout.strip() if top.returncode == 0 else folder).resolve()
+
+
+def batches_lock(repo):
+    return file_lock(Path(repo) / ".cc-dispatch" / "handoffs" / ".lock")
+
+
+def read_batch(batch):
+    data = read_json_strict(batch / "batch.json", {})
+    valid = (data.get("format") == BATCH_FORMAT and data.get("id") == batch.name
+             and isinstance(data.get("repo"), str)
+             and batch.parent == Path(data["repo"]) / ".cc-dispatch" / "handoffs"
+             and isinstance(data.get("runs"), list) and isinstance(data.get("topics"), list)
+             and isinstance(data.get("from"), dict) and data.get("state") in ("open", "taken", "cancelled"))
+    if valid:
+        valid = all(isinstance(entry, dict) and isinstance(entry.get("run"), str)
+                    and entry["run"] not in ("", ".", "..")
+                    and Path(entry["run"]).name == entry["run"] for entry in data["runs"])
+        valid = valid and all(isinstance(topic, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", topic)
+                              for topic in data["topics"])
+    if not valid:
+        fail(f"BAD_BATCH: {batch} is not a cc-dispatch batch", failure="BAD_BATCH", code=2)
+    return data
+
+
+def write_batch(batch, data):
+    (batch / "prompt.md").write_text(handoff_lib().batch_prompt(batch, data, str(Path(__file__).resolve())))
+    write_json(batch / "batch.json", data)
+
+
+def new_batch(repo, via, why, frm, notes=None):
+    root = Path(repo) / ".cc-dispatch" / "handoffs"
+    root.mkdir(parents=True, exist_ok=True)
+    while True:
+        bid = datetime.now().strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
+        batch = root / bid
+        try:
+            batch.mkdir()
+            break
+        except FileExistsError:
+            continue
+    note_path = batch / "notes.md" if notes is not None else None
+    if note_path:
+        note_path.write_text(notes)
+    return batch, {
+        "format": BATCH_FORMAT, "id": bid, "repo": str(repo), "at": int(time.time()),
+        "via": via, "why": why, "from": {key: frm.get(key) for key in ("terminal", "agent", "session", "space")},
+        "runs": [], "topics": [], "notes": str(note_path) if note_path else None,
+        "state": "open", "taken": None, "cancelled_at": None,
+    }
+
+
+def batch_run_entry(repo, run, package=None):
+    bound = topic_binding_snapshot(repo, run)
+    return {"run": run.name, "task": bound[1] if bound else None, "topic": bound[0] if bound else None,
+            "package": str(package) if package else None}
+
+
+def release_topic(data, batch, record):
+    data["release"] = {"batch": str(batch), "by": (data.get("owner") or {}).get("terminal"),
+                       "at": record["at"], "via": record["via"], "notes": record["notes"]}
+
+
+def handoff_topic_check(data):
+    for field, failure in (("stopping_at", "TOPIC_STOPPING"), ("deleting", "TOPIC_DELETING")):
+        if data.get(field) is not None:
+            fail(f"topic {data['id']}: {field}", failure=failure, code=3)
+
+
+def handoff_scope(repo, terminal):
+    terms = {}
+    ls = hc_json("ls") or {}
+    for term in (ls.get("terminals") if isinstance(ls, dict) else ls) or []:
+        for key in (term.get("address"), term.get("name")):
+            if key:
+                terms[key] = term
+    runs, topics = [], []
+    for run in sorted((repo / ".cc-dispatch").glob("*/")):
+        if not ((run / "agents").is_dir() or (run / "state.json").exists()):
+            continue
+        if run_message_controller(run) != terminal:
+            continue
+        summary = run_summary(run, terms)
+        if summary["finished"] or summary["archived"]:
+            continue
+        if summary["state"] == "stopping":
+            fail(f"run is being stopped: {run.name}", failure="RUN_STOPPING", code=3)
+        bound = topic_binding_snapshot(repo, run)
+        if bound:
+            handoff_topic_check(read_json_strict(topic_dir(repo, bound[0]) / "topic.json", {}))
+        runs.append(run)
+    for path in sorted((repo / ".cc-dispatch" / "topics").glob("*/topic.json")):
+        data = read_json_strict(path, {})
+        if (data.get("owner") or {}).get("terminal") != terminal or data.get("archived") is not None:
+            continue
+        handoff_topic_check(data)
+        topics.append(path.parent.name)
+    if not runs and not topics:
+        fail("nothing controlled by this terminal is left to hand off", failure="NOTHING_TO_HAND_OFF", code=3)
+    return runs, topics
+
+
+def handoff_all(a):
+    terminal = os.environ.get("HC_TERMINAL_ID")
+    if not terminal:
+        fail("handoff --all needs HC_TERMINAL_ID", failure="NOT_IN_HERDR", code=2)
+    try:
+        notes = Path(a.notes).read_text() if getattr(a, "notes", None) else ""
+    except (OSError, UnicodeError):
+        notes = ""
+    if not notes.strip():
+        fail("write nonempty total handoff notes and pass --notes FILE", failure="NOTES_MISSING", code=2)
+    repo = handoff_repo(a)
+    # This pass is read-only, including failures: do not even create lock files before it succeeds.
+    runs, topics = handoff_scope(repo, terminal)
+    me = dispatcher()
+    partial = False
+    with batches_lock(repo):
+        frm = {"terminal": terminal, "agent": me["dispatcher_agent"], "session": me["session"], "space": me["space"]}
+        batch, record = new_batch(repo, "agent", a.why, frm, notes)
+        write_batch(batch, record)
+        out(batch=batch)
+        for run in runs:
+            captured = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(captured), run_topic_guard(run, snapshot=True):
+                    refuse_if_adopted(run)
+                    if run_message_controller(run) != terminal:
+                        fail("run controller changed", failure="NOT_OWNER", code=3)
+                    if control(run)["state"] == "stopping":
+                        fail("run is being stopped", failure="RUN_STOPPING", code=3)
+                    bound = topic_binding_snapshot(repo, run)
+                    if bound:
+                        handoff_topic_check(load_topic(repo, bound[0]))
+                    own_notes = run / "handoff-notes.md"
+                    run_notes = own_notes.read_text() if own_notes.exists() else notes
+                    previous = control(run)
+                    try:
+                        pkg, _ = handoff_held(run, a.why, me, run_notes, batch)
+                    except (SystemExit, OSError, ValueError):
+                        set_control(run, **previous)
+                        raise
+                    entry = batch_run_entry(repo, run, pkg)
+                record["runs"].append(entry)
+                write_batch(batch, record)
+                out(run=f"{run.name}\t{entry['task'] or '-'}\t{pkg}")
+            except (SystemExit, OSError, ValueError) as error:
+                reason = next((line.split("=", 1)[1] for line in captured.getvalue().splitlines()
+                               if line.startswith(("FAILURE=", "RUN_CONTROL="))), str(error))
+                out(failed_run=f"{run.name}\t{clean_line(reason)}")
+                partial = True
+        for topic in topics:
+            with topic_lock(repo, topic):
+                data = read_json_strict(topic_dir(repo, topic) / "topic.json", {})
+                if (data.get("owner") or {}).get("terminal") != terminal:
+                    out(topic_skipped=f"{topic}\tstale")
+                    partial = True
+                    continue
+                if any(data.get(key) is not None for key in ("archived", "stopping_at", "deleting")):
+                    out(topic_skipped=f"{topic}\tclosed")
+                    partial = True
+                    continue
+                release_topic(data, batch, record)
+                save_topic(repo, topic, data)
+                record["topics"].append(topic)
+                write_batch(batch, record)
+                out(topic=topic)
+        write_batch(batch, record)
+    out(prompt=batch / "prompt.md")
+    print_prompt(batch)
+    if partial:
+        sys.exit(3)
+
+
+def cancel_batch(batch):
+    data = read_batch(batch)
+    repo = Path(data["repo"])
+    with batches_lock(repo):
+        data = read_batch(batch)
+        terminal = os.environ.get("HC_TERMINAL_ID")
+        if not terminal or data["from"].get("terminal") != terminal:
+            fail("only the original terminal may cancel this batch", failure="NOT_OWNER", code=3)
+        if data["state"] != "open":
+            out(state=data["state"])
+            fail("the batch is already closed", failure="BATCH_CLOSED", code=3)
+        restored = cleared = 0
+        for entry in data["runs"]:
+            run = repo / ".cc-dispatch" / entry["run"]
+            with run_topic_guard(run, snapshot=True):
+                c = control(run)
+                controller = run_message_controller(run, c)
+                if ((controller and controller != terminal) or (c["state"] != "handoff" and c.get("adopted"))):
+                    out(adopted_already=run.name)
+                    continue
+                if c["state"] != "handoff" or c.get("batch") not in (None, str(batch)):
+                    continue
+                prev = dict(c.get("prev") or {"state": "running"})
+                prev.pop("batch", None)
+                set_control(run, **{**prev, "at": prev.get("at") or int(time.time())})
+                restored += 1
+        for topic in data["topics"]:
+            with topic_lock(repo, topic):
+                path = topic_dir(repo, topic) / "topic.json"
+                current = read_json_strict(path, {})
+                if (current.get("release") or {}).get("batch") == str(batch):
+                    current.pop("release")
+                    save_topic(repo, topic, current)
+                    cleared += 1
+        data.update(state="cancelled", cancelled_at=int(time.time()))
+        write_batch(batch, data)
+    out(handoff="cancelled", runs=restored, topics=cleared)
+
+
+def remove_batch_run(batch, run):
+    """Called after resume releases Topic/run: taking the batch lock inside them would invert the order."""
+    batch = Path(batch).resolve()
+    if not (batch / "batch.json").is_file():
+        return
+    data = read_batch(batch)
+    with batches_lock(Path(data["repo"])):
+        data = read_batch(batch)
+        data["runs"] = [entry for entry in data["runs"] if entry["run"] != run.name]
+        write_batch(batch, data)
+
+
+def release_scope(a, repo):
+    topic = getattr(a, "topic", None)
+    if topic:
+        data = read_json_strict(topic_dir(repo, topic) / "topic.json", {})
+        if not data:
+            fail(f"topic not found: {topic}", failure="TOPIC_NOT_FOUND", code=3)
+        topic_writable(data)
+        frm = data.get("owner") or {}
+        runs = [Path(path) for _, path, _ in owner_unfinished_tasks(repo, data, frm.get("terminal"))]
+        topics = [topic]
+    else:
+        run = Path(a.run).resolve()
+        if (run.parent != repo / ".cc-dispatch" or not run.is_dir() or (run / "archived").exists()
+                or not any((run / name).exists() for name in ("agents", "state.json", "control.json"))):
+            fail(f"run not available: {run}", failure="NO_RUN", code=3)
+        bound = topic_binding_snapshot(repo, run)
+        if bound:
+            task = read_json_strict(topic_dir(repo, bound[0]) / "topic.json", {}).get("tasks", {}).get(bound[1]) or {}
+            if task.get("abandoned_at") is not None:
+                fail(f"run was abandoned: {run.name}", failure="NO_RUN", code=3)
+        frm, runs, topics = recorded_main(run), [run], []
+    entries = []
+    for run in runs:
+        c = control(run)
+        if c["state"] == "stopping":
+            fail(f"run is being stopped: {run.name}", failure="RUN_STOPPING", code=3)
+        entries.append(batch_run_entry(repo, run, c.get("package") if c["state"] == "handoff" else None))
+    return frm, entries, topics
+
+
+def cmd_release(a):
+    if os.environ.get("HC_TERMINAL_ID") and not a.as_user:
+        fail("请由用户或面板发起交接。", failure="NOT_OWNER", code=3)
+    repo = handoff_repo(a)
+    release_scope(a, repo)
+    with batches_lock(repo):
+        topic = getattr(a, "topic", None)
+        guard = topic_lock(repo, topic) if topic else run_topic_guard(Path(a.run).resolve(), snapshot=True)
+        with guard:
+            frm, runs, topics = release_scope(a, repo)
+            names = {entry["run"] for entry in runs}
+            replaced, found = [], None
+            for path in sorted((repo / ".cc-dispatch" / "handoffs").glob("*/batch.json")):
+                old = read_json_strict(path, {})
+                if old.get("format") != BATCH_FORMAT or old.get("via") != "panel" or old.get("state") != "open":
+                    continue
+                old_names = {entry["run"] for entry in old["runs"]}
+                same = (old["topics"] == topics and old_names == names
+                        and old["from"].get("terminal") == frm.get("terminal"))
+                if same and found is None:
+                    found = (path.parent, old)
+                elif same or set(old["topics"]) & set(topics) or old_names & names:
+                    replaced.append((path.parent, old))
+            if found:
+                batch, record = found
+            else:
+                batch, record = new_batch(repo, "panel", "panel", frm)
+                record.update(runs=runs, topics=topics)
+                write_batch(batch, record)
+            if topic:
+                data = load_topic(repo, topic)
+                release_topic(data, batch, record)
+                save_topic(repo, topic, data)
+        for old_batch, old in replaced:
+            old.update(state="cancelled", cancelled_at=int(time.time()))
+            write_batch(old_batch, old)
+            for old_topic in old["topics"]:
+                if old_topic in topics:
+                    continue
+                with topic_lock(repo, old_topic):
+                    current = read_json_strict(topic_dir(repo, old_topic) / "topic.json", {})
+                    if (current.get("release") or {}).get("batch") == str(old_batch):
+                        current.pop("release")
+                        save_topic(repo, old_topic, current)
+    out(batch=batch, prompt=batch / "prompt.md", runs=len(record["runs"]), topics=len(record["topics"]))
+
+
+def batch_takeover_run(repo, entry, data, me):
+    run = repo / ".cc-dispatch" / entry["run"]
+    if not run.is_dir():
+        out(skipped_run=f"{run.name}\tmissing")
+        return False
+    with run_topic_guard(run, snapshot=True):
+        c = control(run)
+        controller = run_message_controller(run, c)
+        if controller and controller not in (data["from"].get("terminal"), me["parent"]):
+            out(skipped_run=f"{run.name}\t{controller}")
+            return False
+        if c["state"] == "stopping":
+            fail(f"run is being stopped: {run.name}", failure="RUN_STOPPING", code=3)
+        rec = {}
+        if c["state"] == "handoff" and c.get("package"):
+            package = handoff_lib().read(c["package"])
+            via = "handoff"
+        elif controller == me["parent"]:
+            entry["package"] = (c.get("adopted") or {}).get("package") or entry.get("package")
+            out(run_adopted=f"{run.name}\t{entry['task'] or '-'}\tself")
+            out(takeover="self", run_control=c["state"], skill=skill_of(run))
+            return True
+        else:
+            m = recorded_main(run, c)
+            m = {key: value or data["from"].get(key) for key, value in m.items()}
+            lost = lost_calls(run) if c["state"] in ("running", "paused") else []
+            back, fresh, failed = reopen_lost(run) if lost else ([], [], [])
+            rec = {"recovered": ",".join(back) or "none", "fresh": ",".join(fresh) or "none",
+                   "failed": ",".join(failed) or "none"}
+            pkg = leave_package(run, "panel", m, control(run))
+            package = handoff_lib().read(pkg)
+            c = control(run)
+            via = "panel"
+        result = adopt_package(run, package, me, c, defer_topics=data["topics"])
+        entry["package"] = package["_dir"]
+        out(run_adopted=f"{run.name}\t{entry['task'] or '-'}\t{via}")
+        out(takeover="adopted", via=via, **rec, **result)
+        return True
+
+
+def batch_topic_reads(repo, topic, data, notes=None):
+    notes = notes if notes is not None else data.get("owner_notes") or {}
+    reads = [notes.get("file"), (data.get("imported") or {}).get("file"), str(topic_dir(repo, topic) / "summary.md")]
+    pending = len(topic_pending_requests(data, load_backlog(repo, topic)))
+    unacked = sum(value.get("acked_at") is None and value.get("withdrawn_at") is None and value.get("dropped") is None
+                  for _, item, slot in topic_message_entries(repo, topic)
+                  for value in [item if slot == "item" else item["answer"]])
+    return reads, pending, unacked
+
+
+def batch_read_output(data, topic_reads, pending, unacked):
+    reads = [data["notes"]] + [str(Path(entry["package"]) / "handoff.md")
+                             for entry in data["runs"] if entry.get("package")] + topic_reads
+    for path in dict.fromkeys(path for path in reads if path):
+        out(read=path)
+    out(pending_requests=pending, unacked_messages=unacked)
+
+
+def takeover_batch(batch):
+    if not os.environ.get("HC_TERMINAL_ID"):
+        fail("takeover --batch needs HC_TERMINAL_ID", failure="NOT_IN_HERDR", code=2)
+    data = read_batch(batch)
+    repo = Path(data["repo"])
+    me = dispatcher()
+    notify = False
+    try:
+        with batches_lock(repo):
+            data = read_batch(batch)
+            already = data["state"] == "taken" and (data.get("taken") or {}).get("by") == me["parent"]
+            if data["state"] != "open" and not already:
+                out(state=data["state"])
+                fail("the batch is already closed", failure="BATCH_CLOSED", code=3)
+            adopted = set()
+            if not already:
+                ensure_home()
+                for entry in data["runs"]:
+                    if batch_takeover_run(repo, entry, data, me):
+                        adopted.add(entry["run"])
+                        notify = True
+                        write_batch(batch, data)
+            reads, pending, unacked = [], 0, 0
+            for topic in data["topics"]:
+                with topic_lock(repo, topic):
+                    current = read_json_strict(topic_dir(repo, topic) / "topic.json", {})
+                    if not current:
+                        out(topic_skipped=f"{topic}\tstale")
+                        continue
+                    notes = current.get("owner_notes") or {}
+                    if not already:
+                        release = current.get("release") or {}
+                        owner = (current.get("owner") or {}).get("terminal")
+                        if release.get("batch") != str(batch) or release.get("by") != owner:
+                            out(topic_skipped=f"{topic}\tstale")
+                        else:
+                            topic_writable(current)
+                            blocking = [tid for tid, path, _ in owner_unfinished_tasks(repo, current, owner)
+                                        if Path(path).name not in adopted]
+                            if blocking:
+                                out(owner_kept=f"{topic}:{','.join(blocking)}")
+                            else:
+                                set_topic_owner(current, {
+                                    "terminal": me["parent"], "agent": me["dispatcher_agent"], "session": me["session"],
+                                    "space": me["space"], "cwd": me["claude_cwd"],
+                                }, "takeover")
+                                save_topic(repo, topic, current)
+                                out(topic_adopted=topic)
+                                notify = True
+                    topic_reads, requests, messages = batch_topic_reads(repo, topic, current, notes)
+                    reads.extend(topic_reads)
+                    pending += requests
+                    unacked += messages
+            if not already:
+                data.update(state="taken", taken={"by": me["parent"], "agent": me["dispatcher_agent"],
+                                                 "at": int(time.time())})
+                write_batch(batch, data)
+                notify = True
+            out(takeover="self" if already else "adopted")
+            batch_read_output(data, reads, pending, unacked)
+    finally:
+        if notify:
+            nudge(repo)
 
 
 CARD_DONE = {"merged", "done"}
@@ -2559,6 +3024,7 @@ def set_topic_owner(data, new_owner: dict, why: str) -> None:
         "at": time.time(), "why": why,
     })
     data.pop("owner_notes", None)
+    data.pop("release", None)
 
 
 def new_topic_data(tid, title, owner):
@@ -3537,6 +4003,23 @@ def cmd_topic_takeover(a):
     if not terminal:
         fail("请在新负责人的 herdr 终端中接手 Topic。", failure="NOT_IN_HERDR", code=3)
     repo = topic_repo(a)
+    batch = None
+    if not a.force:
+        with topic_lock(repo, a.topic):
+            data = load_topic(repo, a.topic)
+            topic_writable(data)
+            release = data.get("release") or {}
+            if release.get("batch") and release.get("by") == (data.get("owner") or {}).get("terminal"):
+                candidate = Path(release["batch"]).resolve()
+                record = read_json(candidate / "batch.json", {})
+                if (record.get("format") == BATCH_FORMAT and record.get("state") == "open"
+                        and record.get("repo") == str(repo) and a.topic in record.get("topics", [])):
+                    batch = candidate
+        # The batch lock precedes every Topic lock, including this command's delegation.
+        if batch:
+            takeover_batch(batch)
+            out(takeover="adopted")
+            return
     with topic_lock(repo, a.topic):
         data = load_topic(repo, a.topic)
         topic_writable(data)
@@ -3553,8 +4036,9 @@ def cmd_topic_takeover(a):
                      failure="OWNER_HAS_ACTIVE_TASKS", code=3)
             presence = owner_presence(owner)
             if presence != "absent" and not a.force:
-                message = ("原负责人状态无法确认；请重试，或在用户确认后用 --force 接手。"
-                           if presence == "unknown" else "原负责人仍在线；用户确认后可用 --force 接手。")
+                message = ("原负责人状态无法确认" if presence == "unknown" else "原负责人仍在线")
+                message += ("；请让原 agent「准备交接」（它运行 handoff --all），或在面板上交接，再按批次提示接手。"
+                            "用户明确同意后仍可用 --force 接手。")
                 fail(message, failure="OWNER_LIVE", code=3)
             set_topic_owner(data, topic_owner(), "takeover")
             save_topic(repo, a.topic, data)
@@ -6447,8 +6931,14 @@ def cmd_pause(a):
         sys.exit(3)
 
 
-@run_topic_held
 def cmd_resume(a):
+    batch = resume_run(a)
+    if batch:
+        remove_batch_run(batch, Path(a.run).resolve())
+
+
+@run_topic_held
+def resume_run(a):
     run = Path(a.run).resolve()
     refuse_if_adopted(run)
     activate_run(run)
@@ -6461,7 +6951,7 @@ def cmd_resume(a):
         prev = c.get("prev") or {"state": "running"}
         set_control(run, **{**prev, "at": prev.get("at") or int(time.time())})
         out(resumed="none", handoff="cancelled", run_control=prev.get("state", "running"))
-        return
+        return c.get("batch")
     if c["state"] != "paused":  # running already, or stopped: only reset the state
         set_control(run, state="running")
         out(resumed="none")
@@ -6743,7 +7233,9 @@ def main():
     ad.add_argument("--run", required=True)
     ad.add_argument("--from", dest="frm", required=True, help="the package: <run>/handoff/<seq>")
     tk = sub.add_parser("takeover")
-    tk.add_argument("--run", required=True)
+    target = tk.add_mutually_exclusive_group(required=True)
+    target.add_argument("--run")
+    target.add_argument("--batch")
     tk.add_argument("--force", action="store_true", help="even while the old main agent still runs (the user said so)")
     dl = sub.add_parser("delete")
     dl.add_argument("--run", required=True)
@@ -6763,13 +7255,32 @@ def main():
     g.add_argument("--list", action="store_true")
     ak.add_argument("--decision", help="with --resolve: what was decided, recorded in state.json decisions")
     hf = sub.add_parser("handoff")
-    hf.add_argument("--run", required=True)
+    target = hf.add_mutually_exclusive_group(required=True)
+    target.add_argument("--run")
+    target.add_argument("--all", action="store_true")
+    target.add_argument("--cancel", action="store_true")
+    hf.add_argument("--batch")
+    hf.add_argument("--notes")
+    hf.add_argument("--repo")
     hf.add_argument("--why", default="manual", help="manual (the user asked) or usage (this agent is near its limit)")
     hf.add_argument("--no-notes", action="store_true", help="hand off without <run>/handoff-notes.md")
+    rl = sub.add_parser("release")
+    target = rl.add_mutually_exclusive_group(required=True)
+    target.add_argument("--topic")
+    target.add_argument("--run")
+    rl.add_argument("--repo")
+    rl.add_argument("--as-user", action="store_true")
     register_topic_parser(sub)
     a = p.parse_args()
+    if a.cmd == "handoff":
+        if a.cancel != bool(a.batch):
+            p.error("--cancel and --batch must be used together")
+        if a.all and (a.no_notes or a.why not in ("manual", "usage")):
+            p.error("handoff --all needs --notes and --why manual|usage")
+        if not a.all and a.notes:
+            p.error("--notes is for handoff --all")
     try:
-        {"owner-input": cmd_owner_input, "topic": cmd_topic, "recover": cmd_recover, "adopt": cmd_adopt, "takeover": cmd_takeover, "runs": cmd_runs, "delete": cmd_delete, "retire": cmd_retire, "ask": cmd_ask, "handoff": cmd_handoff, "handover": cmd_handover, "probe": cmd_probe, "snapshot": cmd_snapshot, "run": cmd_run, "send": cmd_send, "wait": cmd_wait, "collect": cmd_collect,
+        {"owner-input": cmd_owner_input, "topic": cmd_topic, "recover": cmd_recover, "adopt": cmd_adopt, "takeover": cmd_takeover, "release": cmd_release, "runs": cmd_runs, "delete": cmd_delete, "retire": cmd_retire, "ask": cmd_ask, "handoff": cmd_handoff, "handover": cmd_handover, "probe": cmd_probe, "snapshot": cmd_snapshot, "run": cmd_run, "send": cmd_send, "wait": cmd_wait, "collect": cmd_collect,
          "status": cmd_status, "diagnose": cmd_diagnose, "cleanup": cmd_cleanup, "freeze": cmd_freeze,
          "pause": cmd_pause, "resume": cmd_resume, "stop": cmd_stop}[a.cmd](a)
     except FileUnreadable as e:
