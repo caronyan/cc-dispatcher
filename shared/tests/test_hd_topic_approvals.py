@@ -797,7 +797,7 @@ class TopicApprovals(unittest.TestCase):
                 if delete:
                     self.invoke("delete", "--topic", self.source, terminal="")
                 self.decide(f"a{2 if delete else 1}")
-                self.assertEqual(len(self.notices()), 1)  # purge clears the deleted applicant's earlier mailbox
+                self.assertEqual(len(self.notices()), 2 if delete else 1)  # notices from surviving Topics stay
                 notice = self.notices()[-1]
                 self.assertIsNone(notice["dropped"])
                 self.assertIn("成功", notice["text"])

@@ -5548,6 +5548,10 @@ def queue_task_notices(repo, topic, data, tid, kind, reason=None):
             marker = task.get("end_event") or {}
             if kind != "deleted" and marker.get("id"):
                 event.update(id=marker["id"], at=marker["at"])
+            elif kind == "deleted" and data.get("deleting"):
+                # A retried deletion queues the same ids again, so the recipient gets one notice.
+                event.update(id=f"e-deleted-{topic}-{tid}-{target}-{int(data['deleting'] * 1000)}",
+                             at=data["deleting"])
             events.append(event)
     outbox_add(repo, topic, events)
 
@@ -7605,9 +7609,20 @@ def execute_purge(a):
             if source in failed_sources or related:
                 continue
             with approval_decision_lock(repo, tid), topic_lock(repo, tid):
-                for suffix in (".json", ".summary.json", ".outbox.json"):
-                    path = MSG_DIR(repo) / f"{tid}{suffix}"
-                    attempt("MESSAGES", path, [source], lambda: path.unlink(missing_ok=True))
+                # What Topics outside this purge sent here is their history: their questions carry the answers.
+                purged = {key[2] for key in inv["topics"] if key[1] == source[1]}
+
+                def prune_mailbox():
+                    mailbox = load_messages(repo, tid)
+                    kept = [item for item in mailbox["items"]
+                            if (item.get("from") or {}).get("topic") not in (None, *purged)]
+                    if kept:
+                        save_messages(repo, tid, {**mailbox, "items": kept})
+                    else:
+                        for suffix in (".json", ".summary.json"):
+                            (MSG_DIR(repo) / f"{tid}{suffix}").unlink(missing_ok=True)
+                    (MSG_DIR(repo) / f"{tid}.outbox.json").unlink(missing_ok=True)
+                attempt("MESSAGES", MSG_DIR(repo) / f"{tid}.json", [source], prune_mailbox)
                 if source not in failed_sources:
                     if attempt("TOPIC", tid, [source], lambda: purge_remove(topic_dir(repo, tid))):
                         counts["topics"] += 1

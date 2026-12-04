@@ -615,20 +615,20 @@ class TopicDepends(unittest.TestCase):
         self.start(self.a, self.ka)
         self.assertEqual(self.messages(self.b), [])
 
-    def test_topic_deletion_keeps_the_outbox_until_notifications_are_flushed(self):
+    def test_topic_deletion_waits_until_its_outbox_is_delivered(self):
         self.depend()
         self.command("follow", "--topic", self.a, "--target", self.b)
         self.command("archive", "--topic", self.b)
-        with mock.patch.object(self.hd, "flush_outbox", return_value=0):
-            self.invoke("topic", "delete", "--repo", self.w.repo, "--topic", self.b)
+        with mock.patch.object(self.hd, "flush_outbox", return_value=0), self.assertRaises(SystemExit):
+            self.invoke("topic", "delete", "--repo", self.w.repo, "--topic", self.b, HC_TERMINAL_ID="")
+        self.assertTrue(self.topic_path(self.b).exists(), "an undelivered outbox keeps the Topic for a retry")
+        self.invoke("topic", "delete", "--repo", self.w.repo, "--topic", self.b, HC_TERMINAL_ID="")
         self.assertFalse(self.topic_path(self.b).exists())
         self.assertEqual(self.state()["state"], "missing")
-        event, = self.events()
-        self.assertEqual(event["reason"], "deleted")
-        self.assertEqual(self.messages(), [])
-        self.assertEqual(self.hd.flush_outbox(self.w.repo), 1)
+        texts = [m["text"] for m in self.messages()]
+        self.assertEqual(len(texts), 1, texts)
+        self.assertIn("已删除", texts[0], "the retry delivers the notice before removing the outbox")
         self.assertEqual(self.hd.flush_outbox(self.w.repo), 0)
-        self.assertEqual(len(self.messages()), 1)
         self.assertIn("REQUEST", self.request())
 
     def test_dependency_diamond_is_not_a_cycle(self):
@@ -672,7 +672,7 @@ class TopicDepends(unittest.TestCase):
             self.invoke("resume", "--run", self.w.run_dir, HC_TERMINAL_ID="t2")
             self.invoke("topic", "finish", "--run", self.w.run_dir, "--line", "Ready")
             self.invoke("topic", "archive", "--repo", self.w.repo, "--topic", self.b)
-            self.invoke("topic", "delete", "--repo", self.w.repo, "--topic", self.b)
+            self.invoke("topic", "delete", "--repo", self.w.repo, "--topic", self.b, HC_TERMINAL_ID="")
         self.assertEqual(held, [])
 
     def test_simultaneous_cross_topic_finishes_do_not_deadlock_or_duplicate_notices(self):

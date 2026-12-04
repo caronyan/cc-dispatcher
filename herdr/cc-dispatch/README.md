@@ -93,8 +93,8 @@ Task 交接弹窗也会说明是否一并换负责人：前任是负责人且没
 快照 ref、面板缓存、复盘台账、各运行登记的 worktree 和 `cc/<run>/*` 等运行分支，
 以及子 agent 会话和符合删除条件的主 agent 会话。worktree 限于仓库旁 `.cc-dispatch-wt/<repo>/`
 下属于这些运行的目录，主仓库与 `state.target.path` 目标目录保留。专属交接批次整个删除，
-共享批次只移除本次删除的条目，并清理对应的待停止记录；本 Topic 的消息正文、摘要与 outbox
-在先投递 outbox 后删除，其他 Topic 收到的副本保留。会话清理覆盖 Claude Code、Codex、
+共享批次只移除本次删除的条目，并清理对应的待停止记录；先投递本 Topic 的 outbox，再清理它的消息盒：
+未删除的 Topic 发给它的消息和问题（含答案）保留，其余消息、摘要与 outbox 删除。会话清理覆盖 Claude Code、Codex、
 Antigravity 的原生文件与配套目录，以及 Codex 的线程、线程历史和会话索引。
 
 主 agent 会话按 agent 类型和会话 id 跨当前仓库与所有登记仓库检查：同一会话也出现在

@@ -552,21 +552,17 @@ class Messages(unittest.TestCase):
         self.command("msg-ack", "--topic", self.b, "--ids", note, HC_TERMINAL_ID="t2")
         self.assertEqual(self.messages(self.b)["items"][0]["acked_by"], "agent")
 
-    def test_deleted_topics_keep_history_and_answers_can_still_be_acknowledged(self):
+    def test_deleting_a_topic_keeps_only_what_surviving_topics_sent_it(self):
         mid = self.send()
         self.reply(mid)
         self.command("archive", "--topic", self.b, HC_TERMINAL_ID="t2")
-        self.command("delete", "--topic", self.b, HC_TERMINAL_ID="t2")
+        self.command("delete", "--topic", self.b, HC_TERMINAL_ID="")
         self.assertFalse(self.topic_path(self.b).exists())
-        self.assertTrue(self.path(self.b).exists())
+        self.assertEqual([item["id"] for item in self.messages(self.b)["items"]], [mid],
+                         "only what surviving Topics sent stays, so their answers survive")
         self.assertEqual(self.inbox(self.a, "--all")["answers"][0]["id"], mid)
         self.command("msg-ack", "--topic", self.a, "--ids", mid)
-        self.assertEqual(self.summary(self.b)["by_sender"][self.a]["answers_unacked"], 0)
         self.assertEqual(self.command("inbox", "--topic", self.b, code=3)["FAILURE"], "TOPIC_NOT_FOUND")
-        old = self.inbox(self.b, "--as-user", "--all", HC_TERMINAL_ID="")
-        self.assertEqual(old["incoming"][0]["id"], mid)
-        self.command("msg-ack", "--as-user", "--topic", self.b, "--ids", mid, HC_TERMINAL_ID="")
-        self.assertIs(self.messages(self.b)["items"][0]["user_seen"], True, "the person marks it seen; handling stays with the agent")
 
     def test_answers_can_be_written_after_the_sender_was_deleted(self):
         mid = self.send()
@@ -696,7 +692,7 @@ class Messages(unittest.TestCase):
             self.invoke("msg", "--topic", self.a, "--to", self.b, "--text=Note")
             self.invoke("archive", "--topic", self.b, HC_TERMINAL_ID="t2")
             self.invoke("archive", "--topic", self.a)
-            self.invoke("delete", "--topic", self.b, HC_TERMINAL_ID="t2")
+            self.invoke("delete", "--topic", self.b, HC_TERMINAL_ID="")
             self.hd.flush_outbox(self.w.repo)
         self.assertEqual(held, [])
 

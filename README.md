@@ -41,7 +41,7 @@ skills/cc-herdr-dispatch-*/  各 skill 的 SKILL.md 与 references（提示模�
 - 每次运行的记录在目标仓库的 `.cc-dispatch/<kind>-<run>/`（自动加进 `.git/info/exclude`）。
 - Topic 的记录在 `.cc-dispatch/topics/<id>/`：`topic.json` 保存目标、负责人、Task 与派发请求，并记录负责人变更 `owner_changes`、交接整理 `owner_notes`、同意交出 `release` 和导入来源 `imported`；整理稿在 `notes/`，导入文件在 `imports/`。`backlog.json` 保存待细化条目，`summary.md` 汇总各 Task 的结论。运行属于哪个 Topic 和 Task 以 `topic.json` 为准，运行的 `state.json.topic/task` 是副本，丢了会从 `topic.json` 补回。
 - 交接批次在 `.cc-dispatch/handoffs/<id>/`：`batch.json` 记录已同意交出的运行与 Topic、来源和状态，`prompt.md` 是给新 agent 的统一提示；原 agent 发起时还有总说明副本 `notes.md`，面板发起时可没有说明。
-- 跨 Topic 消息单独保存在 `.cc-dispatch/messages/`：`<id>.json` 保存发给该 Topic 的消息和问题答案，`<id>.summary.json` 保存未确认、待回答等计数摘要，`<id>.outbox.json` 保存待补投的通知与撤销事件。归档保留这些文件，未投出的事件仍可补投；删除 Topic 时先投递它的 outbox，再删除这三个文件，其他 Topic 已收到的副本保留。面板列表只读摘要，打开消息时再读正文。
+- 跨 Topic 消息单独保存在 `.cc-dispatch/messages/`：`<id>.json` 保存发给该 Topic 的消息和问题答案，`<id>.summary.json` 保存未确认、待回答等计数摘要，`<id>.outbox.json` 保存待补投的通知与撤销事件。归档保留这些文件，未投出的事件仍可补投；删除 Topic 时先投递它的 outbox；之后消息盒只留下未删除的 Topic 发来的消息和问题（含答案），没有就删除这三个文件。面板列表只读摘要，打开消息时再读正文。
 - worktree 在仓库旁的 `.cc-dispatch-wt/<repo>/` 下。
 - 子 agent 的回报文件在 `/tmp/cc-dispatch/`（可用 `CC_HD_HOME` 改）。
 - 用过的仓库记在 `~/.cc-dispatch/repos`（可用 `CC_DISPATCH_REPOS` 改），面板据此读出各空间发起的 Topic，不论它记在哪个仓库里。
@@ -49,7 +49,7 @@ skills/cc-herdr-dispatch-*/  各 skill 的 SKILL.md 与 references（提示模�
 - 用户在面板上暂停、继续或终止一次运行时，状态写在 `.cc-dispatch/<kind>-<run>/control.json`（`running|paused|stopping|stopped|handoff`、被挂起的调用；主 agent 交接时另记交接包、交接前的状态和所属批次 `batch`，新主 agent 接手后记 `owner`）；终止后另有 `stop.md`（各调用状态、回报路径、未交合格回报者的屏幕末尾）和 `stop.log`。
 - skill 在准备时用 `topic start` 绑定 Task，收尾用 `topic finish` 写回结论与产物，同时标记 Task 和运行完成；子 agent 由主 agent `cleanup` 关掉终端。运行文件夹保留到用户删除已归档 Topic，供接手和复盘读取。
 - 归档和删除按 Topic 操作。所有已绑定 Task 都完成或其运行已终止，且没有未回答的待决项时才可归档；草稿不挡归档。归档会撤销未确认请求，并同步下属运行的 `archived` 标记，列表底部可显示和取消归档。用户确认后删除已归档 Topic 的全部内容，资源范围与会话保留规则见下文「删除已归档 Topic」。
-- Topic 归档时，收到的未确认 note/notice 和仍待回答的 question 标记为已作废，本 Topic 发出仍待回答的问题经发件队列撤销；归档期间可查已有答案，取消归档不会恢复已作废的问题。删除时清除本 Topic 的消息文件。向已归档或删除中的 Topic 发送新消息会被拒绝。
+- Topic 归档时，收到的未确认 note/notice 和仍待回答的 question 标记为已作废，本 Topic 发出仍待回答的问题经发件队列撤销；归档期间可查已有答案，取消归档不会恢复已作废的问题。删除时只保留未删除的 Topic 发给它的消息和问题（含答案），其余消息文件清除。向已归档或删除中的 Topic 发送新消息会被拒绝。
 - 每个子 agent 终端带 hc 标签：`cc.run cc.call cc.kind cc.dir cc.mode cc.round`（派发时），`cc.report=ok|bad|missing`、`cc.failure`（collect / wait 时更新），`cc.retry`（服务端繁忙或限流、正在自动重试时）。同样的验收结果也写进 `meta.json` 的 `report_check`、`failure`，终端没了也能看。`meta.json` 还记下派发它的主 agent：`parent`（终端）、`space`（herdr space）、`dispatcher_agent`、`session`（Claude Code 会话或 Codex 线程，面板据此读它的后台任务；没记下时按运行目录去找）、`claude_cwd`。面板对每种主 agent 程序各有一个读会话日志的适配器（目前 Claude Code、Codex），后台任务按同一种样子显示。
 
 ## Herdr 面板
@@ -88,7 +88,7 @@ Topic 的暂停状态与子 agent 自身状态分别显示，Task 运行内仍�
 
 - Topic 与运行目录，包括任务文件、回报、进度笔记、运行内交接包；同时清理子 agent 终端、`$CC_HD_HOME` 下对应的回报与临时目录、快照 ref、面板缓存和复盘台账条目。
 - 各运行登记且位于仓库旁 `.cc-dispatch-wt/<repo>/` 下的 worktree、空的 worktree 根目录、`cc/<run>/*` 及运行状态中记录的分支。清理范围以运行自己的 worktree 为准，主仓库和 `state.target.path` 指向的目标目录保留。
-- 专属于删除集合的交接批次整个删除，共享批次只移除本次删除的 Topic、运行条目，并清理对应的待停止记录；本 Topic 的消息正文、摘要和 outbox 在先投递 outbox 后删除，其他 Topic 收到的副本保留。
+- 专属于删除集合的交接批次整个删除，共享批次只移除本次删除的 Topic、运行条目，并清理对应的待停止记录；先投递本 Topic 的 outbox，再清理它的消息盒：未删除的 Topic 发给它的消息和问题（含答案）保留，其余消息、摘要与 outbox 删除。
 - 子 agent 的全部会话，以及符合下述规则的主 agent 会话：清理 Claude Code、Codex、Antigravity 的原生会话文件和配套目录，同时移除 Codex 的对应线程、线程历史与会话索引条目。
 
 主 agent 会话按同一 agent 类型和会话 id，在当前仓库与登记表中的所有已知仓库检查，只删除专属于本次删除集合的会话。同一会话也出现在删除集合之外的 Topic 或运行（含已完成未归档的运行）时保留，确认框说明“也在 `<Topic 标题或运行名>` 上工作过”；记录它的终端仍在线且前台不是 shell 时保留，说明“终端 `<t>` 还开着”；终端状态查询失败时保留，说明“无法确认终端已关闭”。没有会话 id 时无可删会话。
