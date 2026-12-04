@@ -115,14 +115,14 @@ python3 $HD run --run $RD --call T<n> --mode write --effort high \
 - 继续做：卡改回 `pending`，`parked_why` 删掉、`note` 记下用户的决定；按你的判断在原 worktree 里返工（子 agent 还在用 `send`，已结束用 `run` 开新调用），或者需要改契约时先改 `contracts.md`、拿不准就先问用户。返工轮数重新计。
 - 不做了：写 `parked_why: dropped`、`note`，它的 worktree 和分支先问用户是否保留。依赖它的卡要么改依赖，要么一起搁置并说明。
 
-**4.6 入集成分支**：卡片通过后，`python3 $HD cleanup --run $RD --call T<n>` 结束它的子 agent，由你提交（子 agent 不提交），以一个提交压进集成分支，不产生合并提交。提交说明按通用守则"提交记录只写改动本身"来写，描述这张卡带来的行为变化，不写卡片编号：
+**4.6 入集成分支**：卡片通过后，`python3 $HD cleanup --run $RD --call T<n>` 只关闭它的子 agent 终端，由你提交（子 agent 不提交），以一个提交压进集成分支，不产生合并提交。提交说明按通用守则"提交记录只写改动本身"来写，描述这张卡带来的行为变化，不写卡片编号：
 ```bash
 git -C "$WT_ROOT/T<n>" add -A && git -C "$WT_ROOT/T<n>" commit -m "<临时说明>"
 git -C "$WT_ROOT/integration" merge --squash cc/$RUN/T<n>
 git -C "$WT_ROOT/integration" commit -m "<type>(<scope>): <行为变化>"
 git -C "$REPO" worktree remove --force "$WT_ROOT/T<n>"
 ```
-卡片分支上的临时提交不会进入集成分支，随分支在第 6 步删除。合并冲突在小活范围内的就自己解决；冲突多、或涉及逻辑取舍的按"返工"处理（子 agent 已结束时用 `run` 开新调用），让它在卡片 worktree 里 rebase 到最新的集成分支后解决。
+合入成功后立即把 `state.json` 中该卡状态写为 `merged`，可按 shared/herdr.md「整理已完成的子 agent」先 `python3 $HD tidy plan --run $RD` 查看，再 `python3 $HD tidy run --run $RD --plan <PLAN>` 整理本运行中已符合资格的调用，不用等整个运行结束或面板提醒。整理会删除该卡的终端、各轮原生会话、worktree、卡片分支、临时文件和快照，保留回报与记录；尚未合入、已搁置、还在工作、已中断或等移交的调用保留。卡片分支上的临时提交不会进入集成分支，随整理删除；未整理的留到收尾处理。合并冲突在小活范围内的就自己解决；冲突多、或涉及逻辑取舍的按"返工"处理（子 agent 已结束时用 `run` 开新调用），让它在卡片 worktree 里 rebase 到最新的集成分支后解决。
 
 一个波次全部合入后跑回归测试，交给 cc-herdr-dispatch-test，测试输出就不会进入你的上下文：用 Skill 工具调用它，参数写 `<范围> --path "$WT_ROOT/integration" --parent .cc-dispatch/$RUN`，把子运行目录记进 `state.json.children`，子运行继承同一 Topic。范围：中间波次写本波次的改动（`<上一波次合入点>..HEAD`），最后一个波次写 `full`。技能列表里没有 cc-herdr-dispatch-test 时，你自己在集成 worktree 里跑全量测试。
 
@@ -130,6 +130,8 @@ git -C "$REPO" worktree remove --force "$WT_ROOT/T<n>"
 - **PASS**：开始下一个波次，下一波次从新的集成分支拉 worktree。
 - **FAIL**：按失败的疑似位置找到负责的卡，走 4.5 的修复路由（`product` 失败当作这张卡的返工或小修；`test` 失败按建议改测试或改代码），修复合入后再用 cc-herdr-dispatch-test 复测失败的部分（参数写失败用例的复现命令）。
 - **BLOCKED**：环境问题由你补齐后重测；补不齐就告诉用户缺什么。
+
+已整理的卡片后来需要修复时，按原修复路由处理；需要子 agent 时从当前集成分支建新 worktree、开新调用，保留原卡的回报和记录。
 
 全绿后才开始下一个波次。
 
@@ -144,7 +146,9 @@ git -C "$REPO" worktree remove --force "$WT_ROOT/T<n>"
 
 ### 6. 清理与报告
 
-`python3 $HD cleanup --run $RD` 结束剩余的子 agent；删除剩余的 worktree（集成 worktree、搁置卡片的 worktree 先问用户是否保留）和已合并的 `cc/$RUN/*` 分支（卡片分支是 squash 合入的，用 `git branch -D` 删除；搁置卡片的分支随 worktree 一起问用户），保留 `.cc-dispatch/$RUN/` 作为记录。把最终结论写进 `log.md`，运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留和待决的事，没有就不传>" --line "<实现、合并与测试的一句结论>" --artifact "$RD/log.md"`；有下一步建议时可按 shared/herdr.md 用 `topic task-add` 提议草稿，不自动派发。然后输出：
+`python3 $HD cleanup --run $RD` 只关闭剩余的子 agent 终端。把最终结论写进 `log.md`，运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留和待决的事，没有就不传>" --line "<实现、合并与测试的一句结论>" --artifact "$RD/log.md"`，使运行完成收尾。然后按 shared/herdr.md 先 `python3 $HD tidy plan --run $RD` 查看，再用输出的计划执行 `python3 $HD tidy run --run $RD --plan <PLAN>`，整理已合并卡片、已结束的只读调用和其他已符合资格的写代码调用。agent 只能整理自己控制的运行；未合并、已搁置、还在工作、已中断和等移交的调用仍保留。
+
+整理保留 `.cc-dispatch/$RUN/` 内的各轮回报、任务、事件与交接记录；失败项按输出处理，重新预览后重试。集成 worktree 与集成分支不在整理范围内，集成 worktree 先问用户是否保留，再删除不保留的 worktree 和已合并的剩余 `cc/$RUN/*` 分支（卡片分支是 squash 合入的，用 `git branch -D` 删除）；搁置卡片的 worktree 和分支仍先问用户是否保留。有下一步建议时可按 shared/herdr.md 用 `topic task-add` 提议草稿，不自动派发。然后输出：
 
 ```
 ## cc-herdr-dispatch-dev 完成：<方案标题>

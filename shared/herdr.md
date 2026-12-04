@@ -81,6 +81,8 @@ Topic 是一个问题或目标，Task 是其中一次 skill 工作（`research`�
 
 **面板派发**：Claude Code 收到 `/cc-herdr-dispatch-<kind> --topic <id> --task <tid> --request <rid>`；其他 agent 收到 `按 cc-herdr-dispatch-<kind> skill 执行，参数：--topic <id> --task <tid> --request <rid>`。照常进入对应 skill 的准备步骤。research、review、retro 的这类命令是用户从面板发起的调用；主 agent 不自行调用 retro，research、review 只按「提议后调用」在用户确认后调用。
 
+**面板整理提醒**：收到 `[cc-dispatch 面板] 用户整理了 Task「…」` 时，对消息列出的未合入卡片按原流程验收、合并并把状态写为 `merged`，再按「派发与回报」先 `tidy plan` 查看、后 `tidy run` 整理自己控制的运行；未通过验收或已搁置的卡片继续保留。
+
 面板只向在线、状态为 `idle` 或 `done` 且当前程序与记录一致的负责人投递；`idle` 的文本发送带 `--if idle`，`done` 因 hc 不支持相应条件而在检查后直接发送。派发还要求该终端在仓库所有 Topic 中都没有由它控制的已绑定、未完成且未终止的 Task，也没有送到该终端后未绑定、未撤销的派发请求；细化只要求空闲，可跳过被挡住的派发。Topic 暂停、终止中、归档或删除中时不投递；终止期间也拒绝启动和激活运行，到期的自动重试、`recover` 和移交也不再启动或唤醒子 agent；终止进程中途退出时，再终止一次即可收尾。终止后清除暂停记录，继续只恢复仍为暂停的运行。暂停时仍可撤销请求。Claude Code 提示行已有未发送文字时也不投递，细化消息中的标题换行与控制字符会替换为空格。
 
 `target=new_tab` 的请求由面板在新标签页启动，首条消息相同。派发请求通过请求编号、agent、依赖和职责校验后，`topic start` 绑定时若负责人不在，且原负责人没有未完成 Task，新终端自动接任并输出 `OWNER=claimed`；原负责人有遗留 Task 时，新 Task 照常开工，负责人保持原样，输出 `OWNER_KEPT=<tid,...>`。遇到 `OWNER_KEPT`，向用户转述这些 Task，并建议在面板“换负责人”，把该 Topic 和原负责人在其中的未完成 Task 一起交出。其他终端独立控制的 Task 由各自的主 agent 收尾。
@@ -235,7 +237,31 @@ python3 $HD handover --run $RD --call <调用名> [--to codex|claude|agy] [--why
 
 调用的历史（派发、返工、重试、每次交回、卡住）由脚本记在 `$RD/agents/<调用名>/events.jsonl`，给面板和复盘用，你不用读也不用写。
 
-**其他子命令**：`pause`/`resume`/`stop --run $RD` 由用户在面板上确认后执行，你不要自己运行（上面说的终止后恢复除外）。`status --run $RD` 列出所有调用的状态；`diagnose --run $RD --call <调用名>` 重新判断失败类别并显示屏幕；`cleanup --run $RD [--call <调用名>]` 结束并移除子 agent。一个调用的事做完（验收通过、结论已采信）就 `cleanup` 它；收尾时对整个运行 `cleanup`。
+**其他子命令**：`pause`/`resume`/`stop --run $RD` 由用户在面板上确认后执行，你不要自己运行（上面说的终止后恢复除外）。`status --run $RD` 列出所有调用的状态；`diagnose --run $RD --call <调用名>` 重新判断失败类别并显示屏幕；`cleanup --run $RD [--call <调用名>]` 只关闭并移除子 agent 终端，会话、worktree、分支、临时文件和回报保留。一个调用的事做完（验收通过、结论已采信）就 `cleanup` 它；收尾时对整个运行 `cleanup`。
+
+**整理已完成的子 agent**：用户可在面板 Task 行点“整理”，或从命令行执行；主 agent 也可以在卡片合入后或运行收尾后主动整理。agent 只能执行自己控制的运行（接手后以当前控制主为准），不能整理其他主 agent 的运行。先查看只读计划，再用输出的 `PLAN=` 执行：
+
+```bash
+python3 $HD tidy plan --run $RD [--json]
+python3 $HD tidy run --run $RD --plan <PLAN>
+```
+
+`tidy plan` 列出将整理、保留的调用及原因；`UNMERGED=` 是已完成但未合入的 dev 卡片。先排除还在工作、已中断和等移交的调用，再按资格整理：dev 卡片必须已合入集成分支且状态为 `merged`；其他已结束的 `read` 调用可整理；非卡片的 `write`/`net` 调用要等运行收尾（`finished`）或归档后才可整理。保留原因如下：
+
+| 原因 | 保留的调用 |
+|---|---|
+| 还在工作 | 正在工作、等人、出错、自动重试、等网络，或状态无法确认。 |
+| 已中断，等恢复 | 终端丢失且没有正常结束。 |
+| 等着移交给别的 agent | 已冻结且尚未由下一轮接手。 |
+| 已搁置，等你决定 | 状态为 `parked` 的 dev 卡片。 |
+| 已完成，改动还没合进集成分支 | 尚未标为 `merged` 的其他 dev 卡片。 |
+| 运行还没收尾，改动可能还要用 | 未收尾也未归档运行中的非卡片写代码调用。 |
+
+整理关闭终端，从 Claude Code、Codex、Antigravity 的全局原生会话库删除该调用各轮会话（包括 Codex 线程、历史和索引），删除专用 worktree、卡片或测试分片分支、快照和 `/tmp/cc-dispatch/`（或 `$CC_HD_HOME`）下对应的临时文件。被本次未整理调用引用的同一会话保留；主仓库、目标目录、只读调用的工作目录、集成 worktree，以及 base 分支、集成分支和当前检出分支保留。任务文件、`meta.json`、`events.jsonl`、交接说明和回报保留；删除临时目录前，各轮回报保存到 `$RD/agents/<调用名>/report-r<k>.json`，保存失败则保留临时目录并报失败。
+
+面板确认框列出将整理的标题，以及保留的标题和原因；无可整理项时不能确认。确认时有未合入的已完成卡片，面板只给该运行的控制主 agent 发验收合并提醒；未送达时显示原因。执行后，已整理调用折叠成“已整理 N 个”，仍能打开结果与回报，写代码调用只看回报。`wait`、`collect` 跳过已整理调用，`status` 仍列出并显示 `tidied`；需要后续工作时开新调用。
+
+`tidy run` 输出 `TIDIED=`、`KEPT=`、`UNMERGED=`；`FAILED=` 与 `TIDY_PARTIAL=1` 表示部分失败，重新预览后重试剩余项。`FAILURE=PLAN_CHANGED` 表示计划变化且未执行，重新查看再使用新的 `PLAN=`，面板会要求再次确认。`FAILURE=NOT_MINE` 时交还当前控制主处理；运行已被别人接手时停止操作。整理保留运行记录和回报；删除整个已归档 Topic 仍按上面的 `purge request` 交给用户确认。
 
 ## 主 agent 交接
 
