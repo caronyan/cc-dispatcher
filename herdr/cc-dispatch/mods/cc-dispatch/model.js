@@ -209,6 +209,22 @@ export function findTopic(topics, id, repo = null) {
   return found;
 }
 
+/** A destructive action needs a complete preview; unreadable plans never enable confirmation. */
+export function parsePurgePlan(text) {
+  const p = parseJSON(text);
+  const strings = (xs) => Array.isArray(xs) && xs.every((x) => typeof x === "string" && x.length > 0);
+  if (!p || typeof p.plan !== "string" || !p.plan || !strings(p.repos)
+    || !Array.isArray(p.topics) || !p.topics.every((x) => x && strings([x.repo, x.id]) && typeof x.title === "string")
+    || !Array.isArray(p.runs) || !p.runs.every((x) => x && strings([x.repo, x.run]))
+    || !strings(p.worktrees) || !Array.isArray(p.branches)
+    || !p.branches.every((x) => x && strings([x.repo, x.branch]) && typeof x.merged === "boolean")
+    || !Array.isArray(p.sessions?.delete) || !p.sessions.delete.every((x) =>
+      x && strings([x.agent, x.id]) && ["helper", "main"].includes(x.role) && strings(x.files))
+    || !Array.isArray(p.sessions?.keep) || !p.sessions.keep.every((x) => x && strings([x.agent, x.id, x.reason]))
+    || !Array.isArray(p.blocked) || !p.blocked.every((x) => typeof x === "string")) return null;
+  return p;
+}
+
 const APPROVAL_STATES = ["open", "approved", "failed", "rejected", "answered", "withdrawn"];
 export const APPROVAL_WORDS = {
   open: "待处理", approved: "已批准并执行", failed: "已批准 · 执行失败", rejected: "已驳回", answered: "已回复", withdrawn: "已撤回",
@@ -2091,7 +2107,7 @@ export const QUOTA_SCRIPT = [
   'PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; export PATH',
   'D=$(dirname "$1"); [ -f "$D/hd_usage.py" ] || D=$(dirname "$(ls "$HOME"/.claude/skills/cc-herdr-dispatch-*/shared/scripts/hd_usage.py 2>/dev/null | head -n 1)")',
   '[ -f "$D/hd_usage.py" ] || { echo "找不到 hd_usage.py" >&2; exit 127; }',
-  'python3 "$D/hd_usage.py" quota "$2" --slow',
+  'env -u HC_TERMINAL_ID python3 "$D/hd_usage.py" quota "$2" --slow',
 ].join("\n");
 
 export const CONTROL_SCRIPT = [
@@ -2100,13 +2116,13 @@ export const CONTROL_SCRIPT = [
   '[ -n "$HD" ] || { echo "找不到 hd_dispatch.py" >&2; exit 127; }',
   'command -v hc >/dev/null || { echo "PATH 里找不到 hc" >&2; exit 127; }',
   'if [ "$2" = stop ]; then',
-  '  nohup python3 "$HD" stop --run "$3" >"$3/stop.log" 2>&1 </dev/null &',
+  '  nohup env -u HC_TERMINAL_ID python3 "$HD" stop --run "$3" >"$3/stop.log" 2>&1 </dev/null &',
   '  echo STOP_STARTED=1',
   'elif [ "$2" = handover ]; then',
-  '  nohup python3 "$HD" handover --run "$3" --call "$4" --to "$5" --why manual --notify >"$3/agents/$4/handover.log" 2>&1 </dev/null &',
+  '  nohup env -u HC_TERMINAL_ID python3 "$HD" handover --run "$3" --call "$4" --to "$5" --why manual --notify >"$3/agents/$4/handover.log" 2>&1 </dev/null &',
   '  echo HANDOVER_STARTED=1',
   'else',
-  '  python3 "$HD" "$2" --run "$3"',
+  '  env -u HC_TERMINAL_ID python3 "$HD" "$2" --run "$3"',
   'fi',
 ].join("\n");
 
@@ -2117,10 +2133,10 @@ export const TOPIC_SCRIPT = [
   '[ -f "$HD" ] || HD=$(ls "$HOME"/.claude/skills/cc-herdr-dispatch-*/shared/scripts/hd_dispatch.py 2>/dev/null | head -n 1)',
   '[ -f "$HD" ] || { echo "找不到 hd_dispatch.py" >&2; exit 127; }',
   'if [ "$1" = topic ] && [ "$2" = stop ]; then',
-  '  nohup python3 "$HD" "$@" >/dev/null 2>&1 </dev/null &',
+  '  nohup env -u HC_TERMINAL_ID python3 "$HD" "$@" >/dev/null 2>&1 </dev/null &',
   '  echo STOP_STARTED=1',
   'else',
-  '  python3 "$HD" "$@"',
+  '  env -u HC_TERMINAL_ID python3 "$HD" "$@"',
   'fi',
 ].join("\n");
 

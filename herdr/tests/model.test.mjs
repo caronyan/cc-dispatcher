@@ -592,6 +592,7 @@ test("Task abandonment controls and confirmation follow the command contract", a
     let repo = "/r";
     Object.assign(context, {
       findRepo: async () => repo, loadRuns: async () => ({ runs: [], topics: [], states: {}, error: null }), knownRoots: async () => [],
+      loadPurgeRequest: async () => ({ request: null, error: null }),
       terminals: () => [], checking: () => true, knownAgents: async () => [],
     });
     const jobs = [], cx2 = { notify() {}, sleep: async () => {}, spawn(fn) { jobs.push(fn(cx2)); } };

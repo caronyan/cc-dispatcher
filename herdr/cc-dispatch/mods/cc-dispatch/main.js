@@ -4,8 +4,8 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import { exec, hc, run, spaces, agents, terminals, panes, focused, theme, settings, layout, openOverlay, closeOverlay, readTextFile, knownAgents, checking, notify, props as blockProps } from "herdr";
-import { statsKey, callTags, callStage, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, mainLive, taskHandoff, canTakeOverTask, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicRepo, topicKey, findTopic, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice, mainKey, ownerPresence, ownerUnfinished, topicExportName } from "./model.js";
-import { findRepo, knownRoots, loadRuns, loadReport, loadTasks, loadDiff, loadEvents, loadStopReport, loadHandoff, loadHandoffPrompt, controlRun, handOver, earlierReports, loadStats, loadBg, loadOutput, loadLive, loadQuota, archiveRun, saveAnswer, topicCmd, loadSummary, loadOwnerDraft } from "./loader.js";
+import { statsKey, callTags, callStage, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, mainLive, taskHandoff, canTakeOverTask, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicRepo, topicKey, findTopic, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, parsePurgePlan, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice, mainKey, ownerPresence, ownerUnfinished, topicExportName } from "./model.js";
+import { findRepo, knownRoots, loadPurgeRequest, loadRuns, loadReport, loadTasks, loadDiff, loadEvents, loadStopReport, loadHandoff, loadHandoffPrompt, controlRun, handOver, earlierReports, loadStats, loadBg, loadOutput, loadLive, loadQuota, archiveRun, saveAnswer, topicCmd, loadSummary, loadOwnerDraft } from "./loader.js";
 import { assignTasks, bgView, bgSummary, liveMarkdown, BG_MORE } from "./bg.js";
 import { topicTotals, callSpend, fmtTok, fmtDur } from "./stats.js";
 
@@ -52,6 +52,29 @@ const sourcePeer = (topics, topic, id) => {
 };
 const outputValue = (out, key) => (out ?? "").split("\n").find((line) => line.startsWith(`${key}=`))?.slice(key.length + 1) ?? null;
 const commandError = (out) => (out || "hd_dispatch.py 运行失败").split("\n").filter((line) => line && !line.startsWith("FAILURE=")).slice(-2).join(" ");
+const sourceOn = (topic, fallback) => topic?.on !== undefined ? topic.on : fallback ?? null;
+const purgeArgs = (group) => [
+  ...group.repos.flatMap((repo) => ["--repo", repo]),
+  ...[...new Set((group.items ?? []).filter((topic) => !topic.implicit).map((topic) => topic.id))].flatMap((id) => ["--topic", id]),
+  ...(group.items ?? []).filter((topic) => topic.implicit).flatMap((topic) => ["--run", topic.runs[0].dir]),
+];
+const purgeRunDir = (run) => run.run.startsWith("/") ? run.run : `${run.repo === "/" ? "" : run.repo}/.cc-dispatch/${run.run}`;
+const purgeSources = (entry) => [
+  ...(entry.group.items ?? []),
+  ...entry.plan.topics.map((topic) => ({ repo: topic.repo, id: topic.id })),
+  ...entry.plan.runs.map((run) => runTopic({ repo: run.repo, dir: purgeRunDir(run) })),
+];
+const PURGE_COUNTS = { DELETED_TOPICS: "Topic", DELETED_RUNS: "运行", WORKTREES: "worktree", BRANCHES: "分支", SESSIONS: "session" };
+const purgeResult = (r) => {
+  const counts = Object.fromEntries(Object.keys(PURGE_COUNTS).map((key) => [key, Number(outputValue(r.out, key)) || 0]));
+  const failures = (r.out ?? "").split("\n").filter((line) => line.startsWith("FAILED=")).map((line) => line.slice(7).replace(/\t/g, " · "));
+  const code = outputValue(r.out, "FAILURE");
+  if (!r.ok || code) {
+    if (code === "USER_ONLY") failures.push("USER_ONLY：脚本拒绝了执行身份，请刷新面板后重试。");
+    else if (!failures.length) failures.push([code, commandError(r.out)].filter(Boolean).join("：") || "删除失败");
+  } else if (!Object.keys(PURGE_COUNTS).some((key) => outputValue(r.out, key) != null)) failures.push("删除结果缺少成功计数，请刷新后检查。");
+  return { counts, failures };
+};
 const dependencyError = (out) => {
   const code = outputValue(out, "FAILURE"), cycle = outputValue(out, "CYCLE");
   const message = {
@@ -391,6 +414,18 @@ export default class Dispatch extends View {
       this.noteBox.on("change", (_e, cx) => cx.notify());
       return;
     }
+    if (this.role === "purge" || this.role === "delete") {
+      const p = blockProps() ?? {};
+      this.sending = false; this.failed = null; this.purgeLoading = false; this.purgeResult = null; this.purgeNotice = null;
+      this.requestClosed = false; this.purgeClosed = false;
+      const problem = p.groups ? null : sourceProblem(p);
+      this.purgeEntries = (p.groups ?? (problem ? [] : [{
+        on: p.on ?? null, hd: p.hd, repos: [sourceRepo(p)], items: [operationTopic(p)],
+      }])).map((group) => ({ group, plan: null, result: null }));
+      if (problem) this.failed = problem;
+      else this.refreshPurge(cx, p);
+      return;
+    }
     if (this.role === "tasksum") {
       const p = blockProps() ?? {}, files = io(p.on ?? null);
       this.reports = {};
@@ -479,6 +514,7 @@ export default class Dispatch extends View {
     this.programs = []; this.programsAt = 0; this.programsBusy = false; this.programsRequest = null;
     this.dependencyVersion = dependencyVersion; this.pendingVersion = pendingVersion;
     this.approvalVersion = approvalVersion;
+    this.seenPurgeRequests = new Set();
     // The topic list's position, so a Task row in a Topic's stats can bring its Task into view.
     this.scroll = ScrollHandle.new(); this.jump = null; this.anchors = new Map();
     cx.timer.every(POLL, (cx) => { if (this.shown()) this.refresh(cx); });
@@ -616,6 +652,17 @@ export default class Dispatch extends View {
           if (token !== this.token) return;
           this.runs = next.runs; this.topics = next.topics; this.states = next.states; this.error = next.error;
           this.rebuildDerived();
+        }
+        const purge = await loadPurgeRequest(files);
+        if (token !== this.token) return;
+        if (purge.error) this.error = `读取删除申请失败：${purge.error}`;
+        if (purge.request) {
+          const key = JSON.stringify([ctx?.on ?? null, purge.request.id]);
+          this.seenPurgeRequests ??= new Set();
+          if (!this.seenPurgeRequests.has(key)) {
+            this.seenPurgeRequests.add(key);
+            this.openPurge([], purge.request, known);
+          }
         }
       } catch (e) {
         if (token === this.token) this.error = String(e?.message ?? e);
@@ -851,6 +898,7 @@ export default class Dispatch extends View {
   }
 
   command(cx, topic, op, args = []) {
+    if (op === "delete") { this.openTopicControl(topic, op); return; }
     const arg = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : null; };
     const problem = sourceProblem({ topic });
     if (problem) { this.error = problem; cx.notify(); return; }
@@ -909,8 +957,13 @@ export default class Dispatch extends View {
         (_e, cx) => { this.showOld = !this.showOld; cx.notify(); }));
     }
     if (archived.length) {
-      items.push(link("archived", this.showArchived ? "隐藏已归档" : `已归档 ${archived.length} 个 · 显示`,
-        (_e, cx) => { this.showArchived = !this.showArchived; cx.notify(); }));
+      const busy = archived.some((topic) => this.pendingOf(topic));
+      items.push(h_flex().gap(12).items_center()
+        .child(link("archived", this.showArchived ? "隐藏已归档" : `已归档 ${archived.length} 个 · 显示`,
+          (_e, cx) => { this.showArchived = !this.showArchived; cx.notify(); }))
+        .child(div().id("purge-archived").flex_none().mt(8).py(4).text_size(S().small).text_color(busy ? t.muted : t.ansi1)
+          .when(!busy, (el) => el.cursor_pointer().hover((s) => s.opacity(0.82)).on_click(() => this.openPurge(archived, null, [], true)))
+          .child(busy ? "正在删除…" : "全部删除")));
       if (this.showArchived) for (const topic of archived) this.renderTopic(t, topic, items);
     }
     return done();
@@ -1386,7 +1439,7 @@ export default class Dispatch extends View {
 
   // What is under way on a Topic, a Task or a backlog item, from a manual operation: its { label }, or null.
   pendingOf(topic, task = null, item = null) {
-    const on = this.ctx?.on ?? null;
+    const on = sourceOn(topic, this.ctx?.on);
     if (item) return pendingOps.get(operationKey(on, topic, "item", item.id)) ?? null;
     if (task) return pendingOps.get(operationKey(on, topic, "task", task.id))
       ?? (task.run ? pendingOps.get(operationKey(on, runTopic(task.run))) : null) ?? null;
@@ -1419,15 +1472,195 @@ export default class Dispatch extends View {
   }
 
   openTopicControl(topic, op) {
-    const tasks = topic.tasks.filter((task) => op === "delete" || task.runDir).map((task) => ({ id: task.id, title: task.title, run: task.runDir }));
+    if (op === "delete") { this.openPurge([topic]); return; }
+    const tasks = topic.tasks.filter((task) => task.runDir).map((task) => ({ id: task.id, title: task.title, run: task.runDir }));
     const calls = topic.runs.flatMap((r) => r.calls);
-    openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 520, height: op === "delete" ? 480 : 430,
-      props: { role: op === "delete" ? "delete" : "control", op, topic: this.topicProps(topic), tasks,
+    openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 520, height: 430,
+      props: { role: "control", op, topic: this.topicProps(topic), tasks,
         repo: this.topicRepo(topic), hd: this.topicHD(topic), on: this.ctx?.on ?? null,
         run: topic.implicit ? this.topicProps(topic).runs[0] : null,
         helpers: calls.length, open: calls.filter((c) => c.state === "live").map((c) => c.name),
         working: calls.filter((c) => c.state === "live" && c.status === "working").map((c) => c.name),
         held: calls.filter((c) => c.held && c.state === "live").map((c) => c.name) } });
+  }
+
+  openPurge(topics, request = null, known = [], all = false) {
+    const groups = new Map();
+    for (const topic of topics) {
+      const on = sourceOn(topic, this.ctx?.on), repo = topicRepo(topic);
+      if (!groups.has(on)) groups.set(on, { on, hd: this.topicHD(topic), repos: [], items: [] });
+      const group = groups.get(on);
+      if (!group.repos.includes(repo)) group.repos.push(repo);
+      group.items.push({ ...this.topicProps(topic), on });
+    }
+    if (request) {
+      const repos = request.repos.length ? request.repos : [this.repo,
+        ...known.map((root) => topicRepo(runTopic({ dir: `${root}/_` })))].filter(Boolean);
+      const on = this.ctx?.on ?? null;
+      groups.set(on, { on, hd: this.topicHD(null), repos: [...new Set(repos)], items: null });
+    }
+    openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 660, height: 640,
+      props: { role: "purge", groups: [...groups.values()], request, on: this.ctx?.on ?? null, hd: this.topicHD(null),
+        title: request ? `${agentLabel(request.by.agent) || "agent"} 申请删除全部已归档 Topic`
+          : all || topics.length !== 1 ? "删除全部已归档 Topic？" : `删除 ${topics[0].title}？` } });
+  }
+
+  refreshPurge(cx, p) {
+    if (this.sending || this.purgeLoading || this.purgeClosed) return;
+    const entries = this.purgeEntries.filter((entry) => !entry.result);
+    this.purgeLoading = true; this.failed = null;
+    for (const entry of entries) entry.plan = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const errors = await Promise.all(entries.map(async (entry) => {
+        const group = entry.group;
+        if (!group.repos.length || group.repos.some((repo) => typeof repo !== "string" || !repo.startsWith("/"))
+          || (group.items ?? []).some((topic) => sourceProblem({ topic }) || !group.repos.includes(topicRepo(topic)))) {
+          return "无法确定删除内容的来源仓库，已停止操作。请刷新面板后重试。";
+        }
+        try {
+          const res = await topicCmd(io(group.on), group.hd, ["purge", "plan", ...purgeArgs(group), "--json"]);
+          if (!res.ok) return `读取删除预览失败：${outputValue(res.out, "FAILURE") ?? ""} ${commandError(res.out)}`.trim();
+          const plan = parsePurgePlan(res.out);
+          if (!plan || plan.repos.some((repo) => !group.repos.includes(repo))) return "删除预览格式或来源不正确，请刷新后重试。";
+          // Repeated Topic IDs across repositories must not expand the selected space's list.
+          const extra = group.items && (plan.topics.some((topic) => !group.items.some((item) =>
+            !item.implicit && topicRepo(item) === topic.repo && item.id === topic.id))
+            || plan.runs.some((run) => !group.items.some((item) => topicRepo(item) === run.repo
+              && ((!item.implicit && item.id === run.topic) || (item.runs ?? []).some((r) => r.dir === purgeRunDir(run))))));
+          if (extra && group.repos.length > 1) {
+            entry.split = group.repos.map((repo) => ({ group: { ...group, repos: [repo],
+              items: group.items.filter((topic) => topicRepo(topic) === repo) }, plan: null, result: null }));
+            return null;
+          }
+          entry.plan = extra ? { ...plan, blocked: [...plan.blocked, "预览包含当前列表之外的 Topic 或运行，请按单项删除。"] } : plan;
+          return null;
+        } catch (e) { return `读取删除预览失败：${e?.message ?? e}`; }
+      }));
+      if (this.purgeClosed) return;
+      if (entries.some((entry) => entry.split)) {
+        this.purgeEntries = this.purgeEntries.flatMap((entry) => entry.split ?? [entry]);
+        this.purgeLoading = false; this.refreshPurge(cx, p);
+        return;
+      }
+      this.failed = errors.filter(Boolean).join("\n") || (this.purgeEntries.length ? null : "没有可删除的来源仓库。");
+      this.purgeLoading = false; cx.notify();
+    });
+  }
+
+  purgeSummary() {
+    const results = this.purgeEntries.map((entry) => entry.result).filter(Boolean);
+    const counts = Object.fromEntries(Object.keys(PURGE_COUNTS).map((key) => [key, results.reduce((n, r) => n + r.counts[key], 0)]));
+    const failures = results.flatMap((r) => r.failures);
+    const total = Object.values(counts).reduce((n, value) => n + value, 0);
+    return { counts, failures, text: `成功 ${total} 项（${Object.entries(PURGE_COUNTS).map(([key, word]) => `${word} ${counts[key]}`).join("、")}）；失败 ${failures.length} 项${failures.length ? `：${failures.join("；")}` : ""}` };
+  }
+
+  async closePurgeRequest(p, state, result = null) {
+    if (!p.request || this.requestClosed) return true;
+    const res = await topicCmd(io(p.on ?? null), p.hd, ["purge", "request", "--close", p.request.id, "--state", state,
+      ...(result == null ? [] : ["--result", result])]).catch((e) => ({ ok: false, out: String(e?.message ?? e) }));
+    if (!res.ok) {
+      this.failed = `关闭删除申请失败：${outputValue(res.out, "FAILURE") ?? ""} ${commandError(res.out)}`.trim();
+      return false;
+    }
+    this.requestClosed = true;
+    return true;
+  }
+
+  cancelPurge(cx, p, close) {
+    if (this.sending) return;
+    this.sending = true; this.failed = null; cx.notify();
+    cx.spawn(async (cx) => {
+      const done = await this.closePurgeRequest(p, this.purgeResult ? "done" : "cancelled", this.purgeResult?.text);
+      this.sending = false;
+      if (done) { this.purgeClosed = true; close(); }
+      else cx.notify();
+    });
+  }
+
+  runPurge(cx, p) {
+    const entries = this.purgeEntries.filter((entry) => !entry.result);
+    if (this.sending || this.purgeLoading || this.failed || this.purgeResult || !entries.length
+      || entries.some((entry) => !entry.plan || entry.plan.blocked.length)) return;
+    const sources = new Map(entries.flatMap((entry) => purgeSources(entry).map((topic) =>
+      [operationKey(entry.group.on, topic), { on: entry.group.on, topic, entry }])));
+    if ([...sources.keys()].some((key) => pendingOps.has(key))) {
+      this.failed = "这些内容正在处理，请等待面板刷新后重新预览。"; cx.notify(); return;
+    }
+    const locks = [...sources.values()].map(({ on, topic, entry }) => ({ key: beginOp(on, topic, "delete"), entry }));
+    this.sending = true; this.failed = null; this.purgeNotice = null; cx.notify();
+    cx.spawn(async (cx) => {
+      let changed = false;
+      try {
+        for (const entry of entries) {
+          const group = entry.group;
+          const res = await topicCmd(io(group.on), group.hd, ["purge", "run", "--plan", entry.plan.plan, ...purgeArgs(group)])
+            .catch((e) => ({ ok: false, out: String(e?.message ?? e) }));
+          if (outputValue(res.out, "FAILURE") === "PLAN_CHANGED") {
+            changed = true; this.purgeNotice = "内容有变化，请再确认";
+            break;
+          }
+          entry.result = purgeResult(res);
+        }
+        if (!changed) {
+          this.purgeResult = this.purgeSummary();
+          await this.closePurgeRequest(p, "done", this.purgeResult.text);
+        }
+      } finally {
+        for (const { key, entry } of locks) endOp(key, entry.result != null && !entry.result.failures.length);
+        this.sending = false;
+        if (changed) this.refreshPurge(cx, p);
+        cx.notify();
+      }
+    });
+  }
+
+  renderPurge(t, p, close) {
+    const cancel = (_e, cx) => this.cancelPurge(cx, p, close);
+    const previews = this.purgeEntries.map((entry, index) => {
+      const plan = entry.plan, group = entry.group;
+      if (entry.result) return note(t, `${group.on ?? "本机"}：${entry.result.failures.length ? "部分删除失败" : "已删除"}`, entry.result.failures.length ? t.ansi1 : t.ansi2);
+      if (!plan) return null;
+      const unmerged = plan.branches.filter((branch) => !branch.merged);
+      return v_flex().id(`purge-preview-${index}`).flex_none().gap(6)
+        .child(note(t, `${group.on ?? "本机"} · ${plan.repos.join("、")}`, t.foreground))
+        .child(note(t, `将删除 ${plan.topics.length} 个 Topic、${plan.runs.length} 个运行、${plan.worktrees.length} 个 worktree`, t.foreground))
+        .children(plan.topics.map((topic) => note(t, `${topic.title || topic.id}（${topic.id} · ${topic.repo}）`, t.foreground)))
+        .children(plan.runs.map((run) => note(t, `运行：${purgeRunDir(run)}`)))
+        .children(plan.worktrees.map((path) => note(t, `worktree：${path}`)))
+        .child(note(t, `分支 ${plan.branches.length} 个`, t.foreground))
+        .when(unmerged.length > 0, (el) => el.child(v_flex().id(`purge-unmerged-${index}`).flex_none().p(8).gap(5).rounded(6)
+          .border_1().border_color(t.ansi1).bg(tint(t.ansi1, "14"))
+          .child(note(t, `未合入主分支（${unmerged.length} 个）`, t.ansi1).font_semibold())
+          .children(unmerged.map((branch) => note(t, `${branch.branch} · ${branch.repo}`, t.ansi1)))))
+        .children(plan.branches.filter((branch) => branch.merged).map((branch) => note(t, `已合入：${branch.branch} · ${branch.repo}`)))
+        .child(note(t, `将删除 session：子 agent ${plan.sessions.delete.filter((s) => s.role === "helper").length} 个、主 agent ${plan.sessions.delete.filter((s) => s.role === "main").length} 个`, t.foreground))
+        .children(plan.sessions.delete.map((s) => note(t, `${s.role === "helper" ? "子" : "主"} agent · ${agentLabel(s.agent)} · ${s.id}`)))
+        .child(note(t, `保留的主 agent session（${plan.sessions.keep.length} 个）`, t.foreground))
+        .children(plan.sessions.keep.map((s) => note(t, `${agentLabel(s.agent)} · ${s.id}：${s.reason}`, t.ansi3)))
+        .when(plan.blocked.length > 0, (el) => el.child(v_flex().flex_none().gap(4)
+          .child(note(t, "无法删除", t.ansi1).font_semibold()).children(plan.blocked.map((reason) => note(t, reason, t.ansi1)))));
+    });
+    const canRun = !this.sending && !this.purgeLoading && !this.failed && !this.purgeResult && this.purgeEntries.length > 0
+      && this.purgeEntries.every((entry) => entry.result || (entry.plan && !entry.plan.blocked.length));
+    return dialogFrame(t, "purge", p.title ?? `删除 ${p.topic?.title ?? p.run?.id ?? "已归档内容"}？`, [
+      p.request && note(t, `申请理由：${p.request.why || "未填写理由"}`, t.foreground),
+      this.purgeNotice && note(t, this.purgeNotice, t.ansi3).font_semibold(),
+      this.purgeLoading && note(t, "正在读取删除预览…"),
+      this.purgeResult
+        ? v_flex().id("purge-result").flex_1().min_h(0).gap(6).overflow_y_scrollbar()
+          .child(note(t, this.purgeResult.text.split("；失败")[0], t.foreground))
+          .child(note(t, `失败 ${this.purgeResult.failures.length} 项`, this.purgeResult.failures.length ? t.ansi1 : t.foreground))
+          .children(this.purgeResult.failures.map((failure) => note(t, failure, t.ansi1)))
+        : v_flex().id("purge-previews").flex_1().min_h(0).overflow_y_scrollbar().gap(14).children(previews.filter(Boolean)),
+      !this.purgeResult && note(t, "将删除运行记录、临时文件、缓存、快照、worktree、分支及列出的 session，删除后无法恢复。", t.ansi1),
+      this.failed && note(t, this.failed, t.ansi1),
+    ], [
+      dialogButton("cancel", this.purgeResult ? "关闭" : "取消", t, cancel, "secondary", !this.sending),
+      !this.purgeResult && !this.sending && !this.purgeLoading && dialogButton("purge-refresh", "重新预览", t, (_e, cx) => this.refreshPurge(cx, p)),
+      !this.purgeResult && dialogButton("go", this.sending ? "正在删除…" : "确认删除", t, (_e, cx) => this.runPurge(cx, p), "danger", canRun),
+    ], cancel);
   }
 
   // The run's Pause / Resume / Stop, icons only, at the end of its head. Each opens a "control"
@@ -1489,10 +1722,10 @@ export default class Dispatch extends View {
     ...(op === "unarchive" ? [this.deleteButton(t, topic)] : [])];
   }
 
-  // An archived run's Delete, beside Unarchive: a "delete" dialog to confirm, then hd_dispatch.py delete.
+  // Archived Topics and historical runs share the purge preview and confirmation.
   deleteButton(t, topic) {
     return h_flex().id(`delete-${topicKey(topic)}`).size(22).flex_none().justify_center().items_center().rounded(6)
-      .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("删除 Topic 和它的全部运行记录").on_mouse_down("left", stop)
+      .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("删除 Topic、运行、代码与相关 session").on_mouse_down("left", stop)
       .on_click((_e, cx) => {
         cx.stop_propagation();
         this.openTopicControl(topic, "delete");
@@ -3163,37 +3396,7 @@ export default class Dispatch extends View {
       ], [dialogButton("cancel", "取消", t, close), dialogButton("go", this.sending ? "正在启动…" : `移交给 ${label}`, t, go, "primary", !this.sending)], close);
     }
     if (p.role === "decide") return this.renderDecide(t, p, close);
-    if (p.role === "delete") {
-      const run = p.run ?? {};
-      const go = (_e, cx) => {
-        if (this.sending) return;
-        if (!this.requireSource(cx, p)) return;
-        const key = beginOp(p.on, operationTopic(p), "delete");
-        if (!key) return;
-        this.sending = true; this.failed = null; cx.notify();
-        cx.spawn(async (cx) => {
-          const r = await (p.topic && !p.topic.implicit
-            ? topicCmd(io(p.on ?? null), p.hd, ["topic", "delete", "--repo", sourceRepo(p), "--topic", p.topic.id]).then((res) => ({ ok: res.ok, text: res.out }))
-            : controlRun(io(p.on ?? null), run, "delete")).catch((e) => ({ ok: false, text: String(e?.message ?? e) }));
-          const done = r.ok && /DELETED=/.test(r.text);
-          endOp(key, done);
-          if (done) { close(); return; }
-          this.sending = false;
-          this.failed = (r.text || "hd_dispatch.py 运行失败").split("\n").filter((l) => !/^FAILURE=/.test(l)).slice(-2).join(" ");
-          cx.notify();
-        });
-      };
-      return dialogFrame(t, "delete", `删除 ${p.topic?.title ?? run.id}？`, [
-        note(t, p.topic ? `删除整个 Topic、Task、backlog 和摘要，以及下列 Task 的运行记录（${p.helpers} 个子 agent 的回报、事件、提问与回答、交接包和缓存）。`
-          : `删掉运行目录（${p.helpers} 个子 agent 的 meta.json、事件、任务文件、屏幕、保留的回报、提问和回答、交接包）、回报、进度说明、worktree 快照、面板缓存和复盘台账。`, t.foreground),
-        this.affectedTasks(t, p),
-        p.open?.length ? note(t, `关掉还开着的终端：${p.open.join("、")}。`, t.foreground) : null,
-        note(t, "代码保留：不动 worktree 和 cc/<run>/* 分支，也不动 Codex 和 Claude Code 自己的session 日志。"),
-        note(t, "删了就没法恢复。", t.ansi1),
-        this.failed && note(t, this.failed, t.ansi1),
-      ], [dialogButton("cancel", "取消", t, close),
-        dialogButton("go", this.sending ? "正在删除…" : p.topic ? "删除 Topic" : "删除运行", t, go, "danger", !this.sending)], close);
-    }
+    if (p.role === "purge" || p.role === "delete") return this.renderPurge(t, p, close);
     if (p.role === "control") {
       const run = p.run ?? {}, op = p.op;
       const choice = p.abandon && op === "stop" ? (() => {

@@ -37,6 +37,7 @@ function harness(snapshot) {
     spaces: () => [{ id: "space", active: true, folder: "/r" }],
     agents: () => [], terminals: () => [], focused: () => null, layout: () => null, checking: () => true,
     findRepo: async () => "/r", knownRoots: async () => [], loadRuns: async () => current,
+    loadPurgeRequest: async () => ({ request: null, error: null }),
     loadStats: async () => ({ calls: {}, runs: {}, finished: {}, pending: {} }),
     loadBg: async () => ({ runs: {}, sessions: {} }),
     assignTasks: (...args) => {

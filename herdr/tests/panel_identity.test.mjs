@@ -73,6 +73,7 @@ function harness(initial = snapshot()) {
     spaces: () => [{ id: "space", active: true, folder: "/one" }], focused: () => null,
     agents: () => [], terminals: () => [], layout: () => null, checking: () => true,
     knownRoots: async () => [], findRepo: async (_files, folder) => folder, loadRuns: async () => data,
+    loadPurgeRequest: async () => ({ request: null, error: null }),
     knownAgents: async () => [], readTextFile: async () => null,
     openOverlay: (p) => overlays.push(plain(p)), closeOverlay() {},
     run: (name, args) => actions.push({ name, args: plain(args) }), notify: (p) => notifications.push(p),
@@ -253,7 +254,7 @@ test("commands keep real repository, Topic, Task and on while pending state stay
   assert.ok(remote.pendingOf(one, one.tasks[0]), "another on context's pending state survives a local read");
 });
 
-for (const role of ["task", "dispatch", "backlog", "abandon", "delete", "control"]) {
+for (const role of ["task", "dispatch", "backlog", "abandon", "control"]) {
   test(`${role} dialogs share operation identity with the panel and isolate repositories and on`, async () => {
     const data = snapshot(), h = harness(data), panel = h.panel(), remote = h.panel("/one", "remote"), wait = deferred();
     h.context.agents = () => [{ address: "t1", state: "live", program: { key: "claude" }, status: "idle" }];
@@ -283,7 +284,7 @@ for (const role of ["task", "dispatch", "backlog", "abandon", "delete", "control
     }
     await h.flush();
     assert.equal(h.calls.length, 3);
-    const command = { task: "task-edit", dispatch: "request", backlog: "backlog-edit", abandon: "abandon", delete: "delete", control: "pause" }[role];
+    const command = { task: "task-edit", dispatch: "request", backlog: "backlog-edit", abandon: "abandon", control: "pause" }[role];
     const idArg = role === "backlog" ? "--item" : ["task", "dispatch", "abandon"].includes(role) ? "--task" : null;
     assert.deepEqual(h.calls.map((call) => [call.args[2], call.args[call.args.indexOf("--repo") + 1],
       call.args[call.args.indexOf("--topic") + 1], idArg ? call.args[call.args.indexOf(idArg) + 1] : null, call.on]), [
@@ -416,7 +417,7 @@ test("unknown or conflicting sources refuse panel and dialog writes with readabl
     await h.drain();
     if (role === "messages") view.messageCommand(h.cx, p, "msg", ["--text=No"]);
     else if (role === "approval") view.decideApproval(h.cx, p, "approved", () => {});
-    else {
+    else if (role !== "delete") {
       if (role === "abandon") view.reasonBox.text = "No";
       if (role === "dependencies") view.depends.add("B:k1");
       click(h.renderDialog(view, p), role === "dependencies" ? "save-dependencies" : "go", h.cx);
@@ -624,8 +625,8 @@ test("a repository with trailing slashes uses the same identity for new rows, co
 test("only a successful reread of a known repository clears completed operations after its Topic disappears", async () => {
   const data = snapshot(), h = harness(data), panel = h.panel(), remote = h.panel("/one", "remote");
   const topic = topicAt(data, "/two");
-  panel.command(h.cx, topic, "delete");
-  remote.command(h.cx, topic, "delete");
+  panel.command(h.cx, topic, "pause");
+  remote.command(h.cx, topic, "pause");
   await h.drain();
   h.context.knownRoots = async () => ["/two/.cc-dispatch"];
   h.setData({ ...snapshot([]), error: "Cannot read snapshot" });

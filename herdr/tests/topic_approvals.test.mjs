@@ -306,7 +306,8 @@ test("approve and reject send literal argv with remote I/O, optional notes, then
     assert.equal(h.calls[0].options.on, "remote");
     assert.deepEqual(h.calls[0].args.slice(3), ["/hd.py", "topic", "approval-decide", "--repo", "/r", "--topic", "A",
       "--id", "a1", `--decision=${decision}`, ...(note ? [`--note=${note}`] : [])]);
-    assert.doesNotMatch(h.calls[0].args[1], /HC_TERMINAL_ID|hc send/);
+    assert.match(h.calls[0].args[1], /env -u HC_TERMINAL_ID/);
+    assert.doesNotMatch(h.calls[0].args[1], /hc send/);
     assert.deepEqual(h.closed, ["dialog"]);
     h.setProps({});
     refresh.panel.render(h.cx); await h.flush();

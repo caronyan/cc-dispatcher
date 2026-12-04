@@ -202,6 +202,7 @@ function harness(props = {}, overrides = {}) {
     TextareaState: { new: ({ value = "" } = {}) => ({ text: value, value() { return this.text; }, on() {} }) },
     settings: () => ({}), theme: () => colors, agents: () => [], terminals: () => [], checking: () => false,
     spaces: () => [{ id: "space", active: true }], blockProps: () => props, knownRoots: async () => [],
+    loadPurgeRequest: async () => ({ request: null, error: null }),
     openOverlay: (args) => overlays.push(args), closeOverlay() {},
     exec: async (_program, _args, opts) => { remote.push(opts.on); return { code: 0 }; },
     topicCmd: async (files, hd, args) => {

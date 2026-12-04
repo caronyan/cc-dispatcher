@@ -20,6 +20,20 @@ export async function knownRoots({ sh }) {
   return (r.stdout ?? "").split("\n").filter(Boolean);
 }
 
+/** One request per execution machine, beside that machine's repository registry. */
+export async function loadPurgeRequest({ sh }) {
+  const r = await sh('f="${CC_DISPATCH_REPOS:-$HOME/.cc-dispatch/repos}"; d=$(dirname "$f"); [ -f "$d/purge-request.json" ] || exit 0; cat "$d/purge-request.json"');
+  if (r.code !== 0) return { request: null, error: (r.stderr ?? "").trim() || `退出码 ${r.code}` };
+  if (!(r.stdout ?? "").trim()) return { request: null, error: null };
+  const p = parseJSON(r.stdout);
+  if (!p || !["open", "done", "cancelled"].includes(p.state) || typeof p.id !== "string" || !p.id
+    || !Array.isArray(p.repos) || !p.repos.every((repo) => typeof repo === "string" && repo.startsWith("/"))
+    || typeof p.why !== "string" || !p.by || (p.by.agent !== null && typeof p.by.agent !== "string")) {
+    return { request: null, error: "purge-request.json 格式不正确，请检查删除申请。" };
+  }
+  return { request: p.state === "open" ? p : null, error: null };
+}
+
 /**
  * Runs under the shown repo, under the `known` run folders (knownRoots) and under every live helper's run
  * folder, merged with the live terminals. Returns { runs, topics, states, error }; Topics include drafts

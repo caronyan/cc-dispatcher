@@ -206,7 +206,8 @@ test("saving submits both complete directions in one user command with the remot
     assert.equal(call.options.on, "remote");
     assert.deepEqual(call.args.slice(3), ["/hd.py", "topic", "task-edit", "--repo", "/r", "--topic", "A", "--task", "k1",
       "--depends", model.taskRefs("A", depends), "--blocks", model.taskRefs("A", blocks)]);
-    assert.doesNotMatch(call.args[1], /HC_TERMINAL_ID|--terminal/);
+    assert.match(call.args[1], /env -u HC_TERMINAL_ID/);
+    assert.doesNotMatch(call.args[1], /--terminal/);
     assert.deepEqual(h.closed, ["dialog"]);
   }
 });
