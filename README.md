@@ -108,6 +108,7 @@ Topic 的暂停状态与子 agent 自身状态分别显示，Task 运行内仍�
 - 主 agent 停止开始新工作，写一份覆盖各 Topic、Task 和运行的非空总说明，运行一次 `python3 $HD handoff --all --notes <总说明文件> [--why manual|usage]`。本终端控制的子运行、跨 Topic 的运行、暂停和停止的未完成运行一并交出，已完成与归档运行除外；只有 Topic、没有运行时也能交接。各运行留交接包，Topic 记 `release`，总说明保存在批次的 `notes.md`。
 - 主 agent 把输出里的提示词原样贴给你后停下。你在 herdr 里新开终端启动接手的 agent，发这段提示词。新 agent 运行 `python3 $HD takeover --batch <批次目录>`，读 `READ=` 清单，向你复述实际接手范围、进度、待决项和下一步，经你确认后继续。运行处于交接状态时，面板“复制提示”优先复制其批次提示。
 - 输出用 `RUN_ADOPTED=`、`TOPIC_ADOPTED=` 确认成功项；`SKIPPED_RUN=`、`TOPIC_SKIPPED=` 说明范围已由别人接手或发生变化；`OWNER_KEPT=<topic>:<tid,...>` 表示 Topic 还有批次之外的原负责人 Task，可在面板“换负责人”一起交出。`BATCH_CLOSED` 时核对最新批次提示。原 agent 对已交出的运行和 Topic 再操作会被拒绝。
+- 有用户同意的接手成功后，原 agent 已交出全部时自动用 `hc kill` 结束其程序，终端保留可翻看，不再收到子 agent 通知。新子 agent（含 handover、重试或恢复后重开）带 `--outlive-parent`，不会随原主 agent 结束。`OLD_MAIN=<终端>\t<状态>\t<说明>` 的 `stopped` 表示已结束；`waiting` 表示已提醒，等旧版 `die_with_parent=true` 子 agent 结束后再停；`kept` 表示仍有其他运行、Topic 或接手范围外的活子 agent，只提醒；`notified` 表示暂不能确认可安全结束，已尝试提醒。待停止记录在 `.cc-dispatch/handoffs/stops.json`，接手者之后的 `wait`、`collect` 和 `takeover` 会复查；原终端已退出或 `argv` 改变时只删记录。shell、已退出或接手者自己的终端不处理；无同意记录的接手不结束终端。单运行 `adopt`/接手 `handoff`、有效 release 的 Topic 接手和用户同意的 `--force` 同样适用。
 - 不交接了：让原主 agent 运行 `python3 $HD handoff --cancel --batch <批次目录>`，撤销尚可恢复的运行和 Topic 同意记录；已被接手的工作保持归接手者。
 
 细节见 `shared/herdr.md` 的“主 agent 交接”“接手运行”。

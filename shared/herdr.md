@@ -277,6 +277,8 @@ python3 $HD handover --run $RD --call <调用名> [--to codex|claude|agy] [--why
 
 收到批次提示时，在你自己的 herdr 终端运行 `python3 $HD takeover --batch <批次目录>`，按「接手运行」读结果、整理范围并等用户确认。面板“换负责人”会一起交出该 Topic 和原负责人在其中的未完成 Task，原负责人在线或状态无法确认都不阻挡这次批次接手。暂停中的 Topic 换负责人后仍保持暂停。
 
+有用户同意的接手成功后，脚本会在原负责人已交出全部工作、且不会连带结束活子 agent 时，用 `hc kill` 结束原 agent 的程序，保留终端供翻看。有效 `release` 和 `--force` 都算用户同意；单纯接手已不在的负责人不会结束任何终端。`OLD_MAIN=<终端>\t<状态>\t<说明>` 中，`stopped` 表示已结束，`waiting` 表示已提醒、等旧版子 agent 结束后再停，`kept` 表示仍有其他工作、只提醒，`notified` 表示暂不能确认可安全结束、已尝试提醒。延迟停止的复查和限制见「接手运行」。
+
 没有批次提示时，可运行：
 
 ```bash
@@ -335,6 +337,17 @@ python3 $HD topic notes --topic <id> --ready [--repo "$ROOT"]
    | `TAKEOVER=self` | 该批次已经由本终端接手，仍读本次 `READ=` 清单，不重复派发或处理。 |
    | `FAILURE=BATCH_CLOSED`、`STATE=` | 批次已取消或由其他终端接手，告诉用户并核对最新交接提示；停止接手这个旧批次。 |
 
+   接手成功后自动处理原主 agent，另有一行 `OLD_MAIN=<终端>\t<状态>\t<说明>`：
+
+   | 状态 | 含义 |
+   |---|---|
+   | `stopped` | 原主 agent 的程序已被 `hc kill` 结束，不会再收到子 agent 通知；终端保留可翻看，不会 `rm`。 |
+   | `waiting` | 已提醒原 agent 忽略已交出工作的通知、不要改代码、合并或清理，结束当前回答后停下。仍有 `die_with_parent=true` 的活子 agent，等它们结束后再结束原主 agent。 |
+   | `kept` | 原终端在当前仓库仍控制未完成运行或负责未归档 Topic，或有带 `cc.dir`、指向本次接手范围外的活子 agent（也可能在别的仓库）；只发提醒，保留程序。 |
+   | `notified` | 无法核实可安全结束，或 `hc kill` 未成功；已尝试发送交接提醒，具体结果看说明。 |
+
+   原终端是 shell、已退出或就是接手者自己时，不结束、不提醒，也不输出 `stopped`。停止、提醒与消息唤醒都在释放批次、Topic 和运行锁后执行。旧版子 agent 的待停止记录保存在 `$ROOT/.cc-dispatch/handoffs/stops.json`；接手者每次 `wait`、`collect` 和再次 `takeover` 都会复查。子 agent 都结束或消失、且原终端仍已交出全部时，结束原主 agent 并删记录；原终端程序的 `argv` 已变化或已退出时，只删记录。
+
 2. 读输出里的每个 `READ=` 文件：批次 `notes.md`（如有）、各运行包的 `handoff.md`、各 Topic 的 `owner_notes.file`（如有）、`imported.file`（如有）和 `summary.md`。原 agent 入口有总说明；面板入口可能没有任何原 agent 留下的材料，有就读，没有就自己整理：运行的 `state.json`、`log.md`、`agents/` 回报、worktree 和 git 现状，以及 Topic 的 `summary.md`、Task 结论、待决项和未确认消息。由这些记录核实哪些 Topic、Task 和运行已接手、哪些被跳过，以及各自进度。
 3. 对每个已接手 Topic 运行 `python3 $HD topic peers --topic <id> [--repo "$ROOT"]`，对每个已接手运行执行 `python3 $HD ask --list --run $RD`。`PENDING_REQUESTS=<n>`、`UNACKED_MESSAGES=<n>` 是各 Topic 合计的待投递请求和未确认消息与答案数，一并纳入接手说明。
 4. 向用户复述：实际接手和跳过的 Topic、Task、运行，各自做到哪、已定决定、等用户决定的事，以及你打算的下一步。用户确认之前不派发、不 `send`、不合并、不清理。确认后按下方“继续”处理每个运行；已完成 Task 先读结论，由用户决定后续工作。
@@ -362,9 +375,11 @@ python3 $HD topic notes --topic <id> --ready [--repo "$ROOT"]
    - `RUN_STOPPING`：运行正在终止，等它结束再接手。
    - `OWNER_KEPT=<tid,...>`：运行已经接手，但前任负责人还有列出的其他未完成 Task，Topic 负责人保持原样；建议用户在面板“换负责人”，把 Topic 和原负责人在其中的未完成 Task 一起交出。
 
+   `adopt`、接手 `handoff` 状态的运行，以及用户明确同意后带 `--force` 的接手，同样会尝试结束已交出全部的原主 agent，按前述 `OLD_MAIN` 结果处理。没有这些同意记录、仅因原主 agent 已不在而接手时，不结束任何终端。
+
 3. **复述并等确认**：读运行目录里的 `state.json`、`log.md`（有的话）和 `handoff.md`，再运行一次 `python3 $HD collect --run $RD`，用 `ask --list --run $RD` 查待决项。向用户说明需求、卡片进度、哪些子 agent 在跑或已重开、接手范围、等用户决定的事和下一步。用户确认之前不派发、不 `send`、不合并、不清理。
 
-**继续**：用户确认后，对每个运行先 `python3 $HD collect --run $RD`；运行是暂停的（`RUN_CONTROL=paused`）就 `python3 $HD resume --run $RD`，是 `stopped` 就按用户决定继续或收尾，继续时同样先 `resume`。然后照常 `wait`，按加载的 skill 的“续跑”接着做（如 dev 按 `state.json` 跳过已合并的卡，验收 accepting 的，派 pending 的）。herdr 子 agent 终端的父级在启动时已定，接手后 `<hc>…</hc>` 通知仍可能送给原终端，新主 agent 靠 `wait`/`collect` 获知状态。
+**继续**：用户确认后，对每个运行先 `python3 $HD collect --run $RD`；运行是暂停的（`RUN_CONTROL=paused`）就 `python3 $HD resume --run $RD`，是 `stopped` 就按用户决定继续或收尾，继续时同样先 `resume`。然后照常 `wait`，按加载的 skill 的“续跑”接着做（如 dev 按 `state.json` 跳过已合并的卡，验收 accepting 的，派 pending 的）。新启动的子 agent（含 handover、重试和恢复后重开）都带 `hc run --outlive-parent`，原主 agent 结束时仍可继续工作。herdr 父级在启动时已定，接手者靠 `wait`/`collect` 获知状态；原主 agent 已结束时不再收到通知，暂因 `waiting` 或 `kept` 保留时已收到不要处理这些通知的提醒。
 
 ## 导出导入 Topic
 

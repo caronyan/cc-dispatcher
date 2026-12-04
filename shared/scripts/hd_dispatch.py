@@ -56,8 +56,11 @@ keep working. Output HANDOFF=, PROMPT= and the prompt between marker lines, for 
 agent. From then on run and send refuse and wait and collect end at once with RUN_CONTROL=handoff;
 resume cancels it (back to the state before).
 adopt is the next main agent's first step: it checks the package, records itself as every call's parent
-(meta.json; hc's own parent cannot change, so herdr's notes still go to the old terminal), logs an "adopt"
-event, and puts the run back in its state before the handoff with control.json "owner" = its terminal.
+(meta.json; hc's own parent cannot change), logs an "adopt" event, and puts the run back in its state
+before the handoff with control.json "owner" = its terminal. Consented takeovers stop the old main agent
+once it has no remaining work or live children that die with it; its terminal stays readable. New helpers
+outlive their parent. OLD_MAIN reports stopped, waiting (legacy children), kept (other work), or notified
+(a reminder when a safe stop could not be confirmed). wait / collect recheck deferred stops.
 From then on run, send, wait and collect from any other terminal refuse with RUN_CONTROL=adopted.
 A call is lost when its terminal vanished while open (cleanup, stop and freeze close it on purpose) before
 a good report for its round: collect / wait report FAILURE=lost and record meta.lost. recover reopens the lost
@@ -1062,7 +1065,7 @@ def resume_argv(meta: dict):
 def head_for(run: Path, meta: dict, agent: str) -> list:
     labels = [f"cc.run={run_tag(run)}", f"cc.call={meta['call']}", f"cc.kind={run_kind(run)}", f"cc.dir={run}",
               f"cc.mode={meta['mode']}", f"cc.round={meta['round']}", f"cc.agent={agent}"]
-    head = ["run", "--bg", "--json", "--name", meta["name"], "--cwd", meta["workdir"]]
+    head = ["run", "--bg", "--outlive-parent", "--json", "--name", meta["name"], "--cwd", meta["workdir"]]
     # Its main agent by address: hc's default parent is the terminal hd_dispatch.py runs in, and the panel's
     # handover, retry and resume run in none, which left the helper outside its main agent in the Agents list.
     parent = meta.get("parent")
@@ -1595,6 +1598,7 @@ def cmd_collect(a):
     run = Path(a.run).resolve()
     if a.call is not None:
         load(run, a.call)
+    check_old_mains(repo_of_run(run))
     nudge(repo_of_run(run))
     if held_line(run):
         return
@@ -1612,6 +1616,7 @@ def cmd_wait(a):
     deadline = time.time() + a.timeout
     heard = answers_size(run)
     while True:
+        check_old_mains(repo_of_run(run))
         messages = wait_messages(run)
         try:
             _, _, more = deliver_topics(repo_of_run(run), waiting=run, report=False)
@@ -2202,8 +2207,162 @@ def cmd_recover(a):
     print_prompt(pkg)
 
 
-ADOPT_NOTE_LIVE = ("herdr 仍把这些子 agent 的通知（<hc>…</hc>）发给原来的终端 {old}（终端的父级在启动时就定了），"
-                   "所以你只靠 wait/collect 获知它们的状态。")
+ADOPT_NOTE_LIVE = ("新主 agent 用 wait/collect 收取子 agent 的状态；herdr 的父级在启动时已定。"
+                   "接手后会检查原终端 {old} 能否安全结束，处理结果见 OLD_MAIN；若仍在等旧版子 agent 或保留其他工作，"
+                   "脚本会提醒它不要处理已交出工作的通知。")
+
+
+def old_stops_path(repo):
+    return Path(repo) / ".cc-dispatch" / "handoffs" / "stops.json"
+
+
+def update_old_stop(repo, terminal, record=None, expected=None):
+    path = old_stops_path(repo)
+    with file_lock(path.with_name(".stops.lock")):
+        records = read_json_strict(path, [])
+        previous = next((item for item in records if item["terminal"] == terminal), None)
+        if expected is not None and previous != expected:
+            return
+        records = [item for item in records if item["terminal"] != terminal]
+        if record is not None:
+            records.append(record)
+        if previous is not None or record is not None:
+            write_json(path, records)
+
+
+def main_argv(info):
+    foreground = info.get("foreground")
+    return (foreground.get("argv") if isinstance(foreground, dict) else None) or info.get("argv") or []
+
+
+def old_main_state(repo, record):
+    """Observe first, then check local work under Topic/run locks; callers send/kill after all unlock."""
+    terminal = record["terminal"]
+    info = hc_json("get", terminal, observation=True)
+    if info is None:
+        return "unknown", "无法确认原终端状态，暂不结束", [], info
+    presence = main_presence(info)
+    if (os.environ.get("HC_TERMINAL_ID") in (terminal, info.get("address"), info.get("name"))
+            or presence == "absent"
+            or ("argv" in record and main_argv(info) != record["argv"])):
+        return "ignore", "", [], info
+    if presence != "live":
+        return "unknown", "无法确认原终端程序，暂不结束", [], info
+    listing = hc_json("ls")
+    terminals = listing.get("terminals") if isinstance(listing, dict) else listing
+    if not isinstance(terminals, list) or not all(isinstance(term, dict) for term in terminals):
+        return "unknown", "无法确认活子 agent，暂不结束", [], info
+    terms = {key: term for term in terminals for key in (term.get("address"), term.get("name")) if key}
+    aliases = {key for key in (terminal, info.get("address"), info.get("name")) if key}
+    remaining = []
+    for run in sorted((repo / ".cc-dispatch").glob("*/")):
+        if not ((run / "agents").is_dir() or (run / "state.json").exists() or (run / "control.json").exists()):
+            continue
+        with run_topic_guard(run, snapshot=True):
+            if run_message_controller(run) in aliases:
+                summary = run_summary(run, terms)
+                if not summary["finished"] and not summary["archived"]:
+                    remaining.append(f"运行 {run.name}")
+    for path in sorted((repo / ".cc-dispatch" / "topics").glob("*/topic.json")):
+        with topic_lock(repo, path.parent.name):
+            topic = read_json_strict(path, {})
+            if (topic.get("owner") or {}).get("terminal") in aliases and topic.get("archived") is None:
+                remaining.append(f"Topic {path.parent.name}")
+    if remaining:
+        return "kept", "仍负责：" + "、".join(remaining), [], info
+    accepted = {str(Path(run).resolve()) for run in record["runs"]}
+    waiting, external, unknown = [], [], False
+    listed = {key for term in terminals for key in (term.get("address"), term.get("name")) if key}
+    # A previously observed child must be checked directly even if a later listing omits it.
+    children = terminals + [{"address": address} for address in record["waiting"] if address not in listed]
+    for term in children:
+        if term.get("state") in ("finished", "gone"):
+            continue
+        if "parent" in term and term["parent"] not in aliases:
+            continue
+        address = term.get("address") or term.get("name")
+        child = hc_json("get", address, observation=True) if address else None
+        if child is None:
+            unknown = True
+            continue
+        if child.get("state") != "live" or child.get("parent") not in aliases:
+            continue
+        address = child.get("address") or address
+        run = (child.get("labels") or {}).get("cc.dir")
+        if run and str(Path(run).resolve()) not in accepted:
+            external.append(address)
+        if child.get("die_with_parent") is not False:
+            waiting.append(address)
+    if external:
+        return "kept", "仍有本次接手范围外的活子 agent：" + "、".join(external), waiting, info
+    if unknown:
+        return "unknown", "部分子终端状态无法确认，暂不结束", waiting, info
+    if waiting:
+        return "waiting", "已提醒，等待旧版子 agent 结束：" + "、".join(waiting), waiting, info
+    return "ready", "已交出全部工作", [], info
+
+
+def stop_old_main(repo, record, *, pending=False):
+    try:
+        state, reason, waiting, info = old_main_state(repo, record)
+    except (FileUnreadable, OSError) as error:
+        state, reason, waiting, info = "unknown", f"无法核实剩余工作：{clean_line(str(error))}", [], None
+    if state == "ignore":
+        if pending:
+            update_old_stop(repo, record["terminal"], expected=record)
+        return
+    terminal = record["terminal"]
+    if state == "ready":
+        # The user may have reused this terminal while the repository/children were being checked.
+        current = hc_json("get", terminal, observation=True)
+        if current is None:
+            state, reason = "unknown", "结束前无法确认原终端状态"
+        elif main_presence(current) != "live" or main_argv(current) != main_argv(info):
+            if pending:
+                update_old_stop(repo, terminal, expected=record)
+            return
+        elif hc("kill", terminal).returncode == 0:
+            update_old_stop(repo, terminal, expected=record if pending else None)
+            out(old_main=f"{terminal}\tstopped\t已结束原主 agent，终端保留可翻看")
+            return
+        else:
+            state, reason = "unknown", "未能结束原主 agent，已尝试发送交接提醒"
+    if pending:
+        if state == "waiting" and waiting != record["waiting"]:
+            update_old_stop(repo, terminal, {**record, "waiting": waiting}, expected=record)
+        return
+    records = read_json_strict(old_stops_path(repo), [])
+    previous = next((item for item in records if item["terminal"] == terminal
+                     and item["by"] == record["by"] and item.get("argv") == main_argv(info or {})), None)
+    if not previous:
+        scope = [f"运行 {Path(run).name}" for run in record["runs"]]
+        scope += [f"Topic {topic}" for topic in record.get("topics", [])]
+        message = (f"你负责的这些运行/Topic（{'、'.join(scope)}）已由终端 {record['by']} 接手。"
+                   "之后收到这些子 agent 的通知不要处理，不要改代码、合并或清理这些已交出的工作，"
+                   "结束当前回答后停下。")
+        sent = hc_json("send", terminal, message)
+        if not sent or not sent.get("started"):
+            reason += "；提醒未送达"
+    if state == "waiting":
+        update_old_stop(repo, terminal, {**record, "argv": main_argv(info), "waiting": waiting})
+    out(old_main=f"{terminal}\t{state if state in ('waiting', 'kept') else 'notified'}\t{reason}")
+
+
+def finish_takeover(repo, terminal, by, runs=(), topics=(), **source):
+    if not terminal or terminal == by:
+        return
+    record = {"terminal": terminal, "by": by, "at": int(time.time()),
+              "runs": [str(Path(run).resolve()) for run in runs], "topics": list(topics), "waiting": [], **source}
+    stop_old_main(repo, record)
+
+
+def check_old_mains(repo):
+    path = old_stops_path(repo)
+    if not path.exists() or not os.environ.get("HC_TERMINAL_ID"):
+        return
+    for record in read_json_strict(path, []):
+        if record["by"] == os.environ["HC_TERMINAL_ID"]:
+            stop_old_main(repo, record, pending=True)
 
 
 def earlier_mains(meta: dict, frm, me: dict) -> list:
@@ -2301,7 +2460,9 @@ def cmd_adopt(a):
             fail(f"BAD_HANDOFF: {a.frm} is a helper's package (adopt takes a main agent's)", code=2)
         if Path(data["run"]).resolve() != run:
             fail(f"BAD_HANDOFF: {a.frm} is for {data['run']}, not {run}", code=2)
-        adopt_held(run, data, me)
+        old = adopt_held(run, data, me)
+    if old:
+        finish_takeover(repo_of_run(run), old, me["parent"], [run], run=str(run))
 
 
 def adopt_held(run: Path, data: dict, me: dict):
@@ -2314,6 +2475,7 @@ def adopt_held(run: Path, data: dict, me: dict):
     if c.get("package") and Path(c["package"]).resolve() != Path(data["_dir"]).resolve():
         print(f"NOTE: the newest package is {c['package']}; read that one if it differs")
     out(**adopt_package(run, data, me, c))
+    return (data.get("from") or {}).get("terminal")
 
 
 # ---- taking a run over -----------------------------------------------------------------------------
@@ -2336,9 +2498,12 @@ def cmd_takeover(a):
     me = dispatcher()
     if not me["parent"]:
         fail("NOT_IN_HERDR: take over from the herdr terminal the new main agent runs in (HC_TERMINAL_ID is empty)", code=2)
+    check_old_mains(repo_of_run(run))
     ensure_home()
     with adopting_run(run):
-        takeover_held(run, a, me)
+        old = takeover_held(run, a, me)
+    if old:
+        finish_takeover(repo_of_run(run), old, me["parent"], [run], run=str(run))
 
 
 def takeover_held(run: Path, a, me: dict):
@@ -2353,7 +2518,7 @@ def takeover_held(run: Path, a, me: dict):
         out(takeover="adopted", via="handoff", **adopt_package(run, data, me, c))
         out(read=f"{c['package']}/handoff.md")
         print("Read it: the previous main agent's account (its adopt step is done).")
-        return
+        return (data.get("from") or {}).get("terminal")
     m = main_of(run, c)
     mine = m["terminal"] == me["parent"]
     if m["presence"] == "unknown" and not mine and not a.force:
@@ -2380,6 +2545,8 @@ def takeover_held(run: Path, a, me: dict):
         out(resume_main=rm)
     out(read=pkg / "handoff.md", notes="yes" if (run / "handoff-notes.md").exists() else "no")
     print("Read it: what is known of the run (its adopt step is done).")
+    if a.force:
+        return m["terminal"]
 
 
 def skill_of(run: Path) -> str:
@@ -2762,7 +2929,9 @@ def takeover_batch(batch):
     data = read_batch(batch)
     repo = Path(data["repo"])
     me = dispatcher()
+    check_old_mains(repo)
     notify = False
+    completed, adopted, adopted_topics = False, set(), []
     try:
         with batches_lock(repo):
             data = read_batch(batch)
@@ -2804,6 +2973,7 @@ def takeover_batch(batch):
                                 }, "takeover")
                                 save_topic(repo, topic, current)
                                 out(topic_adopted=topic)
+                                adopted_topics.append(topic)
                                 notify = True
                     topic_reads, requests, messages = batch_topic_reads(repo, topic, current, notes)
                     reads.extend(topic_reads)
@@ -2816,7 +2986,12 @@ def takeover_batch(batch):
                 notify = True
             out(takeover="self" if already else "adopted")
             batch_read_output(data, reads, pending, unacked)
+        completed = True
     finally:
+        if completed and not already and (adopted or adopted_topics):
+            finish_takeover(repo, data["from"].get("terminal"), me["parent"],
+                            [repo / ".cc-dispatch" / run for run in sorted(adopted)],
+                            adopted_topics, batch=str(batch))
         if notify:
             nudge(repo)
 
@@ -4003,6 +4178,7 @@ def cmd_topic_takeover(a):
     if not terminal:
         fail("请在新负责人的 herdr 终端中接手 Topic。", failure="NOT_IN_HERDR", code=3)
     repo = topic_repo(a)
+    check_old_mains(repo)
     batch = None
     if not a.force:
         with topic_lock(repo, a.topic):
@@ -4058,6 +4234,8 @@ def cmd_topic_takeover(a):
     if notes.get("state") == "requested":
         out(notes_pending=notes["file"])
     if result == "adopted":
+        if a.force:
+            finish_takeover(repo, owner.get("terminal"), terminal, topics=[a.topic], topic=a.topic)
         nudge(repo)
 
 
@@ -7286,6 +7464,7 @@ def main():
     except FileUnreadable as e:
         fail(str(e), failure="FILE_DAMAGED" if e.damaged else "READ_FAILED", code=3)
     if a.cmd in ("wait", "collect"):
+        check_old_mains(repo_of_run(a.run))
         usage_check(Path(a.run).resolve())
         answers_check(Path(a.run).resolve())
         messages_check(Path(a.run).resolve())

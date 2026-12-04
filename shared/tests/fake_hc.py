@@ -2,7 +2,7 @@
 """A stand-in for herdr-core's `hc`, enough for hd_dispatch.py's tests.
 
 State is $FAKE_HC (a JSON file): {"terminals": {name: {address, state, status, turn, screen, labels,
-foreground, cwd, argv}}, "calls": [[arg, ...], ...]}. Calls are appended to "calls" except a `send`
+foreground, cwd, argv, parent, die_with_parent, notify}}, "calls": [[arg, ...], ...]}. Calls are appended to "calls" except a `send`
 whose `--if` condition fails (exit 10, status_mismatch). Only idle/working conditions are accepted;
 other values fail with exit 2 before recording the call. `keys` submits text when it reaches `enter`;
 `read` returns the terminal's configured "screen"; `attach --observe`
@@ -56,11 +56,14 @@ def main(argv):
                      "status": {"state": t.get("status", "idle"), "app": t.get("app", "codex")},
                      "status_ms": t.get("status_ms"),
                      "turn": t.get("turn", 0), "labels": t.get("labels", {}),
-                     "parent": t.get("parent"),
+                     "parent": t.get("parent"), "die_with_parent": t.get("die_with_parent", True),
+                     "notify": t.get("notify", True), "argv": t.get("argv", ["codex"]),
                      "foreground": {"argv": t.get("argv", ["codex"]), "cwd": t.get("cwd")}}
     elif cmd == "ls":
         reply = {"terminals": [{"name": n, "address": t.get("address"), "state": t.get("state", "live"),
-                                "agent": t.get("app", "codex"), "status": t.get("status", "idle")}
+                                "agent": t.get("app", "codex"), "status": t.get("status", "idle"),
+                                "parent": t.get("parent"), "labels": t.get("labels", {}),
+                                "die_with_parent": t.get("die_with_parent", True)}
                                for n, t in st["terminals"].items()]}
     elif cmd == "attach":
         # --observe: the screen with its colors ("styled", else the plain screen), then the stream ends.
@@ -108,9 +111,18 @@ def main(argv):
             t["status"] = "idle"
         reply = {"ok": bool(t)} if t else {"error": "not found"}
     elif cmd == "kill":
-        _, t = find(st, rest[0])
+        name, t = find(st, rest[0])
         if t:
             t["state"] = "finished"
+            parents = {name, t.get("address")} - {None}
+            while parents:
+                children = set()
+                for child_name, child in st["terminals"].items():
+                    if (child.get("parent") in parents and child.get("state", "live") == "live"
+                            and child.get("die_with_parent", True)):
+                        child["state"] = "finished"
+                        children.update((child_name, child.get("address")))
+                parents = children - {None}
     elif cmd == "rm":
         name, _ = find(st, rest[0])
         st["terminals"].pop(name, None)
@@ -133,6 +145,7 @@ def main(argv):
         st["terminals"][name] = {"address": addr, "state": "live", "status": "working", "turn": 1,
                                  "labels": labels, "cwd": cwd, "argv": pos[:1], "sent": pos[1:],
                                  "notify": "--no-notify" not in rest,
+                                 "die_with_parent": "--outlive-parent" not in rest,
                                  "parent": rest[rest.index("--parent") + 1] if "--parent" in rest else None}
         reply = {"address": addr, "name": name, "first_message": {"sent": True}}
     elif cmd == "wait":

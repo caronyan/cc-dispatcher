@@ -368,6 +368,8 @@ class Handover(unittest.TestCase):
         r = w.hd("handover", "--run", str(w.run_dir), "--call", "a", "--why", "manual", HC_TERMINAL_ID="")
         self.assertEqual(w.kv(r).get("FIRST_MESSAGE"), "sent", r.stdout + r.stderr)
         self.assertEqual(w.hc_state()["terminals"][w.meta()["name"]]["parent"], "t1")
+        self.assertTrue(all("--outlive-parent" in call for call in w.hc_state()["calls"] if call[0] == "run"))
+        self.assertFalse(w.hc_state()["terminals"][w.meta()["name"]]["die_with_parent"])
 
     def test_a_main_agent_that_is_gone_is_not_named_as_parent(self):
         w = Env()
@@ -719,6 +721,7 @@ class Recover(unittest.TestCase):
         kv = w.kv(r)
         self.assertEqual((kv["RECOVERED"], kv["FRESH"], kv["FAILED"], kv["MAIN"]), ("a", "none", "none", "live"))
         run_call = [c for c in w.hc_state()["calls"] if c[0] == "run"][-1]
+        self.assertIn("--outlive-parent", run_call)
         argv = run_call[run_call.index("--") + 1:]
         self.assertEqual(argv[:4], ["env", f"CODEX_HOME={home}", "codex", "resume"])
         self.assertEqual(argv[-1], "th-1")
@@ -823,10 +826,14 @@ class Takeover(unittest.TestCase):
         self.assertEqual((kv["TAKEOVER"], kv["MAIN"], kv["MAIN_TERMINAL"]), ("refused", "live", "t1"))
         self.assertIn("准备交接", r.stdout)
         self.assertFalse((w.run_dir / "control.json").exists())
+        self.assertFalse(any(call[0] == "kill" for call in w.hc_state()["calls"]))
         r = w.hd("takeover", "--run", str(w.run_dir), "--force", HC_TERMINAL_ID="t2")
         kv = w.kv(r)
         self.assertEqual((kv["TAKEOVER"], kv["VIA"], kv["RUN_CONTROL"], kv["AGENT"]), ("adopted", "forced", "running", "claude"))
         self.assertNotIn("RESUME_MAIN", kv)
+        self.assertIn("OLD_MAIN=t1\tstopped\t", r.stdout)
+        self.assertEqual(w.hc_state()["terminals"]["parent"]["state"], "finished")
+        self.assertEqual(w.hc_state()["terminals"][w.meta()["name"]]["state"], "live")
         p = w.root / "p.md"
         p.write_text("more")
         r = w.hd("send", "--run", str(w.run_dir), "--call", "a", "--prompt", str(p))  # the old one, from t1
@@ -841,6 +848,8 @@ class Takeover(unittest.TestCase):
         kv = w.kv(r)
         self.assertEqual((kv["TAKEOVER"], kv["VIA"], kv["RECOVERED"], kv["RUN_CONTROL"]), ("adopted", "takeover", "none", "running"))
         self.assertIn("没来得及交接", (Path(kv["HANDOFF"]) / "handoff.md").read_text())
+        self.assertNotIn("OLD_MAIN=", r.stdout)
+        self.assertFalse(any(call[0] == "kill" for call in w.hc_state()["calls"]))
 
     def test_a_run_being_handed_off_is_adopted(self):
         w = Env()

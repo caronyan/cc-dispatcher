@@ -65,6 +65,14 @@ Task 行的“交接”同样可新开标签页或复制提示，交接中的运
 `OWNER_KEPT=` 时核对批次外的遗留 Task，建议在面板“换负责人”一并交出，
 `BATCH_CLOSED` 时核对最新批次提示。暂停中的 Topic 换人后仍保持暂停，
 原 agent 之后恢复响应也不能操作已交出的运行和 Topic。
+有用户同意的接手成功后，脚本检查原 agent 已交出全部工作，就用 `hc kill` 结束程序，
+保留终端可翻看，不再接收子 agent 通知。新子 agent 包括 handover、重试和恢复后重开，
+都带 `--outlive-parent`，不会随父终端结束。`OLD_MAIN=<终端>\t<状态>\t<说明>` 的
+`stopped` 表示已结束；`waiting` 表示已提醒，等旧版 `die_with_parent=true` 子 agent 结束后再停；
+`kept` 表示仍有其他运行、Topic 或接手范围外的活子 agent，只提醒；`notified` 表示暂不能确认
+可安全结束，已尝试提醒。延迟停止记录保存在 `.cc-dispatch/handoffs/stops.json`，
+接手者之后每次 `wait`、`collect` 和再次 `takeover` 都会复查；原程序 `argv` 改变或已退出时只删记录。
+原终端是 shell、已退出或就是接手者时不处理。具体条件与单运行/Topic 接手同样适用的规则见下文链接。
 时间线记录“负责人 Claude Code → Codex”；命令与拒绝码见
 [shared/herdr.md](../../shared/herdr.md)「接手 Topic」「接手运行」。
 

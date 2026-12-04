@@ -96,6 +96,233 @@ class HandoffBatch(unittest.TestCase):
         root = self.w.repo / ".cc-dispatch"
         return {str(path.relative_to(root)): path.read_bytes() for path in root.rglob("*") if path.is_file()}
 
+    def stops(self):
+        return self.hd.read_json(self.hd.old_stops_path(self.w.repo), [])
+
+    def checked_hc(self, *args, **kwargs):
+        if args[0] in ("kill", "send"):
+            self.assert_unlocked(self.w.repo)
+        return self.original_hc(*args, **kwargs)
+
+    def test_batch_stops_old_main_without_removing_it_or_ending_new_helpers(self):
+        meta = self.w.dispatch(mode="read")
+        batch, _, _ = self.handoff()
+        self.original_hc = self.hd.hc
+        with mock.patch.object(self.hd, "hc", side_effect=self.checked_hc):
+            output = self.take(batch)
+        self.assertIn("OLD_MAIN=t1\tstopped\t", output)
+        state = self.w.hc_state()
+        self.assertEqual(state["terminals"]["parent"]["state"], "finished")
+        self.assertEqual(state["terminals"][meta["name"]]["state"], "live")
+        self.assertFalse(state["terminals"][meta["name"]]["die_with_parent"])
+        self.assertIn("--outlive-parent", next(call for call in state["calls"] if call[0] == "run"))
+        self.assertFalse(any(call[:2] == ["rm", "t1"] for call in state["calls"]))
+        self.assertNotIn("sent", state["terminals"]["parent"])
+        # Replaying a taken batch cannot stop a new program the user has started in the old terminal.
+        self.w.patch("parent", state="live", argv=["codex", "resume", "other"])
+        output = self.take(batch)
+        self.assertNotIn("OLD_MAIN=", output)
+        self.assertEqual(sum(call[:2] == ["kill", "t1"] for call in self.w.hc_state()["calls"]), 1)
+
+    def deferred_stop(self, checker):
+        meta = self.w.dispatch(mode="read")
+        self.w.patch(meta["name"], die_with_parent=True)
+        batch, _, _ = self.handoff()
+        self.original_hc = self.hd.hc
+        with mock.patch.object(self.hd, "hc", side_effect=self.checked_hc):
+            output = self.take(batch)
+        self.assertIn("OLD_MAIN=t1\twaiting\t", output)
+        state = self.w.hc_state()
+        self.assertEqual(state["terminals"]["parent"].get("state", "live"), "live")
+        self.assertEqual(state["terminals"][meta["name"]]["state"], "live")
+        record, = self.stops()
+        self.assertEqual((record["terminal"], record["by"], record["batch"], record["argv"]),
+                         ("t1", "t2", str(batch), ["claude"]))
+        self.assertEqual(record["waiting"], [meta["address"]])
+        self.assertEqual(len(state["terminals"]["parent"]["sent"]), 1)
+        reminder = state["terminals"]["parent"]["sent"][0]
+        for text in ("已由终端 t2 接手", "通知不要处理", "不要改代码、合并或清理", "结束当前回答后停下"):
+            self.assertIn(text, reminder)
+        self.take(batch)  # Still waiting, without repeating the reminder.
+        self.assertEqual(len(self.w.hc_state()["terminals"]["parent"]["sent"]), 1)
+        self.w.patch(meta["name"], state="finished")
+        with mock.patch.object(self.hd, "hc", side_effect=self.checked_hc):
+            output = (self.take(batch) if checker == "takeover" else
+                      self.invoke(checker, "--run", self.w.run_dir,
+                                  *(["--timeout", "0"] if checker == "wait" else []), terminal="t2"))
+        self.assertIn("OLD_MAIN=t1\tstopped\t", output)
+        self.assertEqual(self.w.hc_state()["terminals"]["parent"]["state"], "finished")
+        self.assertEqual(self.stops(), [])
+        self.assertFalse(any(call[:2] == ["rm", "t1"] for call in self.w.hc_state()["calls"]))
+
+    def test_collect_finishes_a_deferred_stop_after_legacy_children_exit(self):
+        self.deferred_stop("collect")
+
+    def test_wait_finishes_a_deferred_stop_after_legacy_children_exit(self):
+        self.deferred_stop("wait")
+
+    def test_repeated_takeover_finishes_a_deferred_stop_after_legacy_children_exit(self):
+        self.deferred_stop("takeover")
+
+    def test_a_missing_legacy_child_also_allows_the_deferred_stop(self):
+        meta = self.w.dispatch(mode="read")
+        self.w.patch(meta["name"], die_with_parent=True)
+        batch, _, _ = self.handoff()
+        self.take(batch)
+        state = self.w.hc_state()
+        state["terminals"].pop(meta["name"])
+        self.hd.write_json(self.w.state, state)
+        self.invoke("collect", "--run", self.w.run_dir, terminal="t2")
+        self.assertEqual(self.w.hc_state()["terminals"]["parent"]["state"], "finished")
+        self.assertEqual(self.stops(), [])
+
+    def test_deferred_stop_observes_recorded_children_even_if_ls_omits_them(self):
+        meta = self.w.dispatch(mode="read")
+        self.w.patch(meta["name"], die_with_parent=True)
+        batch, _, _ = self.handoff()
+        self.take(batch)
+        original = self.hd.hc_json
+
+        def missing_from_list(*args, **kwargs):
+            observed = original(*args, **kwargs)
+            if args == ("ls",):
+                observed["terminals"] = [term for term in observed["terminals"]
+                                         if term["address"] != meta["address"]]
+            return observed
+
+        with mock.patch.object(self.hd, "hc_json", side_effect=missing_from_list):
+            self.invoke("collect", "--run", self.w.run_dir, terminal="t2")
+        self.assertEqual(len(self.stops()), 1)
+        self.assertEqual(self.w.hc_state()["terminals"][meta["name"]]["state"], "live")
+        self.assertFalse(any(call[:2] == ["kill", "t1"] for call in self.w.hc_state()["calls"]))
+
+    def test_reused_or_finished_old_terminal_discards_pending_stop_without_kill(self):
+        meta = self.w.dispatch(mode="read")
+        self.w.patch(meta["name"], die_with_parent=True)
+        batch, _, _ = self.handoff()
+        self.take(batch)
+        record, = self.stops()
+        for changes in ({"argv": ["codex"]}, {"argv": ["claude", "--resume", "another-session"]},
+                        {"argv": ["zsh"]}, {"argv": ["claude"], "state": "finished"}):
+            with self.subTest(changes=changes):
+                self.hd.write_json(self.hd.old_stops_path(self.w.repo), [record])
+                self.w.patch("parent", **changes)
+                self.invoke("collect", "--run", self.w.run_dir, terminal="t2")
+                self.assertEqual(self.stops(), [])
+                self.assertFalse(any(call[:2] == ["kill", "t1"] for call in self.w.hc_state()["calls"]))
+        self.assertEqual(len(self.w.hc_state()["terminals"]["parent"]["sent"]), 1)
+
+    def test_only_the_taking_terminal_checks_a_pending_stop(self):
+        meta = self.w.dispatch(mode="read")
+        self.w.patch(meta["name"], die_with_parent=True)
+        batch, _, _ = self.handoff()
+        self.take(batch)
+        self.w.patch(meta["name"], state="finished")
+        self.invoke("collect", "--run", self.w.run_dir, terminal="t3")
+        self.assertEqual(len(self.stops()), 1)
+        self.assertFalse(any(call[:2] == ["kill", "t1"] for call in self.w.hc_state()["calls"]))
+
+    def test_deferred_stop_rechecks_other_work_before_killing(self):
+        meta = self.w.dispatch(mode="read")
+        self.w.patch(meta["name"], die_with_parent=True)
+        batch, _, _ = self.handoff()
+        self.take(batch)
+        self.w.patch(meta["name"], state="finished")
+        other = self.make_run("dev-other", state="paused")
+        self.invoke("collect", "--run", self.w.run_dir, terminal="t2")
+        self.assertEqual(len(self.stops()), 1)
+        self.assertFalse(any(call[:2] == ["kill", "t1"] for call in self.w.hc_state()["calls"]))
+        self.hd.write_json(other / "state.json", {"finished": 1})
+        self.invoke("collect", "--run", self.w.run_dir, terminal="t2")
+        self.assertEqual(self.stops(), [])
+        self.assertEqual(self.w.hc_state()["terminals"]["parent"]["state"], "finished")
+
+    def test_single_run_adoption_keeps_old_main_with_another_unfinished_run(self):
+        run = self.make_run("dev-moving")
+        self.make_run("dev-other", state="stopped")
+        package = self.value(self.invoke("handoff", "--run", run, "--no-notes"), "HANDOFF")
+        output = self.invoke("adopt", "--run", run, "--from", package, terminal="t2")
+        self.assertIn("OLD_MAIN=t1\tkept\t", output)
+        self.assertIn("dev-other", self.value(output, "OLD_MAIN"))
+        self.assertFalse(any(call[:2] == ["kill", "t1"] for call in self.w.hc_state()["calls"]))
+        self.assertEqual(len(self.w.hc_state()["terminals"]["parent"]["sent"]), 1)
+        self.assertEqual(self.stops(), [])
+
+    def test_control_only_bound_run_still_keeps_its_old_controller(self):
+        self.topic("Other", owner="t3")
+        other = self.make_run("dev-control-only", "Other")
+        (other / "state.json").unlink()
+        self.make_run("dev-moving")
+        batch, _, _ = self.handoff()
+        output = self.take(batch)
+        self.assertIn("OLD_MAIN=t1\tkept\t", output)
+        self.assertIn("dev-control-only", self.value(output, "OLD_MAIN"))
+        self.assertFalse(any(call[:2] == ["kill", "t1"] for call in self.w.hc_state()["calls"]))
+
+    def test_single_run_takeover_keeps_old_main_with_another_topic(self):
+        self.topic("Other")
+        run = self.make_run("dev-moving")
+        self.invoke("handoff", "--run", run, "--no-notes")
+        output = self.invoke("takeover", "--run", run, terminal="t2")
+        self.assertIn("OLD_MAIN=t1\tkept\t", output)
+        self.assertIn("Topic Other", self.value(output, "OLD_MAIN"))
+        self.assertFalse(any(call[:2] == ["kill", "t1"] for call in self.w.hc_state()["calls"]))
+        self.assertEqual(len(self.w.hc_state()["terminals"]["parent"]["sent"]), 1)
+
+    def test_live_helpers_outside_adopted_runs_keep_old_main_even_in_another_repo(self):
+        self.topic("A")
+        self.w.set_terminals({"external": {
+            "address": "t9", "parent": "t1", "die_with_parent": False, "argv": ["codex"],
+            "labels": {"cc.dir": str(self.w.root / "other-repo" / ".cc-dispatch" / "dev-else")},
+        }})
+        batch, _, _ = self.handoff()
+        output = self.take(batch)
+        self.assertIn("OLD_MAIN=t1\tkept\t", output)
+        self.assertIn("t9", self.value(output, "OLD_MAIN"))
+        self.assertFalse(any(call[:2] == ["kill", "t1"] for call in self.w.hc_state()["calls"]))
+        self.assertEqual(len(self.w.hc_state()["terminals"]["parent"]["sent"]), 1)
+        self.assertEqual(self.stops(), [])
+
+    def ignored_old_main(self, **changes):
+        self.topic("A")
+        batch, _, _ = self.handoff()
+        self.w.patch("parent", **changes)
+        output = self.take(batch)
+        self.assertNotIn("OLD_MAIN=", output)
+        state = self.w.hc_state()
+        self.assertFalse(any(call[0] in ("kill", "send") for call in state["calls"]))
+
+    def test_shell_old_main_is_neither_stopped_nor_notified(self):
+        self.ignored_old_main(argv=["-zsh"])  # Even with herdr's stale claude-code app.
+
+    def test_finished_old_main_is_neither_stopped_nor_notified(self):
+        self.ignored_old_main(state="finished")
+
+    def test_self_takeover_is_neither_stopped_nor_notified(self):
+        self.topic("A")
+        batch, _, _ = self.handoff()
+        output = self.invoke("takeover", "--batch", batch)
+        self.assertNotIn("OLD_MAIN=", output)
+        self.assertFalse(any(call[0] in ("kill", "send") for call in self.w.hc_state()["calls"]))
+
+    def test_failed_kill_notifies_old_main_after_unlocking(self):
+        self.topic("A")
+        batch, _, _ = self.handoff()
+        original = self.hd.hc
+
+        def cannot_kill(*args, **kwargs):
+            if args[:2] == ("kill", "t1"):
+                self.assert_unlocked(self.w.repo)
+                return type("Result", (), {"returncode": 1})()
+            if args[0] == "send":
+                self.assert_unlocked(self.w.repo)
+            return original(*args, **kwargs)
+
+        with mock.patch.object(self.hd, "hc", side_effect=cannot_kill):
+            output = self.take(batch)
+        self.assertIn("OLD_MAIN=t1\tnotified\t", output)
+        self.assertEqual(len(self.w.hc_state()["terminals"]["parent"]["sent"]), 1)
+
     def test_topic_only_handoff_takes_over_a_live_owner_and_refuses_old_writers(self):
         self.topic("A")
         batch, record, output = self.handoff()
@@ -109,6 +336,7 @@ class HandoffBatch(unittest.TestCase):
         self.assertIn("----- prompt for the next main agent -----", output)
         output = self.take(batch)
         self.assertIn("TOPIC_ADOPTED=A", output)
+        self.assertIn("OLD_MAIN=t1\tstopped\t", output)
         self.assertEqual(self.values(output, "READ"), [str(batch / "notes.md"),
                                                       str(self.hd.topic_dir(self.w.repo, "A") / "summary.md")])
         self.assertEqual(self.data("A")["owner"]["terminal"], "t2")
@@ -306,6 +534,7 @@ class HandoffBatch(unittest.TestCase):
         batch, _, _ = self.handoff()
         output = self.invoke("topic", "takeover", "--repo", self.w.repo, "--topic", "A", terminal="t2")
         self.assertEqual(len(self.values(output, "RUN_ADOPTED")), 3)
+        self.assertIn("OLD_MAIN=t1\tstopped\t", output)
         self.assertIn("TAKEOVER=adopted", output)
         self.assertNotIn("OWNER_KEPT=", output)
         self.assertTrue(all(self.hd.control(run)["owner"] == "t2" for run in runs))
