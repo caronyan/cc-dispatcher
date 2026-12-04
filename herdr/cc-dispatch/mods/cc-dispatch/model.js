@@ -225,6 +225,30 @@ export function parsePurgePlan(text) {
   return p;
 }
 
+/** Tidy only confirms a complete plan for the selected run. */
+export function parseTidyPlan(text) {
+  const p = parseJSON(text);
+  const string = (s) => typeof s === "string" && s.length > 0;
+  const strings = (xs) => Array.isArray(xs) && xs.every(string);
+  const optional = (s) => s === null || string(s);
+  if (!objectJSON(p) || typeof p.plan !== "string" || !/^[0-9a-f]{16}$/.test(p.plan)
+    || !string(p.run) || !p.run.startsWith("/") || typeof p.title !== "string"
+    || !Array.isArray(p.tidy) || !p.tidy.every((c) => objectJSON(c) && string(c.call) && string(c.name)
+      && typeof c.title === "string" && ["merged", "read", "run_finished"].includes(c.kind)
+      && typeof c.terminal === "boolean" && Array.isArray(c.sessions)
+      && c.sessions.every((s) => objectJSON(s) && string(s.agent) && string(s.id) && Number.isInteger(s.files) && s.files >= 0)
+      && optional(c.worktree) && optional(c.branch) && strings(c.refs) && optional(c.temp))
+    || !Array.isArray(p.keep) || !p.keep.every((c) => objectJSON(c) && string(c.call) && string(c.name)
+      && typeof c.title === "string" && ["working", "lost", "frozen", "parked", "unmerged", "run_open"].includes(c.reason)
+      && string(c.text))
+    || !strings(p.unmerged) || !objectJSON(p.main) || !optional(p.main.address)) return null;
+  const calls = [...p.tidy, ...p.keep].map((c) => c.call);
+  if (new Set(calls).size !== calls.length || new Set(p.unmerged).size !== p.unmerged.length
+    || p.unmerged.some((call) => !p.keep.some((c) => c.call === call && c.reason === "unmerged"))
+    || p.keep.some((c) => c.reason === "unmerged" && !p.unmerged.includes(c.call))) return null;
+  return p;
+}
+
 const APPROVAL_STATES = ["open", "approved", "failed", "rejected", "answered", "withdrawn"];
 export const APPROVAL_WORDS = {
   open: "待处理", approved: "已批准并执行", failed: "已批准 · 执行失败", rejected: "已驳回", answered: "已回复", withdrawn: "已撤回",
@@ -458,6 +482,8 @@ export function buildCall(meta, runDir, terminals) {
     // The agent a handover from the panel is moving it to, while that runs (hd_dispatch.py handover).
     handingTo: (live ? labels["cc.handover"] : null) || null,
     frozen: meta.frozen?.round === Number(labels["cc.round"] || meta.round || 1) ? meta.frozen : null,
+    tidied: meta.tidied ?? null,
+    tidyFailed: Array.isArray(meta.tidy_failed) ? meta.tidy_failed : null,
     // Stopped by the run's pause and not told to carry on yet (buildRuns sets it from control.json).
     held: false,
     // Its terminal vanished while it should be there (cleanup, stop and freeze close it on purpose) before

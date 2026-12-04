@@ -65,9 +65,10 @@ export async function saveAnswer({ sh }, dir, record) {
 /** Where hd_dispatch.py keeps a copy of round k's report in the run folder (/tmp does not survive a reboot). */
 export const backupPath = (c, k) => `${c.agentDir}/report-r${k}.json`;
 
-/** A call's report: { text, exists, path }; the run folder's copy when the /tmp one is gone. */
+/** A call's report: { text, exists, path }; tidied calls only read the durable run-folder copy. */
 export async function loadReport({ readText }, c) {
-  for (const path of [c.reportPath, c.agentDir && backupPath(c, c.round)].filter(Boolean)) {
+  const kept = c.agentDir && backupPath(c, c.round);
+  for (const path of (c.tidied ? [kept] : [c.reportPath, kept]).filter(Boolean)) {
     const text = await readText(path);
     if (text != null) return { text: prettyReport(text), exists: true, path };
   }
@@ -150,12 +151,12 @@ export async function loadDiff({ sh }, c) {
   return (r.stdout || r.stderr || "").trim() || "没有改动。";
 }
 
-/** Earlier rounds' reports that exist (report.r1.json, …, else the run folder's report-r<k>.json). */
+/** Earlier reports that exist; tidied calls only use the run folder's report-r<k>.json copies. */
 export async function earlierReports({ sh }, c) {
-  if (c.round <= 1 || !c.reportPath) return [];
+  if (c.round <= 1 || (!c.reportPath && !c.agentDir)) return [];
   const pairs = [];
   for (let k = 1; k < c.round; k++) {
-    pairs.push([c.reportPath.replace(/report\.json$/, `report.r${k}.json`), c.agentDir ? backupPath(c, k) : null]);
+    pairs.push([c.tidied ? null : c.reportPath?.replace(/report\.json$/, `report.r${k}.json`), c.agentDir ? backupPath(c, k) : null]);
   }
   const r = await sh(EXISTS_SCRIPT, pairs.flat().filter(Boolean));
   const have = new Set((r.stdout ?? "").split("\n").map((s) => s.trim()).filter(Boolean));

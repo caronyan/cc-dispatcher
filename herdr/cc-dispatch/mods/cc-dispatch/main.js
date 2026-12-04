@@ -4,7 +4,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import { exec, hc, run, spaces, agents, terminals, panes, focused, theme, settings, layout, openOverlay, closeOverlay, readTextFile, knownAgents, checking, notify, props as blockProps } from "herdr";
-import { statsKey, callTags, callStage, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, mainLive, taskHandoff, canTakeOverTask, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicRepo, topicKey, findTopic, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, parsePurgePlan, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice, mainKey, ownerPresence, ownerUnfinished, topicExportName } from "./model.js";
+import { statsKey, callTags, callStage, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, mainLive, taskHandoff, canTakeOverTask, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicRepo, topicKey, findTopic, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, parsePurgePlan, parseTidyPlan, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice, mainKey, ownerPresence, ownerUnfinished, topicExportName } from "./model.js";
 import { findRepo, knownRoots, loadPurgeRequest, loadRuns, loadReport, loadTasks, loadDiff, loadEvents, loadStopReport, loadHandoff, loadHandoffPrompt, controlRun, handOver, earlierReports, loadStats, loadBg, loadOutput, loadLive, loadQuota, archiveRun, saveAnswer, topicCmd, loadSummary, loadOwnerDraft } from "./loader.js";
 import { assignTasks, bgView, bgSummary, liveMarkdown, BG_MORE } from "./bg.js";
 import { topicTotals, callSpend, fmtTok, fmtDur } from "./stats.js";
@@ -53,6 +53,21 @@ const sourcePeer = (topics, topic, id) => {
 const outputValue = (out, key) => (out ?? "").split("\n").find((line) => line.startsWith(`${key}=`))?.slice(key.length + 1) ?? null;
 const commandError = (out) => (out || "hd_dispatch.py 运行失败").split("\n").filter((line) => line && !line.startsWith("FAILURE=")).slice(-2).join(" ");
 const sourceOn = (topic, fallback) => topic?.on !== undefined ? topic.on : fallback ?? null;
+const tidiedCall = (c) => Boolean(c.tidied) && !c.tidyFailed?.length;
+const canTidyCall = (c) => !tidiedCall(c) && !c.retry && !c.offline && !c.handingTo
+  && (["gone", "finished"].includes(c.state) || (c.state === "live" && ["done", "idle"].includes(c.status)));
+const tidyResult = (r) => {
+  const value = outputValue(r.out, "TIDIED"), count = /^\d+$/.test(value ?? "") ? Number(value) : null;
+  const failures = (r.out ?? "").split("\n").filter((line) => line.startsWith("FAILED=")).map((line) => line.slice(7).replace(/\t/g, " · "));
+  const code = outputValue(r.out, "FAILURE");
+  if (code === "NOT_MINE") failures.push(`NOT_MINE：${commandError(r.out) || "当前身份无权整理这个 Task，请刷新面板后重试。"}`);
+  else if ((!r.ok || code || outputValue(r.out, "TIDY_PARTIAL") === "1") && !failures.length) {
+    failures.push([code, commandError(r.out)].filter(Boolean).join("：") || "整理失败");
+  } else if (r.ok && !code && count == null) failures.push("整理结果缺少成功计数，请刷新后检查。");
+  const notified = outputValue(r.out, "NOTIFIED"), skipped = outputValue(r.out, "NOTIFY")?.split("\t");
+  return { count: count ?? 0, failures, notice: notified ? "已请主 agent 验收合并"
+    : skipped?.[0] === "skipped" ? `未通知主 agent：${skipped.slice(1).join(" · ") || "未提供原因"}` : null };
+};
 const purgeArgs = (group) => [
   ...group.repos.flatMap((repo) => ["--repo", repo]),
   ...[...new Set((group.items ?? []).filter((topic) => !topic.implicit).map((topic) => topic.id))].flatMap((id) => ["--topic", id]),
@@ -104,7 +119,7 @@ const discussionBusy = new Set();
 // How long a system file dialog may stay open (exec's longest).
 const DIALOG_WAIT = 600_000;
 const PENDING_WORDS = { pause: "正在暂停…", resume: "正在继续…", stop: "正在终止…", retire: "正在收尾…", archive: "正在归档…",
-  unarchive: "正在取消归档…", delete: "正在删除…", save: "正在保存…", "task-rm": "正在删除…", "backlog-rm": "正在删除…", request: "正在提交…", abandon: "正在放弃…" };
+  unarchive: "正在取消归档…", delete: "正在删除…", tidy: "正在整理…", save: "正在保存…", "task-rm": "正在删除…", "backlog-rm": "正在删除…", request: "正在提交…", abandon: "正在放弃…" };
 const beginOp = (on, topic, op, kind = "topic", id = null) => {
   const key = operationKey(on, topic, kind, id);
   if (pendingOps.has(key)) return null;
@@ -412,6 +427,15 @@ export default class Dispatch extends View {
       this.approvalResult = null; this.decidedNote = null;
       this.noteBox = TextareaState.new({ rows: 3, placeholder: "写给申请方的附言；其他回复必须填写" });
       this.noteBox.on("change", (_e, cx) => cx.notify());
+      return;
+    }
+    if (this.role === "tidy") {
+      const p = blockProps() ?? {};
+      this.sending = false; this.failed = null; this.tidyLoading = false; this.tidyPlan = null;
+      this.tidyResult = null; this.tidyNotice = null; this.tidyClosed = false;
+      const problem = sourceProblem(p) ?? (!p.run?.dir?.startsWith("/") || !p.task?.id ? "无法确定这个 Task 的运行，请刷新面板后重试。" : null);
+      if (problem) this.failed = problem;
+      else this.refreshTidy(cx, p);
       return;
     }
     if (this.role === "purge" || this.role === "delete") {
@@ -1181,6 +1205,8 @@ export default class Dispatch extends View {
     const main = r && group !== "done" ? this.mainAgentOf(r) : null;
     const running = Boolean(r) && group === "active" && stage === "working";
     const pending = this.pendingOf(topic, task);
+    const canTidy = r && !pending && !this.pendingOf(topic) && !topic.deleting
+      && !["deleting", "stopping"].includes(r.control?.state) && r.calls.some(canTidyCall);
     const box = v_flex().flex_none().border_t(1).border_color(t.border).bg(t.surface);
     box.child(h_flex().id(`task-${key}`).min_h(32).pl(12).pr(10).py(5).gap(7).items_center().cursor_pointer().hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => { this.fold.set(key, !folded); cx.notify(); })
@@ -1195,6 +1221,9 @@ export default class Dispatch extends View {
       .child(h_flex().id(`tasksum-${key}`).size(22).flex_none().justify_center().items_center().rounded(6)
         .tooltip("Task 摘要").cursor_pointer().hover((s) => s.bg(t.hover)).on_mouse_down("left", stop)
         .on_click((_e, cx) => { cx?.stop_propagation(); this.openTaskSummary(topic, task); }).child(icon("file", 13, t.muted)))
+      .when(canTidy, (el) => el.child(action(`tidy-${key}`, "整理", "archive", t, (_e, cx) => {
+        cx?.stop_propagation(); this.openTidy(topic, task);
+      })))
       .when(!pending && canTakeOverTask(task, topic), (el) => el
         .child(h_flex().id(`takeover-${key}`).size(22).flex_none().justify_center().items_center().rounded(6)
           .tooltip("交接给新的 agent").cursor_pointer().hover((s) => s.bg(t.hover)).on_mouse_down("left", stop)
@@ -1242,7 +1271,17 @@ export default class Dispatch extends View {
       if (take) box.child(take);
       const bg = bgView(assigned[r.dir] ?? [], Boolean(this.mainAgentOf(r)), this.bgMore.get(key) ?? 0);
       if (bg.running.length || bg.ended.length) box.child(this.renderBg(t, key, bg, inset));
-      box.children(r.calls.map((c) => this.renderCall(t, c, true, inset)));
+      box.children(r.calls.filter((c) => !tidiedCall(c)).map((c) => this.renderCall(t, c, true, inset)));
+      const tidied = r.calls.filter(tidiedCall);
+      if (tidied.length) {
+        const tidyKey = operationKey(sourceOn(topic, this.ctx?.on), topic, "tidied", [task.id, r.dir]);
+        const expanded = this.groupFold.get(tidyKey) === false;
+        box.child(h_flex().id(`tidied-${tidyKey}`).min_h(30).pl(inset).pr(10).gap(7).items_center().cursor_pointer().hover((s) => s.bg(t.hover))
+          .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); this.groupFold.set(tidyKey, expanded); cx.notify(); })
+          .child(icon(expanded ? "chevron-down" : "chevron-right", 10, t.muted))
+          .child(note(t, `已整理 ${tidied.length} 个`)));
+        if (expanded) box.children(tidied.map((c) => this.renderCall(t, c, true, inset)));
+      }
       const away = cardView(this.stats.runs[r.dir], r.calls.map((c) => c.call)).undispatched;
       if (away.length) box.child(v_flex().pl(inset).pr(10).py(6).gap(4)
         .child(note(t, "未派出的卡片"))
@@ -1482,6 +1521,104 @@ export default class Dispatch extends View {
         helpers: calls.length, open: calls.filter((c) => c.state === "live").map((c) => c.name),
         working: calls.filter((c) => c.state === "live" && c.status === "working").map((c) => c.name),
         held: calls.filter((c) => c.held && c.state === "live").map((c) => c.name) } });
+  }
+
+  openTidy(topic, task) {
+    const r = task.run;
+    if (!r || this.pendingOf(topic, task) || this.pendingOf(topic) || topic.deleting
+      || ["deleting", "stopping"].includes(r.control?.state) || !r.calls.some(canTidyCall)) return;
+    const on = sourceOn(topic, this.ctx?.on);
+    openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 600, height: 560,
+      props: { role: "tidy", title: task.title, topic: { ...this.topicProps(topic), on },
+        task: { id: task.id }, run: { dir: r.dir, repo: topicRepo(runTopic(r)), hd: r.hd, id: r.id },
+        repo: this.topicRepo(topic), hd: r.hd ?? this.topicHD(topic), on } });
+  }
+
+  tidyPending(p) {
+    return pendingOps.has(operationKey(p.on, operationTopic(p)))
+      || pendingOps.has(operationKey(p.on, operationTopic(p), "task", p.task?.id))
+      || pendingOps.has(operationKey(p.on, runTopic(p.run)));
+  }
+
+  refreshTidy(cx, p) {
+    if (this.sending || this.tidyLoading || this.tidyClosed || this.tidyResult || this.tidyPending(p)) return;
+    const problem = sourceProblem(p);
+    if (problem) { this.failed = problem; cx.notify(); return; }
+    this.tidyLoading = true; this.tidyPlan = null; this.failed = null; cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const res = await topicCmd(io(p.on ?? null), p.hd, ["tidy", "plan", "--run", p.run.dir, "--json"]);
+        if (this.tidyClosed) return;
+        const plan = res.ok ? parseTidyPlan(res.out) : null;
+        if (!res.ok) this.failed = `读取整理预览失败：${outputValue(res.out, "FAILURE") ?? ""} ${commandError(res.out)}`.trim();
+        else if (!plan || plan.run !== p.run.dir) this.failed = "整理预览格式或来源不正确，请刷新后重试。";
+        else this.tidyPlan = plan;
+      } catch (e) {
+        if (!this.tidyClosed) this.failed = `读取整理预览失败：${e?.message ?? e}`;
+      } finally {
+        this.tidyLoading = false;
+        if (!this.tidyClosed) cx.notify();
+      }
+    });
+  }
+
+  runTidy(cx, p) {
+    if (this.sending || this.tidyLoading || this.tidyClosed || this.failed || this.tidyResult || !this.tidyPlan?.tidy.length) return;
+    const problem = sourceProblem(p);
+    if (problem) { this.failed = problem; cx.notify(); return; }
+    if (this.tidyPending(p)) {
+      this.failed = "这个 Task 正在处理，请等待面板刷新后重新预览。"; cx.notify(); return;
+    }
+    // Share both the Task lock and the run lock with control dialogs and duplicate tidy dialogs.
+    const locks = [
+      beginOp(p.on, operationTopic(p), "tidy", "task", p.task.id),
+      beginOp(p.on, runTopic(p.run), "tidy"),
+    ];
+    const plan = this.tidyPlan;
+    this.sending = true; this.failed = null; this.tidyNotice = null; cx.notify();
+    cx.spawn(async (cx) => {
+      let changed = false;
+      try {
+        const res = await topicCmd(io(p.on ?? null), p.hd, ["tidy", "run", "--run", p.run.dir, "--plan", plan.plan])
+          .catch((e) => ({ ok: false, out: String(e?.message ?? e) }));
+        if (outputValue(res.out, "FAILURE") === "PLAN_CHANGED") {
+          changed = true; this.tidyNotice = "内容有变化，请再确认";
+        } else this.tidyResult = tidyResult(res);
+      } finally {
+        for (const key of locks) endOp(key, this.tidyResult != null && (this.tidyResult.count > 0 || !this.tidyResult.failures.length));
+        this.sending = false;
+        if (changed && !this.tidyClosed) this.refreshTidy(cx, p);
+        if (!this.tidyClosed) cx.notify();
+      }
+    });
+  }
+
+  renderTidy(t, p, close) {
+    const plan = this.tidyPlan, result = this.tidyResult;
+    const cancel = () => { if (!this.sending) { this.tidyClosed = true; close(); } };
+    const busy = this.tidyPending(p);
+    const canRun = !this.sending && !this.tidyLoading && !this.failed && !result && !busy && Boolean(plan?.tidy.length);
+    return dialogFrame(t, "tidy", `整理 ${p.title ?? p.run?.id ?? "Task"}？`, [
+      this.tidyNotice && note(t, this.tidyNotice, t.ansi3).font_semibold(),
+      this.tidyLoading && note(t, "正在读取整理预览…"),
+      result ? v_flex().id("tidy-result").flex_1().min_h(0).gap(6).overflow_y_scrollbar()
+        .child(note(t, `已整理 ${result.count} 个子 agent`, t.foreground))
+        .child(note(t, `失败 ${result.failures.length} 项`, result.failures.length ? t.ansi1 : t.foreground))
+        .children(result.failures.map((failure) => note(t, failure, t.ansi1)))
+        .when(Boolean(result.notice), (el) => el.child(note(t, result.notice, t.foreground)))
+        : plan && v_flex().id("tidy-preview").flex_1().min_h(0).gap(6).overflow_y_scrollbar()
+          .child(note(t, `将整理 ${plan.tidy.length} 个子 agent`, t.foreground))
+          .children(plan.tidy.map((c) => note(t, c.title || c.call, t.foreground)))
+          .child(note(t, `保留 ${plan.keep.length} 个`, t.foreground).pt(6))
+          .children(plan.keep.map((c) => note(t, `${c.title || c.call}：${c.text}`)))
+          .when(plan.unmerged.length > 0, (el) => el.child(note(t, "确认后会请主 agent 验收合并后自己整理", t.ansi3).pt(6))),
+      !result && busy && !this.sending && note(t, "这个 Task 正在处理，请等待面板刷新后重新预览。", t.ansi3),
+      this.failed && note(t, this.failed, t.ansi1),
+    ], [
+      dialogButton("cancel", result ? "关闭" : "取消", t, cancel, "secondary", !this.sending),
+      !result && !this.sending && !this.tidyLoading && dialogButton("tidy-refresh", "重新预览", t, (_e, cx) => this.refreshTidy(cx, p), "secondary", !busy),
+      !result && dialogButton("go", this.sending ? "正在整理…" : "确认整理", t, (_e, cx) => this.runTidy(cx, p), "primary", canRun),
+    ], cancel);
   }
 
   openPurge(topics, request = null, known = [], all = false) {
@@ -2148,7 +2285,7 @@ export default class Dispatch extends View {
       const files = io(on);
       const { text, exists, path } = await loadReport(files, c);
       const older = await earlierReports(files, c);
-      const diff = writes ? await loadDiff(files, c) : null;
+      const diff = writes && !c.tidied ? await loadDiff(files, c) : null;
       const head = [
         `结论：${{ ok: "合格", bad: "不合格", missing: "缺失" }[c.report] ?? "还没检查（hd_dispatch.py collect 时检查）"}`,
         `文件：${c.reportPath}`,
@@ -3396,6 +3533,7 @@ export default class Dispatch extends View {
       ], [dialogButton("cancel", "取消", t, close), dialogButton("go", this.sending ? "正在启动…" : `移交给 ${label}`, t, go, "primary", !this.sending)], close);
     }
     if (p.role === "decide") return this.renderDecide(t, p, close);
+    if (p.role === "tidy") return this.renderTidy(t, p, close);
     if (p.role === "purge" || p.role === "delete") return this.renderPurge(t, p, close);
     if (p.role === "control") {
       const run = p.run ?? {}, op = p.op;
