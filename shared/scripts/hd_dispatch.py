@@ -1298,8 +1298,9 @@ def cmd_run(a):
 @run_topic_held
 def cmd_send(a):
     run = Path(a.run).resolve()
-    refuse_if_tidied(load(run, a.call))
     refuse_unless_running(run)
+    meta = load(run, a.call)
+    refuse_if_tidied(meta)
     activate_run(run)
     meta = load(run, a.call)
     o = observe(meta)
