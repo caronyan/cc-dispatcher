@@ -12,6 +12,8 @@ usage:
   hd_dispatch.py status   --run DIR
   hd_dispatch.py diagnose --run DIR --call ID
   hd_dispatch.py cleanup  --run DIR [--call ID]
+  hd_dispatch.py tidy plan --run DIR [--json]
+  hd_dispatch.py tidy run  --run DIR --plan ID
   hd_dispatch.py pause    --run DIR
   hd_dispatch.py resume   --run DIR
   hd_dispatch.py stop     --run DIR [--wait SECONDS]
@@ -432,6 +434,15 @@ def calls(run: Path):
     return sorted(names)
 
 
+def is_tidied(meta: dict) -> bool:
+    return bool(meta.get("tidied")) and not meta.get("tidy_failed")
+
+
+def refuse_if_tidied(meta: dict):
+    if is_tidied(meta):
+        fail("这个调用已整理，开新调用", failure="TIDIED", code=3)
+
+
 # agy reports `blocked` (auth) for a few seconds while it starts and then goes on working by itself:
 # its blocked status counts only once it has lasted this long.
 AGY_BLOCK_GRACE = 30
@@ -458,6 +469,8 @@ def terminal_result(result):
 
 def observe(meta: dict) -> dict:
     """The helper's state now: state live|finished|gone|unknown, status, turn."""
+    if is_tidied(meta):
+        return {"state": "gone", "status": None, "turn": meta.get("acked_turn", 0)}
     g = terminal_result(hc("get", meta["name"], "--json"))
     if g is None:
         return {"state": "unknown", "status": None, "turn": meta.get("acked_turn", 0)}
@@ -1208,7 +1221,9 @@ def run_topic_held(fn):
         if call is not None:
             path = meta_path(run, call)
             if path.exists():
-                load(run, call)
+                meta = load(run, call)
+                if fn.__name__ in ("cmd_run", "cmd_send", "cmd_recover"):
+                    refuse_if_tidied(meta)
         with run_topic_guard(run):
             return fn(a)
     return wrapped
@@ -1221,6 +1236,7 @@ def cmd_run(a):
     agent_dir = meta_path(run, a.call).parent
     if meta_path(run, a.call).exists():
         old = load(run, a.call)
+        refuse_if_tidied(old)
         if observe(old)["state"] == "live":
             fail(f"ALREADY_RUNNING: {a.call} is live as {old['name']}; use send, or cleanup first")
     remember_repo(repo_of_run(run))
@@ -1282,6 +1298,7 @@ def cmd_run(a):
 @run_topic_held
 def cmd_send(a):
     run = Path(a.run).resolve()
+    refuse_if_tidied(load(run, a.call))
     refuse_unless_running(run)
     activate_run(run)
     meta = load(run, a.call)
@@ -1323,7 +1340,13 @@ def classify(screen: str) -> str:
 
 
 def report_line(meta: dict) -> str:
-    r = subprocess.run([sys.executable, "-I", str(CHECK), meta["schema"], meta["report"]],
+    report = meta["report"]
+    if is_tidied(meta):
+        verdict = meta.get("report_check")
+        if verdict is not None:
+            return {"ok": "REPORT_OK", "bad": "REPORT_BAD"}.get(verdict, "REPORT_MISSING")
+        report = str(Path(meta["agent_dir"]) / f"report-r{meta['round']}.json")
+    r = subprocess.run([sys.executable, "-I", str(CHECK), meta["schema"], report],
                        capture_output=True, text=True)
     return r.stdout.strip()
 
@@ -1332,6 +1355,9 @@ def backup_report(meta: dict, round_no=None):
     """Copy the round's report into the run folder (agents/<call>/report-r<k>.json): /tmp does not
     survive a reboot, the run folder does. Returns the copy's path, or None when there is no report."""
     k = round_no or meta["round"]
+    if is_tidied(meta):
+        dst = Path(meta["agent_dir"]) / f"report-r{k}.json"
+        return dst if dst.is_file() else None
     src = Path(meta["report"])
     if not src.is_file():
         return None
@@ -1359,6 +1385,8 @@ def grandchildren(meta: dict) -> list:
 
 
 def collect_one(run: Path, meta: dict, o: dict):
+    if is_tidied(meta):
+        return
     key = news_key(o)
     line = report_line(meta)
     first = line.splitlines()[0] if line else ""
@@ -1371,7 +1399,7 @@ def collect_one(run: Path, meta: dict, o: dict):
     with run_topic_guard(run):
         refuse_if_adopted(run)
         current = current_call(run, meta)
-        if current is None or control(run)["state"] in ("paused", "stopped", "handoff"):
+        if current is None or is_tidied(current) or control(run)["state"] in ("paused", "stopped", "handoff"):
             return
         if "rollouts" in meta:
             current["rollouts"] = meta["rollouts"]
@@ -1476,7 +1504,7 @@ def retry_step(run: Path, meta: dict, o: dict, key: str) -> bool:
     with run_topic_guard(run):
         refuse_if_adopted(run)
         current = current_call(run, meta)
-        if current is None:
+        if current is None or is_tidied(current):
             return False
         # The probe may have raced another collector, a pause, or a completed handover.
         if control(run)["state"] != "running" or topic_hold(run):
@@ -1543,7 +1571,7 @@ def mark_net(run: Path, working: list) -> bool:
         with run_topic_guard(run):
             refuse_if_adopted(run)
             current = current_call(run, meta)
-            if current is None or control(run)["state"] != "running":
+            if current is None or is_tidied(current) or control(run)["state"] != "running":
                 continue
             if o["state"] == "live" and bool(current.get("net_down")) != down:
                 current["net_down"] = int(time.time()) if down else None
@@ -1561,6 +1589,8 @@ def pending(run: Path):
         return news, working, retrying
     for c in calls(run):
         meta = load(run, c)
+        if is_tidied(meta):
+            continue
         o = observe(meta)
         if o["state"] == "gone" and meta.get("open") is False:
             continue  # closed on purpose (cleanup, stop, freeze): nothing left to report
@@ -1599,7 +1629,7 @@ def held_line(run: Path):
 def cmd_collect(a):
     run = Path(a.run).resolve()
     if a.call is not None:
-        load(run, a.call)
+        refuse_if_tidied(load(run, a.call))
     check_old_mains(repo_of_run(run))
     nudge(repo_of_run(run))
     if held_line(run):
@@ -1652,7 +1682,7 @@ def cmd_wait(a):
             with run_topic_guard(run):
                 refuse_if_adopted(run)
                 current = current_call(run, meta)
-                if current is None or control(run)["state"] != "running":
+                if current is None or is_tidied(current) or control(run)["state"] != "running":
                     continue
                 meta = current
                 seen = meta.get("working_since")
@@ -1684,7 +1714,7 @@ def cmd_status(a):
     for c in calls(run):
         meta = load(run, c)
         o = observe(meta)
-        state = "lost" if meta.get("lost") or is_lost(meta, o) else o["state"]
+        state = "tidied" if is_tidied(meta) else "lost" if meta.get("lost") or is_lost(meta, o) else o["state"]
         print(f"{c}\t{meta['name']}\t{state}\t{o['status']}\tturn={o['turn']}\tround={meta['round']}\t"
               f"{report_line(meta).splitlines()[0]}")
 
@@ -1704,6 +1734,9 @@ def cmd_cleanup(a):
     failed = []
     for c in ([a.call] if a.call is not None else calls(run)):
         meta = load(run, c)
+        if is_tidied(meta):
+            out(removed=c)
+            continue
         if meta.get("report_check") is None and Path(meta["report"]).is_file():
             # A report read without wait or collect is still the round's verdict; record it before the terminal goes.
             line = report_line(meta)
@@ -1785,6 +1818,7 @@ def handoff_current(run: Path, meta: dict) -> dict:
     current = current_call(run, meta)
     if current is None:
         fail(f"STALE_HANDOFF: {meta['call']} changed while its helper was being frozen", code=3)
+    refuse_if_tidied(current)
     return current
 
 
@@ -1900,6 +1934,7 @@ def cmd_freeze(a):
     run = Path(a.run).resolve()
     refuse_if_adopted(run)
     meta = load(run, a.call)
+    refuse_if_tidied(meta)
     pkg = freeze(run, meta, a.ask, a.why)
     fz = load(run, a.call)["frozen"]
     out(frozen=a.call, round=fz["round"], progress="yes" if fz["progress"] else "no",
@@ -1916,6 +1951,7 @@ def cmd_handover(a):
     run = Path(a.run).resolve()
     with run_topic_guard(run):
         meta = load(run, a.call)
+        refuse_if_tidied(meta)
         refuse_unless_running(run)
         activate_run(run)
         if a.to not in AGENTS:
@@ -1947,6 +1983,7 @@ def cmd_handover(a):
 def handover_launch(run: Path, a, pkg: Path, old: str):
     """The frozen call's next round on `a.to`. → (meta, first message sent)."""
     meta = load(run, a.call)
+    refuse_if_tidied(meta)
     try:
         data = handoff_lib().read(pkg)
     except ValueError as e:
@@ -1990,7 +2027,9 @@ def call_rows(run: Path) -> list:
             "call": c, "name": meta.get("name"), "address": meta.get("address"),
             "agent": meta.get("agent") or "codex", "round": meta.get("round", 1), "mode": meta.get("mode"),
             "state": o["state"], "status": o["status"], "report": meta.get("report_check"),
-            "failure": meta.get("failure"), "report_path": meta.get("report"),
+            "failure": meta.get("failure"),
+            "report_path": (str(Path(meta["agent_dir"]) / f"report-r{meta['round']}.json")
+                            if is_tidied(meta) else meta.get("report")),
             "task": str(Path(meta["agent_dir"]) / f"task-{meta.get('round', 1)}.md"),
             "frozen": fz.get("package") if fz.get("round") == meta.get("round") else None,
             "parent": meta.get("parent"),
@@ -2073,6 +2112,10 @@ def reopen_lost_held(run: Path, only, fresh):
     back, new, failed = [], [], []
     for call in [only] if only else calls(run):
         meta = load(run, call)
+        if only:
+            refuse_if_tidied(meta)
+        if is_tidied(meta):
+            continue
         o = observe(meta)
         if not (meta.get("lost") or is_lost(meta, o)):
             continue
@@ -2115,7 +2158,8 @@ def reopen_lost_held(run: Path, only, fresh):
 
 
 def lost_calls(run: Path) -> list:
-    return [c for c in calls(run) if (lambda m: m.get("lost") or is_lost(m, observe(m)))(load(run, c))]
+    return [c for c in calls(run) if (lambda m: not is_tidied(m) and (
+        m.get("lost") or is_lost(m, observe(m))))(load(run, c))]
 
 
 def recorded_main(run: Path, c: dict = None) -> dict:
@@ -2183,6 +2227,8 @@ def cmd_recover(a):
     is gone too, leave a package for whoever takes over (the main agent's own session reopened, or another)."""
     run = Path(a.run).resolve()
     refuse_if_adopted(run)
+    if a.call:
+        refuse_if_tidied(load(run, a.call))
     if not run.is_dir():
         fail(f"NO_RUN: {run}")
     c = control(run)
@@ -6827,10 +6873,11 @@ def run_summary(run: Path, terms: dict) -> dict:
     live = lost = ok = 0
     for meta in metas:
         t = terms.get(meta.get("address")) or terms.get(meta.get("name"))
-        alive = bool(t) and t.get("state") == "live"
+        alive = not is_tidied(meta) and bool(t) and t.get("state") == "live"
         live += alive
         ok += meta.get("report_check") == "ok"
-        lost += (not alive) and (bool(meta.get("lost")) or (meta.get("open") is True and meta.get("report_check") != "ok"))
+        lost += not is_tidied(meta) and (not alive) and (
+            bool(meta.get("lost")) or (meta.get("open") is True and meta.get("report_check") != "ok"))
     newest = max(metas, key=lambda m: max((m.get("adopted") or {}).get("at") or 0, m.get("started_at") or 0), default={})
     term = c.get("owner") or newest.get("parent")
     main_now = agent_on(terms.get(term)) if term else None
@@ -7089,7 +7136,7 @@ def purge_agy_index():
     return index
 
 
-def purge_helper_refs(run, metas, native_env):
+def purge_helper_refs(run, metas, native_env, *, include_purge=True):
     import sqlite3
     refs = []
     for meta in metas:
@@ -7120,9 +7167,10 @@ def purge_helper_refs(run, metas, native_env):
                     pass
         agent_dir = str(Path(meta["agent_dir"]))
         refs += [{"agent": "agy", "session": stem} for stem, dirs in purge_agy_index().items() if agent_dir in dirs]
-    for session in read_json_strict(run / ".purge.json", {}).get("sessions", []):
-        if session.get("role") == "helper":
-            refs.append({"agent": session["agent"], "session": session["id"]})
+    if include_purge:
+        for session in read_json_strict(run / ".purge.json", {}).get("sessions", []):
+            if session.get("role") == "helper":
+                refs.append({"agent": session["agent"], "session": session["id"]})
     return refs
 
 
@@ -7163,6 +7211,462 @@ def purge_branches(repo, run, state):
     existing = purge_git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/").stdout.splitlines()
     return sorted(branch for branch in existing if branch != state.get("base_branch")
                   and (branch.startswith(f"cc/{name}/") or branch in wanted))
+
+
+# ---- tidy: completed calls, with their reports and dispatch history kept -----------------------------
+
+TIDY_KEEP = {
+    "working": "还在工作",
+    "lost": "已中断，等恢复",
+    "frozen": "等着移交给别的 agent",
+    "parked": "已搁置，等你决定",
+    "unmerged": "已完成，改动还没合进集成分支",
+    "run_open": "运行还没收尾，改动可能还要用",
+}
+
+
+def tidy_qualification(meta, observed, state, archived):
+    retry = meta.get("retry") or {}
+    if (observed["state"] == "unknown"
+            or observed["state"] == "live" and observed["status"] not in ("done", "idle")
+            or retry.get("key") and retry.get("round") == meta.get("round")
+            or meta.get("net_down")):
+        return None, "working"
+    if (meta.get("lost") or is_lost(meta, observed)) and not tidy_pending(meta).get("closing"):
+        return None, "lost"
+    if (meta.get("frozen") or {}).get("round") == meta.get("round"):
+        return None, "frozen"
+    tasks = state.get("tasks") or {}
+    if meta["call"] in tasks:
+        status = (tasks[meta["call"]] or {}).get("status")
+        if status == "merged":
+            return "merged", None
+        return None, "parked" if status == "parked" else "unmerged"
+    if meta.get("mode") == "read":
+        return "read", None
+    if state.get("finished") or archived:
+        return "run_finished", None
+    return None, "run_open"
+
+
+def tidy_pending(meta):
+    pending = meta.get("tidy_pending") or {}
+    return pending if pending.get("round") == meta.get("round") else {}
+
+
+def tidy_sessions(run, meta, native_env, native_paths, lib):
+    sessions = {}
+    for ref in purge_helper_refs(run, [meta], native_env, include_purge=False):
+        agent, sid = main_key(ref.get("agent")), ref.get("session")
+        if agent and sid:
+            sessions.setdefault((agent, sid), set())
+    rollouts = list(meta.get("rollouts") or [])
+    for path in sorted(Path(meta["agent_dir"]).glob("handoff/r*/handoff.json")):
+        rollouts += (read_json_strict(path, {}).get("from") or {}).get("rollouts") or []
+    for path in rollouts:
+        key = ("codex", purge_rollout_id(path))
+        if key in sessions:
+            sessions[key].add(purge_original_path(path, native_paths))
+    pending = tidy_pending(meta)
+    for item in pending.get("sessions", []):
+        sessions.setdefault((item["agent"], item["id"]), set()).update(
+            path for path in item["files"]
+            if item["agent"] != "codex" or Path(path).name != "session_index.jsonl")
+    for key in pending.get("sessions_done", []):
+        sessions.pop(tuple(key), None)
+    for (agent, sid), files in sessions.items():
+        found = (lib.session_files(agent, sid, env=native_env) if agent == "codex"
+                 else lib.session_files(agent, sid))
+        files.update(purge_original_path(path, native_paths) for path in found)
+    return sessions
+
+
+def tidy_other_calls(repo, run, selected):
+    """Nonselected calls retain ownership of shared sessions and directories, even in another run."""
+    others = []
+    for root in purge_known_repos([repo]):
+        for folder in sorted((root / ".cc-dispatch").glob("*/")):
+            if not (folder / "agents").is_dir():
+                continue
+            for meta in purge_metas(folder):
+                if folder.resolve() == run and meta["call"] in selected:
+                    continue
+                if is_tidied(meta):
+                    continue
+                others.append((folder, meta))
+    return others
+
+
+def tidy_worktree(repo, state, meta, protected, registered):
+    if meta.get("mode") == "read":
+        return None
+    entry = (state.get("tasks") or {}).get(meta["call"])
+    if entry is None:
+        entry = (state.get("shards") or {}).get(meta["call"])
+    candidate = entry.get("worktree") if isinstance(entry, dict) else meta.get("dir")
+    if not candidate:
+        return None
+    path = Path(candidate).absolute()
+    resolved = path.resolve()
+    prefix = (repo.parent / ".cc-dispatch-wt" / repo.name).resolve()
+    target = state.get("target")
+    target = target.get("path") if isinstance(target, dict) else target
+    excluded = {repo, Path(target).resolve() if target else repo}
+    integration = state.get("integration")
+    if isinstance(integration, dict):
+        integration = integration.get("worktree") or integration.get("path")
+    if isinstance(integration, str) and Path(integration).is_absolute():
+        excluded.add(Path(integration).resolve())
+    integration_branch = str(state.get("integration") or "").removeprefix("refs/heads/")
+    excluded.update(path for path, branch in registered.items()
+                    if path.name == "integration" or branch == integration_branch)
+    if (path.is_symlink() or not resolved.is_relative_to(prefix)
+            or resolved == prefix or resolved.name == "integration"
+            or any(kept == resolved or kept.is_relative_to(resolved) for kept in excluded | protected)):
+        return None
+    return str(resolved) if resolved.exists() or resolved in registered else None
+
+
+def tidy_branch(repo, state, meta, worktree, registered, existing, protected):
+    entry = (state.get("tasks") or {}).get(meta["call"])
+    if entry is None:
+        entry = (state.get("shards") or {}).get(meta["call"])
+    branch = entry.get("branch") if isinstance(entry, dict) else None
+    if not isinstance(branch, str):
+        return None
+    branch = branch.removeprefix("refs/heads/")
+    excluded = {str(state.get(key) or "").removeprefix("refs/heads/")
+                for key in ("base_branch", "integration", "branch")}
+    excluded.update(protected)
+    excluded.add(purge_git(repo, "symbolic-ref", "--short", "HEAD").stdout.strip())
+    excluded.update(value for path, value in registered.items() if str(path) != worktree)
+    return branch if branch in existing and branch not in excluded else None
+
+
+def tidy_temp(run, meta, others):
+    tag_file = agents_root(run) / "tag"
+    tag = tag_file.read_text().strip() if tag_file.is_file() else None
+    if not tag and meta.get("report"):
+        tag = Path(meta["report"]).parent.parent.name
+    if not tag or tag in (".", "..") or any(c in tag for c in ("/", "\\", "\0")):
+        return None
+    path = HOME.resolve() / tag / meta["call"]
+    if (path.is_symlink() or path.resolve() != path
+            or not path.is_dir() or not path.is_relative_to(HOME.resolve())):
+        return None
+    for _, other in others:
+        values = [other.get("workdir"), str(Path(other["report"]).parent) if other.get("report") else None]
+        if any(value and Path(value).resolve().is_relative_to(path) for value in values):
+            return None
+    return str(path)
+
+
+def build_tidy_plan(run):
+    """Preview without locks, binding repair, run tags, or native SQLite side effects."""
+    run = Path(run).resolve()
+    if not run.is_dir() or run.parent.name != ".cc-dispatch":
+        fail(f"NO_RUN: {run}", code=3)
+    repo, state = repo_of_run(run), read_json_strict(run / "state.json", {})
+    metas = purge_metas(run)
+    selected, kept = {}, []
+    for meta in metas:
+        if is_tidied(meta):
+            continue
+        observed = observe(meta)
+        kind, reason = tidy_qualification(meta, observed, state, (run / "archived").exists())
+        entry = (state.get("tasks") or {}).get(meta["call"]) or {}
+        row = {"call": meta["call"], "name": meta["name"], "round": meta.get("round"),
+               "title": entry.get("title") or meta.get("title") or meta["call"]}
+        if reason:
+            kept.append({**row, "reason": reason, "text": TIDY_KEEP[reason]})
+        else:
+            selected[meta["call"]] = {"meta": meta, "observed": observed, "row": {**row, "kind": kind}}
+    others = tidy_other_calls(repo, run, selected)
+    protected = {Path(meta["dir"]).resolve() for _, meta in others if meta.get("dir")}
+    protected_branches = set()
+    for field in ("tasks", "shards"):
+        for call, entry in (state.get(field) or {}).items():
+            if call not in selected and isinstance(entry, dict):
+                if entry.get("worktree"):
+                    protected.add(Path(entry["worktree"]).resolve())
+                if entry.get("branch"):
+                    protected_branches.add(entry["branch"].removeprefix("refs/heads/"))
+    trees = purge_git(repo, "worktree", "list", "--porcelain")
+    branches = purge_git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/")
+    if trees.returncode or branches.returncode:
+        raise OSError((trees.stderr or branches.stderr).strip())
+    registered, current = {}, None
+    for line in trees.stdout.splitlines():
+        if line.startswith("worktree "):
+            current = Path(line.removeprefix("worktree ")).resolve()
+            registered[current] = None
+        elif line.startswith("branch ") and current:
+            registered[current] = line.removeprefix("branch refs/heads/")
+    lib = purge_lib()
+    purge_agy_index.cache_clear()
+    with purge_preview_homes() as (native_env, native_paths):
+        shared = set()
+        for folder, other in others:
+            shared.update(tidy_sessions(folder, other, native_env, native_paths, lib))
+        for row in selected.values():
+            meta = row["meta"]
+            sessions = tidy_sessions(run, meta, native_env, native_paths, lib)
+            row["sessions"] = {key: sorted(files) for key, files in sessions.items() if key not in shared}
+    for row in selected.values():
+        meta, item = row["meta"], row["row"]
+        wt = tidy_worktree(repo, state, meta, protected, registered)
+        refs = purge_git(repo, "for-each-ref", "--format=%(refname)",
+                         f"refs/cc-dispatch/{run.name}/{meta['call']}/")
+        if refs.returncode:
+            raise OSError(refs.stderr.strip())
+        prefix = f"refs/cc-dispatch/{run.name}/{meta['call']}/"
+        item.update(terminal=row["observed"]["state"] != "gone",
+                    sessions=[{"agent": agent, "id": sid,
+                               "files": sum(Path(path).exists() or Path(path).is_symlink() for path in files)}
+                              for (agent, sid), files in sorted(row["sessions"].items())],
+                    worktree=wt, branch=tidy_branch(repo, state, meta, wt, registered,
+                                                  set(branches.stdout.splitlines()), protected_branches),
+                    refs=sorted(ref for ref in refs.stdout.split() if ref.startswith(prefix)),
+                    temp=tidy_temp(run, meta, others))
+    title = state.get("title") or run.name
+    bound = topic_binding_snapshot(repo, run)
+    if bound:
+        topic, task = bound
+        title = ((read_json_strict(topic_dir(repo, topic) / "topic.json", {}).get("tasks") or {}).get(task)
+                 or {}).get("title") or title
+    tidy = [row["row"] for row in selected.values()]
+    plan_id = hashlib.sha256(json.dumps({"tidy": tidy, "keep": kept}, sort_keys=True,
+                                       separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()[:16]
+    return {"plan": plan_id, "run": str(run), "title": title, "tidy": tidy, "keep": kept,
+            "unmerged": [row["call"] for row in kept if row["reason"] == "unmerged"],
+            "main": {"address": run_message_controller(run)}}, selected
+
+
+def tidy_authority(run):
+    terminal = os.environ.get("HC_TERMINAL_ID")
+    if terminal and terminal != run_message_controller(run):
+        out(failure="NOT_MINE")
+        refuse_if_adopted(run)
+        fail("只有用户或运行控制主能整理这个运行", failure="NOT_MINE", code=3)
+    refuse_if_adopted(run)
+
+
+def tidy_topic_hold(run):
+    bound = topic_binding_snapshot(repo_of_run(run), run)
+    if bound:
+        data = read_json_strict(topic_dir(repo_of_run(run), bound[0]) / "topic.json", {})
+        for key, failure in (("deleting", "TOPIC_DELETING"), ("stopping_at", "TOPIC_STOPPING"),
+                             ("paused_at", "TOPIC_PAUSED")):
+            if data.get(key) is not None:
+                fail("运行所在 Topic 暂不允许整理", failure=failure, code=3)
+
+
+def tidy_backup_reports(meta, temporary):
+    sources = {}
+    if temporary:
+        for src in sorted(Path(temporary).glob("report.r*.json")):
+            match = re.fullmatch(r"report\.r(\d+)\.json", src.name)
+            if match:
+                sources[int(match[1])] = src
+        current = Path(temporary) / "report.json"
+        if current.exists():
+            sources[meta["round"]] = current
+    if meta.get("report") and Path(meta["report"]).exists():
+        sources[meta["round"]] = Path(meta["report"])
+    for k, src in sorted(sources.items()):
+        dst = Path(meta["agent_dir"]) / f"report-r{k}.json"
+        if not dst.exists():
+            # Publish a complete copy; a failed copy must never look like a durable report on retry.
+            pending = dst.with_name(dst.name + ".tidy")
+            try:
+                pending.write_bytes(src.read_bytes())
+                pending.replace(dst)
+            finally:
+                pending.unlink(missing_ok=True)
+
+
+def tidy_call(run, row):
+    meta, item = row["meta"], row["row"]
+    current = current_call(run, meta)
+    if current is None or is_tidied(current):
+        return ["call: 调用轮次已变化"]
+    meta = current
+    pending = tidy_pending(meta)
+    pending = {**pending, "round": meta["round"],
+               "sessions": [{"agent": agent, "id": sid, "files": files}
+                            for (agent, sid), files in sorted(row["sessions"].items())],
+               "sessions_done": pending.get("sessions_done", []),
+               "worktree": pending.get("worktree") or item["worktree"],
+               "branch": pending.get("branch") or item["branch"]}
+    meta["tidy_pending"] = pending
+    save(run, meta)  # Retain arbitrary rollout paths before native deletion can remove their DB rows.
+    failures = []
+
+    def attempt(category, operation):
+        try:
+            operation()
+            return True
+        except (OSError, ValueError) as error:
+            failures.append(f"{category}: {clean_line(error)}")
+            return False
+
+    def git_change(*args):
+        result = purge_git(repo_of_run(run), *args)
+        if result.returncode:
+            raise OSError((result.stderr or result.stdout).strip())
+
+    def close():
+        observed = observe(meta)
+        kind, reason = tidy_qualification(meta, observed, read_json_strict(run / "state.json", {}),
+                                         (run / "archived").exists())
+        if reason or kind != item["kind"]:
+            raise OSError("调用状态已变化，请重新预览")
+        if observed["state"] != "gone":
+            pending["closing"] = True
+            save(run, meta)
+            if not close_terminal(meta) or observe(meta)["state"] not in ("gone", "finished"):
+                raise OSError("无法确认终端已关闭")
+        meta["open"] = False
+
+    if attempt("terminal", close):
+        copied = attempt("report", lambda: tidy_backup_reports(meta, item["temp"]))
+        if meta.get("report_check") is None and meta.get("schema") and meta.get("report") and Path(meta["report"]).is_file():
+            line = report_line(meta)
+            meta["report_check"] = {"REPORT_OK": "ok", "REPORT_BAD": "bad"}.get(
+                line.splitlines()[0] if line else "", "missing")
+        if not pending.get("usage_saved"):
+            usage = helper_usage(meta)
+            if usage:
+                event(meta, "codex", **usage)
+            pending["usage_saved"] = True
+            save(run, meta)
+        lib = purge_lib()
+        for (agent, sid), files in sorted(row["sessions"].items()):
+            def remove_session():
+                result = lib.delete_session(agent, sid)
+                errors = [f"{path}: {reason}" for path, reason in result["failed"]]
+                bad = {path for path, _ in result["failed"]}
+                for path in files:
+                    if path in bad or agent == "codex" and Path(path).name == "session_index.jsonl":
+                        continue
+                    try:
+                        purge_remove(path)
+                    except OSError as error:
+                        errors.append(f"{path}: {error}")
+                if errors:
+                    raise OSError("; ".join(errors))
+            if attempt(f"session {agent}:{sid}", remove_session):
+                pending["sessions_done"].append([agent, sid])
+        if item["worktree"]:
+            path = Path(item["worktree"])
+            attempt("worktree", lambda: git_change("worktree", "remove", "--force", str(path))
+                    if path.exists() else git_change("worktree", "prune"))
+        if item["branch"]:
+            attempt("branch", lambda: git_change("branch", "-D", "--", item["branch"]))
+        for ref in item["refs"]:
+            attempt("ref", lambda: git_change("update-ref", "-d", ref))
+        if copied and item["temp"]:
+            attempt("temp", lambda: purge_remove(item["temp"]))
+    current = current_call(run, meta)
+    if current is None:
+        return [*failures, "call: 调用轮次已变化"]
+    current["open"] = meta.get("open", current.get("open"))
+    if current.get("report_check") is None and meta.get("report_check") is not None:
+        current["report_check"] = meta["report_check"]
+    if failures:
+        current.pop("tidied", None)
+        current["tidy_failed"] = failures
+        current["tidy_pending"] = pending
+    else:
+        current["tidied"] = {"at": int(time.time()), "kind": item["kind"],
+                             "sessions": len(pending["sessions_done"]),
+                             "worktree": pending["worktree"], "branch": pending["branch"]}
+        current["open"] = False
+        current.pop("lost", None)
+        current.pop("tidy_failed", None)
+        current.pop("tidy_pending", None)
+    save(run, current)
+    if not failures:
+        event(current, "tidied", **current["tidied"])
+    return failures
+
+
+def tidy_notify(run, plan):
+    if not plan["unmerged"]:
+        return
+    address = run_message_controller(run)
+    if os.environ.get("HC_TERMINAL_ID") and os.environ["HC_TERMINAL_ID"] == address:
+        return
+    expected = recorded_main(run).get("agent")
+    info, reason = terminal_delivery_check(address, expected)
+    reasons = {"offline": "主 agent 不在线", "agent": "主 agent 不在线",
+               "busy": "主 agent 正忙", "draft": "主 agent 输入框有未发送文字"}
+    if info:
+        message = (f"[cc-dispatch 面板] 用户整理了 Task「{plan['title']}」（{run}）。"
+                   f"{','.join(plan['unmerged'])} 已完成但改动还没合进集成分支：请按流程验收并合并，"
+                   f"然后运行 python3 {Path(__file__).resolve()} tidy plan --run {run} 查看，"
+                   f"再用 tidy run --run {run} --plan <PLAN> 整理它们。")
+        if send_terminal_text(address, info, message):
+            out(notified=address)
+            return
+        reason = "offline"
+    print(f"NOTIFY=skipped\t{reasons.get(reason, reasons['offline'])}")
+
+
+def cmd_tidy(a):
+    run = Path(a.run).resolve()
+    if a.tidy_cmd == "plan":
+        plan, _ = build_tidy_plan(run)
+        if a.json:
+            print(json.dumps(plan, ensure_ascii=False, indent=2))
+        else:
+            out(plan=plan["plan"], tidy=len(plan["tidy"]), keep=len(plan["keep"]),
+                unmerged=",".join(plan["unmerged"]) or "none")
+            for item in plan["tidy"]:
+                print(f"TIDY_CALL={item['call']}\t{item['kind']}\t{clean_line(item['title'])}")
+            for item in plan["keep"]:
+                print(f"KEEP_CALL={item['call']}\t{item['reason']}\t{item['text']}\t{clean_line(item['title'])}")
+        return
+    tidy_authority(run)
+    tidy_topic_hold(run)
+    plan, _ = build_tidy_plan(run)
+
+    def check_plan(plan):
+        if plan["plan"] != a.plan:
+            out(plan=plan["plan"])
+            fail("整理内容已变化，请重新预览", failure="PLAN_CHANGED", code=3)
+
+    check_plan(plan)
+    done, failures = [], []
+    with run_topic_guard(run, snapshot=True):
+        tidy_authority(run)
+        tidy_topic_hold(run)
+        plan, rows = build_tidy_plan(run)
+        check_plan(plan)
+        for call, row in rows.items():
+            try:
+                errors = tidy_call(run, row)
+            except (OSError, ValueError) as error:
+                errors = [f"call: {clean_line(error)}"]
+                current = current_call(run, row["meta"])
+                if current is not None:
+                    current["tidy_failed"] = errors
+                    try:
+                        save(run, current)
+                    except OSError as error:
+                        errors.append(f"meta: {clean_line(error)}")
+            if errors:
+                failures.extend((call, error) for error in errors)
+            else:
+                done.append(call)
+    out(tidied=len(done), tidied_calls=",".join(done) or "none", kept=len(plan["keep"]),
+        unmerged=",".join(plan["unmerged"]) or "none")
+    for call, error in failures:
+        print(f"FAILED={call}\t{error}")
+    tidy_notify(run, plan)
+    if failures:
+        out(tidy_partial=1)
+        sys.exit(3)
 
 
 def purge_membership(data, runs, topics):
@@ -7849,7 +8353,7 @@ def resume_run(a):
     sent, held, failed = [], list(c.get("held") or []), []
     for call in list(held):
         meta = load(run, call) if meta_path(run, call).exists() else None
-        if meta is not None:
+        if meta is not None and not is_tidied(meta):
             o = observe(meta)
             if o["state"] == "unknown":
                 failed.append(call)
@@ -7938,7 +8442,7 @@ def cmd_stop(a):
     for call in calls(run):
         meta = load(run, call)
         o = observe(meta)
-        if o["state"] == "live" or news_key(o) != meta.get("acked"):
+        if not is_tidied(meta) and (o["state"] == "live" or news_key(o) != meta.get("acked")):
             collect_one(run, meta, o)
             meta = load(run, call)
         if meta.get("open", True):  # collect may have frozen it already
@@ -8130,6 +8634,15 @@ def main():
     dl = sub.add_parser("delete")
     dl.add_argument("--run", required=True)
     dl.add_argument("--plan")
+    td = sub.add_parser("tidy")
+    tidy_commands = td.add_subparsers(dest="tidy_cmd", required=True)
+    for name in ("plan", "run"):
+        command = tidy_commands.add_parser(name)
+        command.add_argument("--run", required=True)
+        if name == "plan":
+            command.add_argument("--json", action="store_true")
+        else:
+            command.add_argument("--plan", required=True)
     pg = sub.add_parser("purge")
     purge_commands = pg.add_subparsers(dest="purge_cmd", required=True)
     for name in ("plan", "run", "request"):
@@ -8193,7 +8706,7 @@ def main():
         if not a.all and a.notes:
             p.error("--notes is for handoff --all")
     try:
-        {"owner-input": cmd_owner_input, "topic": cmd_topic, "purge": cmd_purge, "recover": cmd_recover, "adopt": cmd_adopt, "takeover": cmd_takeover, "release": cmd_release, "runs": cmd_runs, "delete": cmd_delete, "retire": cmd_retire, "ask": cmd_ask, "handoff": cmd_handoff, "handover": cmd_handover, "probe": cmd_probe, "snapshot": cmd_snapshot, "run": cmd_run, "send": cmd_send, "wait": cmd_wait, "collect": cmd_collect,
+        {"owner-input": cmd_owner_input, "topic": cmd_topic, "purge": cmd_purge, "tidy": cmd_tidy, "recover": cmd_recover, "adopt": cmd_adopt, "takeover": cmd_takeover, "release": cmd_release, "runs": cmd_runs, "delete": cmd_delete, "retire": cmd_retire, "ask": cmd_ask, "handoff": cmd_handoff, "handover": cmd_handover, "probe": cmd_probe, "snapshot": cmd_snapshot, "run": cmd_run, "send": cmd_send, "wait": cmd_wait, "collect": cmd_collect,
          "status": cmd_status, "diagnose": cmd_diagnose, "cleanup": cmd_cleanup, "freeze": cmd_freeze,
          "pause": cmd_pause, "resume": cmd_resume, "stop": cmd_stop}[a.cmd](a)
     except FileUnreadable as e:
