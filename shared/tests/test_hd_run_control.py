@@ -262,7 +262,7 @@ class CallContainment(RunFixture):
         (self.w.run_dir / "archived").write_text("1\n")
         self.hd.write_json(Path(meta["agent_dir"]) / "meta.json", dict(meta, call="other"))
         before, terminals = self.files(), self.w.hc_state()
-        result = self.w.hd("delete", "--run", str(self.w.run_dir))
+        result = self.w.hd("delete", "--run", str(self.w.run_dir), HC_TERMINAL_ID="")
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("INVALID_CALL", result.stdout)
         self.assertEqual(self.files(), before)

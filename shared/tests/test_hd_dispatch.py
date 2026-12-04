@@ -135,11 +135,11 @@ class Archive(unittest.TestCase):
     def test_delete_refuses_a_run_that_is_not_archived(self):
         w = Env()
         w.dispatch("a")
-        r = w.hd("delete", "--run", str(w.run_dir))
+        r = w.hd("delete", "--run", str(w.run_dir), HC_TERMINAL_ID="")
         self.assertIn("NOT_ARCHIVED", r.stdout)
         self.assertTrue(w.run_dir.exists())
 
-    def test_delete_removes_the_run_and_what_is_kept_of_it_but_not_code(self):
+    def test_delete_removes_the_archived_run_and_its_code_resources(self):
         w = Env()
         m = w.dispatch("a")
         report_dir = Path(m["report"]).parent
@@ -147,7 +147,7 @@ class Archive(unittest.TestCase):
         git = lambda *a: subprocess.run(["git", "-C", str(w.repo), *a], capture_output=True, text=True)
         git("update-ref", "refs/cc-dispatch/dev-x/a/r1", "HEAD")
         git("update-ref", "refs/cc-dispatch/dev-xy/a/r1", "HEAD")  # another run, a longer name
-        git("branch", "cc/dev-x/T1")
+        git("branch", "cc/x/T1")
         other = w.home / "hother"
         other.mkdir(parents=True)
         (w.home / ".panel-bg.json").write_text(json.dumps({"v": 4, "resolved": {f"claude|{w.run_dir}": "s1", "claude|/else": "s2"},
@@ -155,7 +155,10 @@ class Archive(unittest.TestCase):
         ledger = w.repo / ".cc-dispatch" / ".retro-reviewed.json"
         ledger.write_text(json.dumps({"dev-x": "retro-1", "dev-y": "retro-1"}))
         (w.run_dir / "archived").write_text("1\n")
-        r = w.hd("delete", "--run", str(w.run_dir))
+        w.patch(m["name"], status="done", turn=1)
+        r = w.hd("delete", "--run", str(w.run_dir), HC_TERMINAL_ID="",
+                 CC_HD_AGY_HOME=str(w.root / "agy"), CC_HD_CLAUDE_TMP=str(w.root / "claude-tmp"),
+                 CC_DISPATCH_REPOS=str(w.root / "registry" / "repos"))
         kv = w.kv(r)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual((kv["HELPERS"], kv["CLOSED"], kv["SNAPSHOTS"]), ("1", "1", "1"))
@@ -165,7 +168,7 @@ class Archive(unittest.TestCase):
         self.assertNotIn(m["name"], w.hc_state()["terminals"])
         refs = git("for-each-ref", "--format=%(refname)", "refs/cc-dispatch/").stdout.split()
         self.assertEqual(refs, ["refs/cc-dispatch/dev-xy/a/r1"])
-        self.assertEqual(git("branch", "--list", "cc/dev-x/T1").stdout.strip(), "cc/dev-x/T1")
+        self.assertEqual(git("branch", "--list", "cc/x/T1").stdout.strip(), "")
         bgc = json.loads((w.home / ".panel-bg.json").read_text())
         self.assertEqual((bgc["resolved"], bgc["packages"]), ({"claude|/else": "s2"}, {}))
         self.assertEqual(json.loads(ledger.read_text()), {"dev-y": "retro-1"})

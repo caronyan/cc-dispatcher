@@ -81,11 +81,11 @@ first: RUN= skill= state= main=live|gone|none(<agent>) helpers= cards= last= ope
 when its state.json says so ("finished": <epoch s>) or nothing is open: no paused / stopped / handoff state,
 no lost helper, no card left (merged, done or parked other than for the user), no helper at work.
 
-delete removes an archived run for good (the panel's Delete on an archived card): it closes helpers' terminals
-still open, removes their reports and progress notes ($CC_HD_HOME/<tag>), worktree snapshots
-(refs/cc-dispatch/<run>/*), the panel's cache entries and the retro ledger's entry, then the run folder.
-Worktrees, cc/<run>/* branches and Codex's / Claude Code's own session logs stay. NOT_ARCHIVED: archive first.
-Output DELETED=<run> HELPERS= CLOSED= REPORTS= SNAPSHOTS=.
+purge plan previews archived Topics and unbound archived runs without writing anything; purge run --plan ID
+removes the confirmed resources, including worktrees, branches and exclusive native sessions. Main sessions
+shared with other Topics/runs or still running in a terminal are kept. Only a user may execute deletion;
+agents use purge request to ask the user to confirm in the panel. delete --run and topic delete use the same
+planner and executor (an optional --plan checks the panel's preview). Partial failures can be retried.
 
 retire ends a run nobody will carry on (left handing off with no one adopting it, or its results already taken
 by another run): closes its helpers' open terminals (reports stay), restores control.json to the state before
@@ -175,8 +175,10 @@ RUN_CONTROL=paused (at its timeout) or RUN_CONTROL=stopped STOP_REPORT=<path>.
 """
 import argparse
 import contextlib
+import functools
 import contextvars
 import fcntl
+import hashlib
 import io
 import json
 import math
@@ -611,24 +613,24 @@ def interrupt(meta: dict) -> bool:
 CODEX_KEYS = (b'"token_count"', b'"function_call"', b'"custom_tool_call"', b'"local_shell_call"', b'"turn_context"')
 
 
-def codex_rollouts(meta: dict) -> list:
+def codex_rollouts(meta: dict, *, env=os.environ) -> list:
     import glob
     import sqlite3
     needle = str(Path(meta["agent_dir"]) / "task-")  # task-1.md, or task-<k>.md after a handover
     homes, seen, found = [], set(), []
-    for h in [os.environ.get("CODEX_HOME")] + sorted(glob.glob(os.path.expanduser("~/.codex*"))):
+    user_home = env.get("HOME") or str(Path.home())
+    for h in [env.get("CODEX_HOME")] + sorted(glob.glob(os.path.join(user_home, ".codex*"))):
         if h and os.path.isdir(h) and os.path.realpath(h) not in seen:
             seen.add(os.path.realpath(h))
             homes.append(h)
     for h in homes:
         for db in sorted(glob.glob(os.path.join(h, "state_*.sqlite"))):
             try:
-                con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1)
-                for (path,) in con.execute("select rollout_path from threads where instr(first_user_message, ?) > 0 "
-                                           "order by created_at", (needle,)):
-                    if path and path not in found:
-                        found.append(path)
-                con.close()
+                with contextlib.closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1)) as con:
+                    for (path,) in con.execute("select rollout_path from threads where instr(first_user_message, ?) > 0 "
+                                               "order by created_at", (needle,)):
+                        if path and path not in found:
+                            found.append(path)
             except sqlite3.Error:
                 pass
     return found
@@ -4532,7 +4534,7 @@ def outbox_add(repo, S, events):
 
 TOPIC_WRITER_COMMANDS = {
     "task-add", "task-edit", "task-rm", "backlog-add", "backlog-edit", "backlog-rm",
-    "request", "abandon", "pause", "resume", "stop", "archive", "unarchive", "delete",
+    "request", "abandon", "pause", "resume", "stop", "archive", "unarchive",
 }
 APPROVAL_OPS = (
     "task-add", "task-edit", "task-rm", "backlog-add", "backlog-edit", "backlog-rm",
@@ -5896,45 +5898,17 @@ def cmd_topic_unarchive(a):
 
 
 def cmd_topic_delete(a):
-    repo = topic_repo(a)
-    with topic_lock(repo, a.topic):
-        require_topic_writer(a, repo, a.topic)
-        data = load_topic(repo, a.topic)
-        if data.get("archived") is None:
-            fail(f"archive topic {a.topic} first", failure="NOT_ARCHIVED", code=3)
-        runs = topic_runs(repo, data)
-        reasons = []
-        for run in runs:
-            if not run.exists():
-                continue
-            if not run.is_dir() or not ((run / "agents").is_dir() or (run / "state.json").exists()):
-                reasons.append(f"{run.name}: invalid run folder")
-            if not (run / "archived").exists():
-                reasons.append(f"{run.name}: not archived")
-            state = control(run)["state"]
-            if state in ("paused", "stopping", "handoff"):
-                reasons.append(f"{run.name}: {state}")
-            for call in calls(run):
-                meta = load(run, call)
-                if not meta.get("open"):
-                    continue
-                seen = observe(meta)
-                if seen["state"] == "live" and seen["status"] == "working":
-                    reasons.append(f"{run.name}/{call}: HELPERS_AT_WORK")
-        if reasons:
-            fail("cannot delete: " + "; ".join(reasons), failure="DELETE_BLOCKED", code=3)
-        if data.get("deleting") is None:
-            data["deleting"] = time.time()
-        save_topic(repo, a.topic, data)
-        close_topic_messages(repo, a.topic, data)
-        for tid in data["tasks"]:
-            queue_task_notices(repo, a.topic, data, tid, "deleted")
-        for run in runs:
-            if run.exists():
-                cmd_delete(argparse.Namespace(run=str(run)))
-        shutil.rmtree(topic_dir(repo, a.topic))
-    flush_outbox(repo, only=a.topic)
-    out(deleted=a.topic, runs=len(runs))
+    require_purge_user()
+    repo = purge_current_repo(getattr(a, "repo", None))
+    path = topic_dir(repo, a.topic) / "topic.json"
+    data = read_json_strict(path, {})
+    if not data:
+        fail(f"topic not found: {a.topic}", failure="TOPIC_NOT_FOUND", code=3)
+    if data.get("archived") is None:
+        fail(f"archive topic {a.topic} first", failure="NOT_ARCHIVED", code=3)
+    result = execute_purge(argparse.Namespace(repo=[str(repo)], topic=[a.topic], run=[],
+                                             plan=getattr(a, "plan", None)))
+    out(deleted=a.topic, runs=result["runs"])
 
 
 def topic_pending_requests(data, backlog):
@@ -6492,6 +6466,8 @@ def cmd_topic_deliver(a):
 
 
 def cmd_topic(a):
+    if a.topic_cmd == "delete":
+        require_purge_user()
     handlers = {"init": cmd_topic_init, "request": cmd_topic_request, "start": cmd_topic_start,
                 "finish": cmd_topic_finish, "abandon": cmd_topic_abandon, "list": cmd_topic_list,
                 "takeover": cmd_topic_takeover, "notes": cmd_topic_notes,
@@ -6513,7 +6489,7 @@ def cmd_topic(a):
         repo = topic_repo(a)
         require_topic_writer(a, repo, a.topic)
     guard = (approval_decision_lock(topic_repo(a), a.topic)
-             if a.topic_cmd in ("archive", "unarchive", "delete") else contextlib.nullcontext())
+             if a.topic_cmd in ("archive", "unarchive") else contextlib.nullcontext())
     with guard:
         handler(a)
 
@@ -6542,6 +6518,8 @@ def register_topic_parser(sub):
             c.add_argument("--owner")
         elif name == "export":
             c.add_argument("--out", required=True)
+        elif name == "delete":
+            c.add_argument("--plan")
         elif name == "import":
             c.add_argument("--file", required=True)
         elif name in ("task-add", "task-edit"):
@@ -6934,60 +6912,779 @@ def drop_cache_keys(path: Path, drop):
     tmp.replace(path)
 
 
-def cmd_delete(a):
-    """Delete an archived run and what this script and the panel keep of it: its helpers' terminals (still
-    open ones), reports and progress notes ($CC_HD_HOME/<tag>), worktree snapshots (refs/cc-dispatch/<run>/*),
-    the panel's cache entries, the retro ledger's entry, then the run folder itself (meta.json, events,
-    screens, tasks, control, asks, handoff packages). Code is not touched: worktrees and cc/<run>/* branches
-    stay, and so do Codex's and Claude Code's own session logs."""
-    run = Path(a.run).resolve()
-    if not run.is_dir() or run.parent.name != ".cc-dispatch" or not ((run / "agents").is_dir() or (run / "state.json").exists()):
-        fail(f"NO_RUN: {run} is not a cc-dispatch run folder (<repo>/.cc-dispatch/<run>)", code=2)
-    if not (run / "archived").exists():
-        fail(f"NOT_ARCHIVED: archive {run.name} first; only an archived run is deleted", code=2)
-    state = control(run)["state"]
-    if state in ("paused", "stopping", "handoff"):
-        fail(f"RUN_BUSY: {run.name} is {state}", code=2)
-    repo = run.parent.parent
-    metas = []
-    for c in calls(run):
+def purge_lib():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("hd_purge", Path(__file__).with_name("hd_purge.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def require_purge_user():
+    if os.environ.get("HC_TERMINAL_ID"):
+        fail("only a user can delete archived work; use purge request", failure="USER_ONLY", code=3)
+
+
+def purge_git(repo, *args, env=None):
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
+                          env=env or dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
+
+
+def purge_current_repo(folder=None):
+    top = purge_git(folder or ".", "rev-parse", "--show-toplevel")
+    return Path(top.stdout.strip() if top.returncode == 0 else folder or ".").resolve()
+
+
+def purge_known_repos(repos):
+    known = set(map(Path, repos))
+    known.add(purge_current_repo())
+    if REPOS.exists():
+        known.update(Path(line).expanduser().resolve() for line in REPOS.read_text().splitlines() if line.strip())
+    return sorted(known)
+
+
+def purge_scope(a):
+    repos = sorted({purge_current_repo(folder) for folder in a.repo or []})
+    explicit_runs = [Path(path).expanduser().absolute() for path in getattr(a, "run", []) or []]
+    if not repos:
+        repos = (sorted({path.parent.parent.resolve() for path in explicit_runs})
+                 if explicit_runs and not getattr(a, "topic", None) else purge_known_repos([]))
+    return repos, explicit_runs
+
+
+def purge_branch_merged(lib, repo, branch, base):
+    # merge-tree --write-tree may create objects. Put those in a disposable object database for a read-only plan.
+    objects = purge_git(repo, "rev-parse", "--git-path", "objects")
+    if objects.returncode:
+        return False
+    path = Path(objects.stdout.strip())
+    if not path.is_absolute():
+        path = repo / path
+    with tempfile.TemporaryDirectory(prefix="hd-purge-plan-") as temporary:
+        changed = {"GIT_OBJECT_DIRECTORY": temporary,
+                   "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(path.resolve()) + (
+                       os.pathsep + os.environ["GIT_ALTERNATE_OBJECT_DIRECTORIES"]
+                       if os.environ.get("GIT_ALTERNATE_OBJECT_DIRECTORIES") else "")}
+        previous = {key: os.environ.get(key) for key in changed}
         try:
-            metas.append(load(run, c))
-        except (OSError, ValueError):
-            pass
-    closed = 0
-    for meta in metas:
-        if meta.get("open") and observe(meta)["state"] != "gone":
-            hc("kill", meta.get("address") or meta["name"])
-            hc("rm", meta.get("address") or meta["name"])
-            closed += 1
-    # Reports: $CC_HD_HOME/<tag>/<call>/ (only ever below HOME).
-    tags = {(run / "agents" / "tag").read_text().strip()} if (run / "agents" / "tag").exists() else set()
-    tags |= {Path(m["report"]).parent.parent.name for m in metas if m.get("report")}
-    home = HOME.resolve()
-    for tag in tags:
-        d = (HOME / tag).resolve()
-        if tag and d.parent == home and d.is_dir():
-            shutil.rmtree(d, ignore_errors=True)
-    # Worktree snapshots.
-    refs = subprocess.run(["git", "-C", str(repo), "for-each-ref", "--format=%(refname)", f"refs/cc-dispatch/{run.name}/"],
-                          capture_output=True, text=True).stdout.split()
-    for ref in refs:
-        subprocess.run(["git", "-C", str(repo), "update-ref", "-d", ref], capture_output=True)
-    # The panel's caches: helpers' session logs (spend), the run's main-agent lookups and handoff packages.
-    rollouts = {p for m in metas for p in (m.get("rollouts") or [])}
-    drop_cache_keys(HOME / ".panel-stats.json", lambda _s, k: k in rollouts)
-    drop_cache_keys(HOME / ".panel-bg.json", lambda s, k: (s in ("resolved", "missed") and k.endswith("|" + str(run)))
-                    or (s == "packages" and k.startswith(str(run) + os.sep)))
-    ledger = repo / ".cc-dispatch" / ".retro-reviewed.json"
+            os.environ.update(changed)
+            return lib.branch_merged(repo, branch, base)
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+
+def purge_terminal(terminal):
     try:
-        led = json.loads(ledger.read_text())
-        if isinstance(led, dict) and led.pop(run.name, None) is not None:
-            ledger.write_text(json.dumps(led, ensure_ascii=False, indent=1))
+        return hc_json("get", terminal, observation=True)
     except (OSError, ValueError):
+        return None
+
+
+@contextmanager
+def purge_preview_homes():
+    """SQLite mode=ro can create WAL sidecars. Read copies and map their session paths back to the originals."""
+    candidates = [Path(os.environ["CODEX_HOME"])] if os.environ.get("CODEX_HOME") else []
+    candidates += sorted(Path.home().glob(".codex*"))
+    homes, seen = [], set()
+    for home in candidates:
+        if home.is_dir() and home.resolve() not in seen:
+            seen.add(home.resolve())
+            homes.append(home.absolute())
+    with tempfile.TemporaryDirectory(prefix="hd-purge-native-") as temporary:
+        user = Path(temporary) / "user"
+        user.mkdir()
+        mapping = {}
+        for index, home in enumerate(homes):
+            proxy = user / f".codex-{index}"
+            proxy.mkdir()
+            mapping[proxy] = home
+            for name in ("sessions", "archived_sessions", "session_index.jsonl"):
+                source = home / name
+                if source.exists():
+                    (proxy / name).symlink_to(source, target_is_directory=source.is_dir())
+            for db in sorted(home.glob("state_*.sqlite")):
+                for source in (db, Path(str(db) + "-wal"), Path(str(db) + "-shm")):
+                    try:
+                        shutil.copyfile(source, proxy / source.name)
+                    except FileNotFoundError:
+                        if source == db:
+                            raise
+        env = dict(os.environ, HOME=str(user))
+        env.pop("CODEX_HOME", None)
+        yield env, mapping
+
+
+def purge_original_path(path, mapping):
+    path = Path(path)
+    for proxy, home in mapping.items():
+        if path.is_relative_to(proxy):
+            return str(home / path.relative_to(proxy))
+    return str(path)
+
+
+def purge_metas(run):
+    captured = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(captured):
+            return [load(run, call) for call in calls(run)]
+    except SystemExit:
+        raise ValueError(captured.getvalue().splitlines()[0]) from None
+
+
+def purge_main_refs(folder, data=None):
+    """Main identities from Topic records, helper metadata, saved retries and dispatcher packages."""
+    refs = []
+    if data is not None:
+        refs += [data.get("owner") or {}, *data.get("tasks", {}).values()]
+    else:
+        for meta in purge_metas(folder):
+            refs.append({"agent": meta.get("dispatcher_agent") or ("claude" if meta.get("claude_cwd") else None),
+                         "session": meta.get("session"), "terminal": meta.get("parent")})
+            refs += meta.get("mains") or []
+        for path in sorted((folder / "handoff").glob("*/handoff.json")):
+            refs.append(read_json_strict(path, {}).get("from") or {})
+    for session in read_json_strict(folder / ".purge.json", {}).get("sessions", []):
+        if session.get("role") == "main":
+            for terminal in session.get("terminals") or [None]:
+                refs.append({"agent": session["agent"], "session": session["id"], "terminal": terminal})
+    return refs
+
+
+def purge_rollout_id(path):
+    name = Path(path).name
+    uuid = re.search(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", name)
+    if uuid:
+        return uuid.group()
+    try:
+        with Path(path).open() as stream:
+            first = json.loads(stream.readline())
+        if first.get("type") == "session_meta":
+            return (first.get("payload") or {}).get("id")
+    except (OSError, ValueError, UnicodeError):
         pass
-    shutil.rmtree(run)
-    out(deleted=run, helpers=len(metas), closed=closed, reports=len(tags), snapshots=len(refs))
+    return None
+
+
+@functools.lru_cache(maxsize=None)
+def purge_agy_index():
+    """Agent folders each Antigravity conversation's task prompt came from, reading every database once per plan."""
+    index = {}
+    for db in sorted((AGY_HOME / "conversations").glob("*.db")):
+        dirs = set()
+        for path in (db, Path(str(db) + "-wal")):
+            try:
+                data = path.read_bytes()
+            except OSError:
+                continue
+            dirs.update(m.decode("utf-8", "replace") for m in re.findall(rb"(/[^\x00\s\"'<>]+?/agents/[^/\x00\s\"'<>]+)/task-", data))
+        index[db.stem] = dirs
+    return index
+
+
+def purge_helper_refs(run, metas, native_env):
+    import sqlite3
+    refs = []
+    for meta in metas:
+        agent = main_key(meta.get("agent") or "codex")
+        refs += [{"agent": "claude", "session": sid} for sid in meta.get("claude_sessions") or []]
+        refs.append({"agent": agent, "session": meta.get("agent_session")})
+        rounds = {}
+        rollouts = list(meta.get("rollouts") or []) + codex_rollouts(meta, env=native_env)
+        for path in sorted(Path(meta["agent_dir"]).glob("handoff/r*/handoff.json")):
+            package = read_json_strict(path, {})
+            frm = package.get("from") or {}
+            rounds[package.get("round")] = main_key(frm.get("agent"))
+            refs.append(frm)
+            rollouts += frm.get("rollouts") or []
+        for recovered in meta.get("recovered") or []:
+            refs.append({"agent": rounds.get(recovered.get("round")) or agent,
+                         "session": recovered.get("session")})
+        refs += [{"agent": "codex", "session": purge_rollout_id(path)} for path in rollouts]
+        homes = {path.resolve() for path in Path(native_env["HOME"]).glob(".codex*") if path.is_dir()}
+        for home in sorted(homes):
+            for db in sorted(home.glob("state_*.sqlite")):
+                try:
+                    with contextlib.closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+                        refs += [{"agent": "codex", "session": sid} for sid, in con.execute(
+                            "SELECT id FROM threads WHERE instr(first_user_message, ?) > 0",
+                            (str(Path(meta["agent_dir"]) / "task-"),))]
+                except sqlite3.Error:
+                    pass
+        agent_dir = str(Path(meta["agent_dir"]))
+        refs += [{"agent": "agy", "session": stem} for stem, dirs in purge_agy_index().items() if agent_dir in dirs]
+    for session in read_json_strict(run / ".purge.json", {}).get("sessions", []):
+        if session.get("role") == "helper":
+            refs.append({"agent": session["agent"], "session": session["id"]})
+    return refs
+
+
+def purge_worktrees(repo, state, metas):
+    prefix = repo.parent / ".cc-dispatch-wt" / repo.name
+    target = (state.get("target") or {}).get("path") if isinstance(state.get("target"), dict) else None
+    protected = {repo, Path(target).resolve() if target else repo}
+    candidates = [meta.get("dir") for meta in metas]
+    for field in ("tasks", "shards"):
+        candidates += [entry.get("worktree") for entry in (state.get(field) or {}).values()
+                       if isinstance(entry, dict)]
+    if state.get("wt_root"):
+        candidates.append(str(Path(state["wt_root"]) / "integration"))
+    registered = {Path(line.removeprefix("worktree ")).resolve() for line in
+                  purge_git(repo, "worktree", "list", "--porcelain").stdout.splitlines()
+                  if line.startswith("worktree ")}
+    found = set()
+    for candidate in candidates:
+        if not candidate:
+            continue
+        path = Path(candidate).absolute()
+        resolved = path.resolve()
+        if (not path.is_symlink() and resolved.is_relative_to(prefix.resolve())
+                and resolved != prefix.resolve() and resolved not in protected
+                and (resolved.exists() or resolved in registered)):
+            found.add(str(resolved))
+    return sorted(found)
+
+
+def purge_branches(repo, run, state):
+    name = state.get("run") or re.sub(r"^(?:dev|test|fix|review|research|retro|probe)-", "", run.name)
+    wanted = {state.get("branch"), state.get("integration")}
+    for field in ("tasks", "shards"):
+        wanted.update(entry.get("branch") for entry in (state.get(field) or {}).values()
+                      if isinstance(entry, dict))
+    wanted = {value.removeprefix("refs/heads/") for value in wanted if isinstance(value, str)}
+    wanted.discard(state.get("base_branch"))
+    existing = purge_git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/").stdout.splitlines()
+    return sorted(branch for branch in existing if branch != state.get("base_branch")
+                  and (branch.startswith(f"cc/{name}/") or branch in wanted))
+
+
+def purge_membership(data, runs, topics):
+    names = {Path(entry["run"] if isinstance(entry, dict) else entry).name for entry in data.get("runs", [])}
+    tids = set(data.get("topics") or [])
+    return bool(names & runs or tids & topics), names <= runs and tids <= topics
+
+
+def build_purge_plan(a):
+    """Only read here: no remember_repo, Topic/run locks, binding repair or persistent plan file."""
+    with purge_preview_homes() as (native_env, native_paths):
+        return _build_purge_plan(a, native_env, native_paths)
+
+
+def _build_purge_plan(a, native_env, native_paths):
+    lib = purge_lib()
+    repos, explicit_runs = purge_scope(a)
+    tids = set(getattr(a, "topic", []) or [])
+    plan = {"repos": list(map(str, repos)), "topics": [], "runs": [], "worktrees": [], "branches": [],
+            "sessions": {"delete": [], "keep": []}, "temp": [], "batches": {"delete": [], "trim": []},
+            "blocked": []}
+    inventory = {"topics": {}, "runs": {}, "sessions": {}, "worktrees": {}, "branches": {}, "temp": {},
+                 "batches": {}, "stops": {}, "repos": repos}
+    selected_topics, selected_runs, found_topics = set(), {}, set()
+    bindings = {}
+    for repo in repos:
+        for path in sorted((repo / ".cc-dispatch" / "topics").glob("*/topic.json")):
+            data = read_json_strict(path, {})
+            tid = path.parent.name
+            for task in data.get("tasks", {}).values():
+                if task.get("run"):
+                    bindings[(repo, task["run"])] = tid
+            if tid in tids or not tids and not explicit_runs and data.get("archived") is not None:
+                found_topics.add(tid)
+                if path.parent.resolve() != repo / ".cc-dispatch" / "topics" / tid:
+                    plan["blocked"].append(f"{tid}: invalid Topic folder")
+                    continue
+                source = ("topic", str(repo), tid)
+                inventory["topics"][source] = data
+                selected_topics.add((repo, tid))
+                plan["topics"].append({"repo": str(repo), "id": tid, "title": data.get("title", tid)})
+                if data.get("archived") is None:
+                    plan["blocked"].append(f"{tid}: NOT_ARCHIVED")
+                for field in ("paused_at", "stopping_at"):
+                    if data.get(field) is not None:
+                        plan["blocked"].append(f"{tid}: {field}")
+                for task in data.get("tasks", {}).values():
+                    name = task.get("run")
+                    if not name:
+                        continue
+                    if not isinstance(name, str) or name in (".", "..") or Path(name).name != name:
+                        plan["blocked"].append(f"{tid}: invalid run folder {name!r}")
+                        continue
+                    selected_runs[(repo, name)] = repo / ".cc-dispatch" / name
+        if not tids and not explicit_runs:
+            for run in sorted((repo / ".cc-dispatch").glob("*/")):
+                if (run / "archived").exists() and (repo, run.name) not in bindings:
+                    selected_runs[(repo, run.name)] = run
+    for tid in sorted(tids - found_topics):
+        plan["blocked"].append(f"{tid}: TOPIC_NOT_FOUND")
+    for run in explicit_runs:
+        repo = run.parent.parent.resolve()
+        if repo not in repos or run.parent.name != ".cc-dispatch":
+            plan["blocked"].append(f"{run}: invalid run folder")
+            continue
+        selected_runs[(repo, run.name)] = run
+
+    def add_session(ref, role, sources, files=()):
+        agent, sid = main_key(ref.get("agent")), ref.get("session", ref.get("id"))
+        if not agent or not sid:
+            return
+        if not isinstance(sid, str) or sid in (".", "..") or any(c in sid for c in ("/", "\\", "\0")):
+            plan["blocked"].append(f"{agent}: invalid session id")
+            return
+        item = inventory["sessions"].setdefault((agent, sid), {
+            "agent": agent, "id": sid, "role": role, "terminals": set(), "sources": set(), "files": set()})
+        if role == "helper":
+            item["role"] = role
+        item["sources"].update(sources)
+        if ref.get("terminal"):
+            item["terminals"].add(ref["terminal"])
+        item["files"].update(str(Path(path)) for path in files if Path(path).exists() or Path(path).is_symlink())
+
+    def add_resources(section, values, source):
+        for value in values:
+            inventory[section].setdefault(value, set()).add(source)
+
+    for source, data in inventory["topics"].items():
+        folder = topic_dir(Path(source[1]), source[2])
+        for ref in purge_main_refs(folder, data):
+            add_session(ref, "main", [source])
+        for saved in read_json_strict(folder / ".purge.json", {}).get("sessions", []):
+            add_session(saved, saved["role"], [source], saved.get("files", []))
+    for (repo, name), path in sorted(selected_runs.items()):
+        source = ("run", str(repo), name)
+        plan["runs"].append({"repo": str(repo), "run": name, "topic": bindings.get((repo, name))})
+        if not path.exists() and (repo, bindings.get((repo, name))) in selected_topics:
+            continue  # A previous partial delete may already have removed this bound run.
+        if (path.resolve() != repo / ".cc-dispatch" / name or not path.is_dir()
+                or not ((path / "agents").is_dir() or (path / "state.json").is_file())):
+            plan["blocked"].append(f"{path}: invalid run folder")
+            continue
+        if not (path / "archived").exists():
+            plan["blocked"].append(f"{name}: not archived")
+        try:
+            state = read_json_strict(path / "state.json", {})
+            ctl = read_json_strict(path / "control.json", {})
+            if ctl.get("state") in ("paused", "stopping", "handoff"):
+                plan["blocked"].append(f"{name}: {ctl['state']}")
+            metas = purge_metas(path)
+            inventory["runs"][source] = {"path": path, "state": state, "metas": metas}
+            for meta in metas:
+                if meta.get("name"):
+                    seen = purge_terminal(meta["name"])
+                    if seen and seen["state"] == "live":
+                        status = (seen.get("status") or {}).get("state")
+                        if (status == "working" or status == "blocked" and meta.get("agent") == "agy"
+                                and time.time() * 1000 - (seen.get("status_ms") or 0) < AGY_BLOCK_GRACE * 1000):
+                            plan["blocked"].append(f"{name}/{meta['call']}: HELPERS_AT_WORK")
+            for ref in purge_main_refs(path):
+                add_session(ref, "main", [source])
+            bound = bindings.get((repo, name))
+            if bound:
+                topic_data = read_json_strict(topic_dir(repo, bound) / "topic.json", {})
+                refs = [topic_data.get("owner") or {}]
+                refs.extend(task for task in topic_data.get("tasks", {}).values() if task.get("run") == name)
+                for ref in refs:
+                    add_session(ref, "main", [source])
+            for ref in purge_helper_refs(path, metas, native_env):
+                add_session(ref, "helper", [source])
+            for saved in read_json_strict(path / ".purge.json", {}).get("sessions", []):
+                add_session(saved, saved["role"], [source], saved.get("files", []))
+            add_resources("worktrees", purge_worktrees(repo, state, metas), source)
+            for branch in purge_branches(repo, path, state):
+                add_resources("branches", [(str(repo), branch)], source)
+            tags = {Path(meta["report"]).parent.parent.name for meta in metas if meta.get("report")}
+            if (path / "agents" / "tag").exists():
+                tags.add((path / "agents" / "tag").read_text().strip())
+            add_resources("temp", [str(HOME / tag) for tag in sorted(tags) if tag
+                                  and (HOME / tag).resolve().parent == HOME.resolve()
+                                  and (HOME / tag).is_dir()], source)
+        except (OSError, ValueError) as error:
+            plan["blocked"].append(f"{name}: {clean_line(error)}")
+
+    shared, uncertain = {}, []
+    for repo in purge_known_repos(repos):
+        for path in sorted((repo / ".cc-dispatch" / "topics").glob("*/topic.json")):
+            if (repo, path.parent.name) in selected_topics:
+                continue
+            try:
+                data = read_json_strict(path, {})
+                for ref in purge_main_refs(path.parent, data):
+                    shared[(main_key(ref.get("agent")), ref.get("session"))] = data.get("title") or path.parent.name
+            except (OSError, ValueError):
+                uncertain.append(str(path))
+        for run in sorted((repo / ".cc-dispatch").glob("*/")):
+            if (repo, run.name) in selected_runs or not (
+                    (run / "agents").is_dir() or (run / "state.json").exists()):
+                continue
+            try:
+                for ref in purge_main_refs(run):
+                    shared[(main_key(ref.get("agent")), ref.get("session"))] = run.name
+            except (OSError, ValueError):
+                uncertain.append(str(run))
+        runs = {name for root, name in selected_runs if root == repo}
+        topics = {tid for root, tid in selected_topics if root == repo}
+        for path in sorted((repo / ".cc-dispatch" / "handoffs").glob("*/batch.json")):
+            data = read_json_strict(path, {})
+            touched, whole = purge_membership(data, runs, topics)
+            if touched:
+                member_runs = {entry["run"] for entry in data.get("runs", [])} & runs
+                member_topics = set(data.get("topics") or []) & topics
+                member_topics.update(bindings[(repo, name)] for name in member_runs
+                                     if bindings.get((repo, name)) in topics)
+                sources = {("run", str(repo), name) for name in member_runs}
+                sources.update(("topic", str(repo), tid) for tid in member_topics)
+                add_session(data.get("from") or {}, "main", sources)
+                inventory["batches"][str(path.parent)] = (data, whole, runs, topics, sources)
+                plan["batches"]["delete" if whole else "trim"].append(str(path.parent))
+            if not whole:
+                frm = data.get("from") or {}
+                shared[(main_key(frm.get("agent")), frm.get("session"))] = path.parent.name
+        stops = read_json_strict(old_stops_path(repo), [])
+        remaining = [record for record in stops if not all(purge_membership(record, runs, topics))]
+        if remaining != stops:
+            inventory["stops"][repo] = remaining
+    for key, session in sorted(inventory["sessions"].items()):
+        reason = None
+        if session["role"] == "main":
+            if key in shared:
+                reason = f"也在 {shared[key]} 上工作过"
+            elif uncertain:
+                reason = "无法确认其他 Topic 或运行的会话"
+            else:
+                for terminal in sorted(session["terminals"]):
+                    info = purge_terminal(terminal)
+                    presence = main_presence(info)
+                    if presence != "absent":
+                        reason = f"终端 {terminal} 还开着" if presence == "live" else "无法确认终端已关闭"
+                        break
+        if reason:
+            plan["sessions"]["keep"].append({"agent": key[0], "id": key[1], "reason": reason})
+        else:
+            files = (lib.session_files(*key, env=native_env) if key[0] == "codex" else lib.session_files(*key))
+            session["files"].update(purge_original_path(path, native_paths) for path in files)
+            plan["sessions"]["delete"].append({
+                "agent": key[0], "id": key[1], "role": session["role"], "files": sorted(session["files"])})
+    plan["worktrees"] = sorted(inventory["worktrees"])
+    plan["temp"] = sorted(inventory["temp"])
+    for (repo, branch), sources in sorted(inventory["branches"].items()):
+        state = inventory["runs"][sorted(sources)[0]]["state"]
+        base = state.get("base_branch") or purge_git(repo, "symbolic-ref", "--short", "HEAD").stdout.strip()
+        plan["branches"].append({"repo": repo, "branch": branch,
+                                 "merged": purge_branch_merged(lib, Path(repo), branch, base)})
+    plan["blocked"] = sorted(set(plan["blocked"]))
+    for section in ("delete", "trim"):
+        plan["batches"][section].sort()
+    plan["plan"] = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":"),
+                                             ensure_ascii=False).encode()).hexdigest()[:16]
+    return plan, inventory
+
+
+def purge_remove(path):
+    path = Path(path)
+    if path.is_symlink() or path.is_file():
+        path.unlink(missing_ok=True)
+    elif path.exists():
+        shutil.rmtree(path)
+
+
+def purge_retry_manifest(sessions, source):
+    return {"sessions": [{key: sorted(value) if isinstance(value, set) else value
+                          for key, value in item.items() if key != "sources"}
+                         for item in sessions.values() if source in item["sources"]]}
+
+
+def execute_purge(a):
+    require_purge_user()
+    plan, inv = build_purge_plan(a)
+    expected = getattr(a, "plan", None) or plan["plan"]
+
+    def check(current):
+        if current["plan"] != expected:
+            out(plan=current["plan"])
+            fail("purge contents changed; preview again", failure="PLAN_CHANGED", code=3)
+        if current["blocked"]:
+            fail("cannot delete: " + "; ".join(current["blocked"]), failure="DELETE_BLOCKED", code=3)
+
+    check(plan)
+    failures, failed_sources = [], set()
+    counts = dict(topics=0, runs=len(plan["runs"]), deleted_runs=0, worktrees=0, branches=0, sessions=0,
+                  helpers=sum(len(row["metas"]) for row in inv["runs"].values()), closed=0,
+                  reports=0, snapshots=0)
+
+    def failed(category, path, error, sources):
+        failures.append((category, str(path), clean_line(error)))
+        failed_sources.update(sources)
+
+    def attempt(category, path, sources, operation):
+        try:
+            operation()
+            return True
+        except (OSError, ValueError) as error:
+            failed(category, path, error, sources)
+            return False
+
+    def git_change(repo, *args):
+        result = purge_git(repo, *args)
+        if result.returncode:
+            raise OSError((result.stderr or result.stdout).strip())
+
+    with contextlib.ExitStack() as batch_locks:
+        active_repos = {Path(row["repo"]) for row in plan["topics"] + plan["runs"]}
+        for repo in sorted(active_repos):
+            batch_locks.enter_context(batches_lock(repo))
+        with contextlib.ExitStack() as resource_locks:
+            lock_topics = {(Path(source[1]), source[2]) for source in inv["topics"]}
+            lock_topics.update((Path(row["repo"]), row["topic"]) for row in plan["runs"] if row["topic"])
+            for repo, tid in sorted(lock_topics):
+                resource_locks.enter_context(approval_decision_lock(repo, tid))
+            for repo, tid in sorted(lock_topics):
+                resource_locks.enter_context(topic_lock(repo, tid))
+            for source, row in sorted(inv["runs"].items()):
+                resource_locks.enter_context(run_lock(row["path"]))
+            current, inv = build_purge_plan(a)
+            check(current)
+            for source, data in inv["topics"].items():
+                folder = topic_dir(Path(source[1]), source[2])
+                if data.get("deleting") is None:
+                    data["deleting"] = time.time()
+
+                def prepare_topic():
+                    save_topic(Path(source[1]), source[2], data)
+                    write_json(folder / ".purge.json", purge_retry_manifest(inv["sessions"], source))
+                    close_topic_messages(Path(source[1]), source[2], data)
+                    for tid in data["tasks"]:
+                        queue_task_notices(Path(source[1]), source[2], data, tid, "deleted")
+                attempt("TOPIC", source[2], [source], prepare_topic)
+            for source, row in inv["runs"].items():
+                attempt("RUN", row["path"], [source], lambda: write_json(
+                    row["path"] / ".purge.json", purge_retry_manifest(inv["sessions"], source)))
+            if failures:
+                for category, path, reason in failures:
+                    print(f"FAILED={category}\t{path}\t{reason}")
+                fail("cannot save purge retry state", failure="PURGE_PARTIAL", code=3)
+            closed_terminals = set()
+
+            def close(terminal, sources):
+                if terminal in closed_terminals:
+                    return
+                try:
+                    info = purge_terminal(terminal)
+                    if info and info.get("state") == "gone":
+                        closed_terminals.add(terminal)
+                        return
+                    if not close_terminal({"name": terminal}):
+                        raise OSError("cannot close terminal")
+                    after = purge_terminal(terminal)
+                    if not after or after.get("state") != "gone":
+                        raise OSError("cannot confirm terminal was removed")
+                    closed_terminals.add(terminal)
+                    counts["closed"] += 1
+                except (OSError, ValueError) as error:
+                    failed("TERMINAL", terminal, error, sources)
+
+            for source, row in inv["runs"].items():
+                for meta in row["metas"]:
+                    terminal = meta.get("address") or meta.get("name")
+                    if terminal:
+                        close(terminal, [source])
+            protected_targets = {
+                Path(row["state"]["target"]["path"]).resolve() for row in inv["runs"].values()
+                if isinstance(row["state"].get("target"), dict) and row["state"]["target"].get("path")}
+            for path, sources in inv["worktrees"].items():
+                repo = Path(sorted(sources)[0][1])
+                if attempt("WORKTREE", path, sources,
+                           lambda: git_change(repo, "worktree", "remove", "--force", path)):
+                    counts["worktrees"] += 1
+                    parent = Path(path).parent
+                    prefix = repo.parent / ".cc-dispatch-wt" / repo.name
+                    while parent.is_relative_to(prefix) and parent not in protected_targets:
+                        try:
+                            parent.rmdir()
+                        except OSError:
+                            break
+                        parent = parent.parent
+            for (repo, branch), sources in inv["branches"].items():
+                if attempt("BRANCH", branch, sources, lambda: git_change(repo, "branch", "-D", "--", branch)):
+                    counts["branches"] += 1
+            for path, sources in inv["temp"].items():
+                if attempt("TEMP", path, sources, lambda: purge_remove(path)):
+                    counts["reports"] += 1
+            for path, (data, whole, runs, topics, sources) in inv["batches"].items():
+                if whole:
+                    attempt("BATCH", path, sources, lambda: purge_remove(path))
+                else:
+                    data["runs"] = [entry for entry in data["runs"] if entry["run"] not in runs]
+                    data["topics"] = [tid for tid in data["topics"] if tid not in topics]
+                    attempt("BATCH", path, sources, lambda: write_json(Path(path) / "batch.json", data))
+            for repo, records in inv["stops"].items():
+                sources = {source for section in ("topics", "runs") for source in inv[section]
+                           if source[1] == str(repo)}
+
+                def trim_stops():
+                    with file_lock(old_stops_path(repo).with_name(".stops.lock")):
+                        write_json(old_stops_path(repo), records)
+                attempt("STOPS", old_stops_path(repo), sources, trim_stops)
+            lib, removed_files = purge_lib(), set()
+            for item in plan["sessions"]["delete"]:
+                session = inv["sessions"][(item["agent"], item["id"])]
+                sources = session["sources"]
+                for terminal in sorted(session["terminals"]):
+                    close(terminal, sources)
+                try:
+                    result = lib.delete_session(item["agent"], item["id"])
+                    bad_paths = {path for path, _ in result["failed"]}
+                    for path, reason in result["failed"]:
+                        failed("SESSION", path, reason, sources)
+                    # A database row may have gone in a previous attempt while its arbitrary rollout path
+                    # failed. Keep that original file list until the owning run/Topic can be removed.
+                    for path in item["files"]:
+                        if path in bad_paths or item["agent"] == "codex" and Path(path).name == "session_index.jsonl":
+                            continue
+                        attempt("SESSION", path, sources, lambda: purge_remove(path))
+                    removed_files.update(path for path in item["files"]
+                                         if not Path(path).exists() and not Path(path).is_symlink())
+                    if not result["failed"]:
+                        counts["sessions"] += 1
+                except (OSError, ValueError) as error:
+                    failed("SESSION", f"{item['agent']}:{item['id']}", error, sources)
+            run_paths = [str(row["path"]) for row in inv["runs"].values()]
+            all_sources = set(inv["runs"]) | set(inv["topics"])
+            for cache in (HOME / ".panel-stats.json", HOME / ".panel-bg.json"):
+                attempt("CACHE", cache, all_sources, lambda: drop_cache_keys(
+                    cache, lambda section, key: section == "logs" and any(
+                        key == path or key.startswith(path + os.sep) for path in removed_files)
+                    or section in ("resolved", "missed") and any(key.endswith("|" + path) for path in run_paths)
+                    or section == "packages" and any(key.startswith(path + os.sep) for path in run_paths)))
+            for source, row in inv["runs"].items():
+                repo, run = Path(source[1]), row["path"]
+                refs = purge_git(repo, "for-each-ref", "--format=%(refname)",
+                                 f"refs/cc-dispatch/{run.name}/")
+                if refs.returncode:
+                    failed("SNAPSHOT", run, refs.stderr, [source])
+                for ref in refs.stdout.split():
+                    if attempt("SNAPSHOT", ref, [source], lambda: git_change(repo, "update-ref", "-d", ref)):
+                        counts["snapshots"] += 1
+                ledger = repo / ".cc-dispatch" / ".retro-reviewed.json"
+
+                def trim_ledger():
+                    entries = read_json_strict(ledger, {})
+                    if run.name in entries:
+                        entries.pop(run.name)
+                        write_json(ledger, entries)
+                attempt("LEDGER", ledger, [source], trim_ledger)
+                if source not in failed_sources:
+                    if attempt("RUN", run, [source], lambda: purge_remove(run)):
+                        counts["deleted_runs"] += 1
+                    else:
+                        def restore_run():
+                            run.mkdir(parents=True, exist_ok=True)
+                            if not (run / "state.json").exists():
+                                write_json(run / "state.json", row["state"])
+                            if not (run / "archived").exists():
+                                (run / "archived").write_text("1\n")
+                            write_json(run / ".purge.json", purge_retry_manifest(inv["sessions"], source))
+                        attempt("RETRY_STATE", run, [source], restore_run)
+        # Source locks must be released before copying notices into another Topic's mailbox.
+        for source in inv["topics"]:
+            repo, tid = Path(source[1]), source[2]
+
+            def flush_messages():
+                flush_outbox(repo, only=tid)
+                queued = read_json_strict(MSG_DIR(repo) / f"{tid}.outbox.json", {"events": []})["events"]
+                if any(event.get("to") is not None for event in queued):
+                    raise OSError("outbox delivery is pending")
+            attempt("MESSAGES", tid, [source], flush_messages)
+        # Flush every source before deleting any mailbox: an approval receipt can target another
+        # archived Topic in this same purge, including one visited earlier in the batch.
+        for source, data in inv["topics"].items():
+            repo, tid = Path(source[1]), source[2]
+            related = {key for key in failed_sources if key[0] == "run" and key[1] == source[1]
+                       and any(task.get("run") == key[2] for task in data["tasks"].values())}
+            if source in failed_sources or related:
+                continue
+            with approval_decision_lock(repo, tid), topic_lock(repo, tid):
+                for suffix in (".json", ".summary.json", ".outbox.json"):
+                    path = MSG_DIR(repo) / f"{tid}{suffix}"
+                    attempt("MESSAGES", path, [source], lambda: path.unlink(missing_ok=True))
+                if source not in failed_sources:
+                    if attempt("TOPIC", tid, [source], lambda: purge_remove(topic_dir(repo, tid))):
+                        counts["topics"] += 1
+                    else:
+                        def restore_topic():
+                            save_topic(repo, tid, data)
+                            write_json(topic_dir(repo, tid) / ".purge.json",
+                                       purge_retry_manifest(inv["sessions"], source))
+                        attempt("RETRY_STATE", tid, [source], restore_topic)
+    out(deleted_topics=counts["topics"], deleted_runs=counts["deleted_runs"], worktrees=counts["worktrees"],
+        branches=counts["branches"], sessions=counts["sessions"], kept_sessions=len(plan["sessions"]["keep"]))
+    for category, path, reason in failures:
+        print(f"FAILED={category}\t{path}\t{reason}")
+    if failures:
+        fail("some purge resources could not be deleted; preview and retry", failure="PURGE_PARTIAL", code=3)
+    return counts
+
+
+def cmd_purge(a):
+    if a.purge_cmd == "request":
+        return cmd_purge_request(a)
+    if a.purge_cmd == "run":
+        return execute_purge(a)
+    plan, _ = build_purge_plan(a)
+    if a.json:
+        print(json.dumps(plan, ensure_ascii=False, indent=2))
+    else:
+        out(plan=plan["plan"], topics=len(plan["topics"]), runs=len(plan["runs"]),
+            worktrees=len(plan["worktrees"]), branches=len(plan["branches"]),
+            sessions=len(plan["sessions"]["delete"]), kept_sessions=len(plan["sessions"]["keep"]))
+        for reason in plan["blocked"]:
+            out(blocked=reason)
+
+
+def cmd_purge_request(a):
+    path = REPOS.parent / "purge-request.json"
+    if a.close:
+        require_purge_user()
+    elif not os.environ.get("HC_TERMINAL_ID"):
+        fail("purge request needs a herdr terminal", failure="NOT_IN_HERDR", code=3)
+    with file_lock(path.with_name(".purge-request.lock")):
+        previous = read_json_strict(path, {})
+        if a.close:
+            if previous.get("id") != a.close:
+                fail("purge request not found", failure="REQUEST_NOT_FOUND", code=3)
+            if previous.get("state") == "open":
+                previous.update(state=a.state, result=a.result)
+                write_json(path, previous)
+                terminal = (previous.get("by") or {}).get("terminal")
+                info = purge_terminal(terminal) if terminal else None
+                if info and info.get("state") == "live":
+                    hc("send", terminal, f"归档删除申请 {a.close}：{a.state}。{a.result or ''}")
+            out(request=previous["id"], state=previous["state"])
+        else:
+            repos, _ = purge_scope(a)
+            me = dispatcher()
+            data = (previous if previous.get("state") == "open" else {
+                "id": message_id("purge-"), "at": time.time(),
+                "by": {"terminal": me["parent"], "agent": me["dispatcher_agent"], "session": me["session"]},
+                "state": "open", "result": None})
+            data.update(repos=list(map(str, repos)), why=a.why or "")
+            write_json(path, data)
+            out(request=data["id"])
+            print("已请用户在面板确认")
+
+
+def cmd_delete(a):
+    require_purge_user()
+    run = Path(a.run).expanduser().absolute()
+    if not run.is_dir() or run.parent.name != ".cc-dispatch":
+        fail(f"NO_RUN: {run} is not a cc-dispatch run folder", code=2)
+    if not (run / "archived").exists():
+        fail(f"NOT_ARCHIVED: archive {run.name} first", failure="NOT_ARCHIVED", code=2)
+    result = execute_purge(argparse.Namespace(repo=[str(run.parent.parent)], topic=[], run=[str(run)],
+                                             plan=getattr(a, "plan", None)))
+    out(deleted=run, helpers=result["helpers"], closed=result["closed"],
+        reports=result["reports"], snapshots=result["snapshots"])
 
 
 def cmd_retire(a):
@@ -7417,6 +8114,24 @@ def main():
     tk.add_argument("--force", action="store_true", help="even while the old main agent still runs (the user said so)")
     dl = sub.add_parser("delete")
     dl.add_argument("--run", required=True)
+    dl.add_argument("--plan")
+    pg = sub.add_parser("purge")
+    purge_commands = pg.add_subparsers(dest="purge_cmd", required=True)
+    for name in ("plan", "run", "request"):
+        command = purge_commands.add_parser(name)
+        command.add_argument("--repo", action="append", default=[])
+        if name in ("plan", "run"):
+            command.add_argument("--topic", action="append", default=[])
+            command.add_argument("--run", action="append", default=[])
+            if name == "plan":
+                command.add_argument("--json", action="store_true")
+            else:
+                command.add_argument("--plan", required=True)
+        else:
+            command.add_argument("--why")
+            command.add_argument("--close")
+            command.add_argument("--state", choices=("done", "cancelled"))
+            command.add_argument("--result")
     rt = sub.add_parser("retire")
     rt.add_argument("--run", required=True)
     rt.add_argument("--keep", action="store_true", help="do not archive it")
@@ -7450,6 +8165,11 @@ def main():
     rl.add_argument("--as-user", action="store_true")
     register_topic_parser(sub)
     a = p.parse_args()
+    if a.cmd == "purge" and a.purge_cmd == "request":
+        if bool(a.close) != bool(a.state):
+            p.error("--close and --state must be used together")
+        if a.result is not None and not a.close:
+            p.error("--result requires --close")
     if a.cmd == "handoff":
         if a.cancel != bool(a.batch):
             p.error("--cancel and --batch must be used together")
@@ -7458,7 +8178,7 @@ def main():
         if not a.all and a.notes:
             p.error("--notes is for handoff --all")
     try:
-        {"owner-input": cmd_owner_input, "topic": cmd_topic, "recover": cmd_recover, "adopt": cmd_adopt, "takeover": cmd_takeover, "release": cmd_release, "runs": cmd_runs, "delete": cmd_delete, "retire": cmd_retire, "ask": cmd_ask, "handoff": cmd_handoff, "handover": cmd_handover, "probe": cmd_probe, "snapshot": cmd_snapshot, "run": cmd_run, "send": cmd_send, "wait": cmd_wait, "collect": cmd_collect,
+        {"owner-input": cmd_owner_input, "topic": cmd_topic, "purge": cmd_purge, "recover": cmd_recover, "adopt": cmd_adopt, "takeover": cmd_takeover, "release": cmd_release, "runs": cmd_runs, "delete": cmd_delete, "retire": cmd_retire, "ask": cmd_ask, "handoff": cmd_handoff, "handover": cmd_handover, "probe": cmd_probe, "snapshot": cmd_snapshot, "run": cmd_run, "send": cmd_send, "wait": cmd_wait, "collect": cmd_collect,
          "status": cmd_status, "diagnose": cmd_diagnose, "cleanup": cmd_cleanup, "freeze": cmd_freeze,
          "pause": cmd_pause, "resume": cmd_resume, "stop": cmd_stop}[a.cmd](a)
     except FileUnreadable as e:

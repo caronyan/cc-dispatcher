@@ -21,7 +21,7 @@ WRITES = {
     "backlog-rm": ("--item", "b1"),
     "request": ("--task", "k1"),
     "abandon": ("--task", "k2", "--reason", "Removed"),
-    "pause": (), "resume": (), "stop": (), "archive": (), "unarchive": (), "delete": (),
+    "pause": (), "resume": (), "stop": (), "archive": (), "unarchive": (),
 }
 
 
@@ -280,7 +280,7 @@ class TopicApprovals(unittest.TestCase):
         self.assertEqual(len(self.w.hc_state()["terminals"]["helper"]["sent"]), 1)
         self.assertEqual(list(self.hd.message_files(self.w.repo)), [])
 
-    def test_terminal_results_survive_deletion_of_the_target_topic(self):
+    def test_delete_clears_the_topics_own_pending_terminal_receipts(self):
         self.terminal_request()
         self.make_archivable()
         self.invoke("archive", "--topic", self.target, terminal="")
@@ -288,8 +288,8 @@ class TopicApprovals(unittest.TestCase):
         self.invoke("archive", "--topic", self.source, terminal="")
         self.invoke("delete", "--topic", self.source, terminal="")
         self.w.patch("helper", status="idle")
-        self.assertTrue(self.invoke("deliver")[0]["MESSAGE_DELIVERED"])
-        self.assertIn("已撤回", self.w.hc_state()["terminals"]["helper"]["sent"][0])
+        self.assertFalse(self.invoke("deliver")[0].get("MESSAGE_DELIVERED"))
+        self.assertFalse(self.w.hc_state()["terminals"]["helper"].get("sent"))
         self.assertEqual(list(self.hd.message_files(self.w.repo)), [])
 
     def test_terminal_results_can_deliver_after_request_metadata_recovers(self):
@@ -773,7 +773,7 @@ class TopicApprovals(unittest.TestCase):
         self.assertEqual([item["state"] for item in self.approvals()["items"]],
                          ["withdrawn", "withdrawn"])
         self.assertEqual(len(self.notices()), 2)
-        self.invoke("delete", "--topic", self.target, terminal="t2")
+        self.invoke("delete", "--topic", self.target, terminal="")
         self.invoke("deliver")
         self.assertEqual(len(self.notices()), 2)
         self.assertEqual(self.invoke("deliver")[0]["APPROVALS_OPEN"], "0")
@@ -785,7 +785,7 @@ class TopicApprovals(unittest.TestCase):
         data["archived"] = 1
         self.hd.save_topic(self.w.repo, self.target, data)
         (self.w.run_dir / "archived").write_text("1")
-        self.invoke("delete", "--topic", self.target, terminal="t2")
+        self.invoke("delete", "--topic", self.target, terminal="")
         self.assertEqual(len(self.notices()), 1)
         self.assertIn("已撤回", self.notices()[0]["text"])
 
@@ -795,9 +795,9 @@ class TopicApprovals(unittest.TestCase):
                 self.request()
                 self.invoke("archive", "--topic", self.source)
                 if delete:
-                    self.invoke("delete", "--topic", self.source)
+                    self.invoke("delete", "--topic", self.source, terminal="")
                 self.decide(f"a{2 if delete else 1}")
-                self.assertEqual(len(self.notices()), 2 if delete else 1)
+                self.assertEqual(len(self.notices()), 1)  # purge clears the deleted applicant's earlier mailbox
                 notice = self.notices()[-1]
                 self.assertIsNone(notice["dropped"])
                 self.assertIn("成功", notice["text"])

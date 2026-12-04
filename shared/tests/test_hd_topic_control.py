@@ -24,6 +24,10 @@ class TopicControl(unittest.TestCase):
 
     def command(self, name, *args, code=0):
         env = {}
+        if name == "delete":
+            env = dict(HC_TERMINAL_ID="", CC_HD_AGY_HOME=str(self.w.root / "agy"),
+                       CC_HD_CLAUDE_TMP=str(self.w.root / "claude-tmp"),
+                       CC_DISPATCH_REPOS=str(self.w.root / "registry" / "repos"))
         if name in self.hd.TOPIC_WRITER_COMMANDS and "--topic" in args:
             topic = args[args.index("--topic") + 1]
             data = self.hd.read_json(self.hd.topic_dir(self.w.repo, topic) / "topic.json", {})
@@ -77,7 +81,8 @@ class TopicControl(unittest.TestCase):
 
     def direct(self, name, **extra):
         args = argparse.Namespace(repo=str(self.w.repo), topic=self.topic, **extra)
-        with mock.patch.dict(os.environ, self.w.env()), contextlib.redirect_stdout(io.StringIO()) as output:
+        env = self.w.env(HC_TERMINAL_ID="") if name == "delete" else self.w.env()
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(io.StringIO()) as output:
             getattr(self.hd, "cmd_topic_" + name)(args)
         return dict(line.split("=", 1) for line in output.getvalue().splitlines()
                     if "=" in line and line.split("=", 1)[0].isupper())
@@ -669,7 +674,8 @@ class TopicControl(unittest.TestCase):
         for state in ("paused", "stopping", "handoff"):
             with self.subTest(state=state):
                 self.hd.set_control(second, state=state)
-                result = self.w.hd("topic", "delete", "--repo", str(self.w.repo), "--topic", self.topic)
+                result = self.w.hd("topic", "delete", "--repo", str(self.w.repo), "--topic", self.topic,
+                                   HC_TERMINAL_ID="")
                 self.assertEqual(result.returncode, 3)
                 self.assertEqual(self.w.kv(result)["FAILURE"], "DELETE_BLOCKED")
                 self.assertIn(second.name, result.stdout)
@@ -689,7 +695,8 @@ class TopicControl(unittest.TestCase):
         meta = self.w.dispatch()
         self.set_task(task, finished_at=1)
         self.command("archive", "--topic", self.topic)
-        result = self.w.hd("topic", "delete", "--repo", str(self.w.repo), "--topic", self.topic)
+        result = self.w.hd("topic", "delete", "--repo", str(self.w.repo), "--topic", self.topic,
+                           HC_TERMINAL_ID="")
         self.assertEqual(result.returncode, 3)
         self.assertIn("HELPERS_AT_WORK", result.stdout)
         self.assertTrue(self.w.run_dir.exists())
@@ -710,16 +717,17 @@ class TopicControl(unittest.TestCase):
 
     def test_partial_delete_preserves_deleting_blocks_send_and_resumes_missing_runs(self):
         first, second = self.archived_runs()
-        real_delete = self.hd.cmd_delete
+        real_delete = self.hd.purge_remove
 
-        def fail_second(args):
-            if args.run == str(second):
+        def fail_second(path):
+            if str(path) == str(second):
                 raise OSError("injected delete failure")
-            real_delete(args)
+            real_delete(path)
 
-        with mock.patch.object(self.hd, "cmd_delete", side_effect=fail_second):
-            with self.assertRaisesRegex(OSError, "injected delete failure"):
+        with mock.patch.object(self.hd, "purge_remove", side_effect=fail_second):
+            with self.assertRaises(SystemExit) as raised:
                 self.direct("delete")
+        self.assertEqual(raised.exception.code, 3)
         self.assertFalse(first.exists())
         self.assertTrue(second.exists())
         deleting = self.data()["deleting"]
