@@ -379,3 +379,12 @@ test("tidy plan and run shell calls remove inherited HC_TERMINAL_ID and preserve
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("tidy and purge commands from the panel get the long timeout; other commands keep the default", async () => {
+  const seen = [];
+  const sh = async (_script, args, timeout) => { seen.push([args[1], timeout]); return { code: 0, stdout: "", stderr: "" }; };
+  for (const cmd of ["tidy", "purge", "topic", "cleanup"]) await loader.topicCmd({ sh }, "/hd.py", [cmd, "plan"]);
+  assert.deepEqual(seen, [["tidy", loader.LONG_COMMAND_TIMEOUT], ["purge", loader.LONG_COMMAND_TIMEOUT],
+    ["topic", undefined], ["cleanup", undefined]]);
+  assert.ok(loader.LONG_COMMAND_TIMEOUT > 30000);
+});

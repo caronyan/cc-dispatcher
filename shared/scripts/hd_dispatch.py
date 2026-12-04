@@ -7255,6 +7255,18 @@ def tidy_pending(meta):
     return pending if pending.get("round") == meta.get("round") else {}
 
 
+def tidy_session_keys(run, meta, native_env):
+    """(agent, session id) pairs a call owns; other calls only need these to protect shared sessions."""
+    keys = set()
+    for ref in purge_helper_refs(run, [meta], native_env, include_purge=False):
+        agent, sid = main_key(ref.get("agent")), ref.get("session")
+        if agent and sid:
+            keys.add((agent, sid))
+    pending = tidy_pending(meta)
+    keys.update((item["agent"], item["id"]) for item in pending.get("sessions", []))
+    return keys - {tuple(key) for key in pending.get("sessions_done", [])}
+
+
 def tidy_sessions(run, meta, native_env, native_paths, lib):
     sessions = {}
     for ref in purge_helper_refs(run, [meta], native_env, include_purge=False):
@@ -7408,7 +7420,7 @@ def build_tidy_plan(run):
     with purge_preview_homes() as (native_env, native_paths):
         shared = set()
         for folder, other in others:
-            shared.update(tidy_sessions(folder, other, native_env, native_paths, lib))
+            shared.update(tidy_session_keys(folder, other, native_env))
         for row in selected.values():
             meta = row["meta"]
             sessions = tidy_sessions(run, meta, native_env, native_paths, lib)

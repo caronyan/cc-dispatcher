@@ -82,9 +82,14 @@ export async function controlRun({ sh }, r, op) {
   return { ok: res.code === 0, text };
 }
 
+/** Tidy and purge look up every helper's native sessions and can run past exec's 30-second default. */
+const LONG_COMMANDS = new Set(["tidy", "purge"]);
+export const LONG_COMMAND_TIMEOUT = 600000;
+
 /** Invoke hd_dispatch.py with literal argv, including the leading command ("topic", "release", ...). */
 export async function topicCmd({ sh }, hd, args) {
-  const res = await sh(TOPIC_SCRIPT, [hd ?? "", ...args]);
+  const argv = [hd ?? "", ...args];
+  const res = await (LONG_COMMANDS.has(args[0]) ? sh(TOPIC_SCRIPT, argv, LONG_COMMAND_TIMEOUT) : sh(TOPIC_SCRIPT, argv));
   const out = [res.stdout, res.stderr].filter(Boolean).join("\n").trim();
   const cleanupFailed = args[0] === "cleanup" && /^CLEANUP_FAILED=/m.test(out);
   return { ok: res.code === 0 && !cleanupFailed, out, code: res.code };
