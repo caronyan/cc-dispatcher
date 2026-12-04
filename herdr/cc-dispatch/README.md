@@ -31,10 +31,11 @@ mod's icons through one).
   `ownerChanges`、`ownerNotes`、`release`、`imported`，`topicProps` 继续透传 `release`。
 - `.cc-dispatch/handoffs/<id>/` 保存交接批次 `batch.json` 和统一提示 `prompt.md`；
   原 agent 发起时还有总说明副本 `notes.md`。运行的完整 `control` 保留 `batch`。
-- `.cc-dispatch/messages/*.summary.json` supplies message counts. The list script reads these summaries
-  after the run state sections, never message bodies. Missing summaries count as zero. Each Topic's
-  unconfirmed answers and open outgoing questions are summed from every summary's `by_sender[topic]`,
-  including summaries for deleted Topics; `by_sender.user` is excluded.
+- `.cc-dispatch/messages/*.summary.json` 提供消息计数。列表脚本在运行状态之后只读摘要，
+  打开消息时再读正文，缺失摘要按零计数；各 Topic 的未确认答案和外发待答问题从现存摘要的
+  `by_sender[topic]` 汇总，排除 `by_sender.user`。
+- 仓库登记表同目录的 `purge-request.json`（默认 `~/.cc-dispatch/purge-request.json`）
+  保存 agent 的归档删除申请，面板刷新时读取。
 
 ## 负责人和交接
 
@@ -80,6 +81,36 @@ Task 行的“交接”同样可新开标签页或复制提示，交接中的运
 原负责人有未完成 Task 时只开工新 Task，输出 `OWNER_KEPT=<tid,...>`，负责人不变。
 Task 交接弹窗也会说明是否一并换负责人：前任是负责人且没有其他未完成 Task 才更换。
 请求记录 `delivered_at` 与 `delivered_to`，换人后未开工的派发、细化请求和未确认留言交给新负责人。
+
+## 归档与删除
+
+归档要求所有已绑定 Task 完成或其运行已终止，且没有未回答待决项，草稿不挡归档。
+归档撤销未确认请求并同步运行的 `archived` 标记，归档列表可查看和取消归档。
+“已归档 N 个”旁在 N 大于 0 时显示“全部删除”，包含列表中没有 `topic.json` 的历史运行；
+单个“删除”和“全部删除”共用同一套预览、确认与删除实现。
+
+删除清理 Topic 与运行目录、子 agent 终端、`$CC_HD_HOME` 下对应的回报和临时文件、
+快照 ref、面板缓存、复盘台账、各运行登记的 worktree 和 `cc/<run>/*` 等运行分支，
+以及子 agent 会话和符合删除条件的主 agent 会话。worktree 限于仓库旁 `.cc-dispatch-wt/<repo>/`
+下属于这些运行的目录，主仓库与 `state.target.path` 目标目录保留。专属交接批次整个删除，
+共享批次只移除本次删除的条目，并清理对应的待停止记录；本 Topic 的消息正文、摘要与 outbox
+在先投递 outbox 后删除，其他 Topic 收到的副本保留。会话清理覆盖 Claude Code、Codex、
+Antigravity 的原生文件与配套目录，以及 Codex 的线程、线程历史和会话索引。
+
+主 agent 会话按 agent 类型和会话 id 跨当前仓库与所有登记仓库检查：同一会话也出现在
+删除集合之外的 Topic 或运行（含已完成未归档）时保留；记录它的终端仍在线且前台不是 shell，
+或无法确认终端状态时也保留。确认框列出将删的 Topic 数和标题、运行数、worktree 数、
+分支（未合入主分支的单独醒目列出）、分别将删的子 agent 和主 agent 会话数，
+以及保留的主 agent 会话与原因。运行未归档、目录无效、子 agent 正在工作，
+或运行暂停、终止中、交接中时显示阻挡原因并禁用确认。
+
+面板先用 `purge plan --json` 预览，用户确认后以用户身份运行 `purge run --plan <id>`。
+`PLAN_CHANGED` 时刷新预览并提示“内容有变化，请再确认”；部分失败列出失败项与原因，支持重试。
+agent 只能运行 `python3 $HD purge request --repo <仓库路径> --why "<清理理由>"` 发起申请，
+告诉用户去面板确认；申请本身只写记录。`purge run`、`topic delete`、`delete --run`
+均只允许用户执行，agent 调用返回 `FAILURE=USER_ONLY`。新申请自动打开同一个确认框，
+标题注明申请方并显示理由；用户执行或取消后，面板关闭申请并向发起终端回报结果。
+完整资源范围与主会话保留原因见 [README.md](../../README.md)「删除已归档 Topic」。
 
 ## 导出导入 Topic
 
