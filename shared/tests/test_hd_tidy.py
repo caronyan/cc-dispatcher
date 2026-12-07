@@ -51,6 +51,16 @@ class TidyCommands(unittest.TestCase):
         self.git("worktree", "add", "-q", *(("-b", branch) if branch else ("--detach",)), path)
         return path
 
+    def test_a_run_in_a_folder_outside_git_tidies_without_snapshot_branch_or_worktree_steps(self):
+        run = self.run_folder(title="Task")
+        self.helper(run)
+        shutil.rmtree(self.w.repo / ".git")
+        plan = self.plan(run)
+        self.assertEqual([item["call"] for item in plan["tidy"]], ["a"])
+        output = self.execute(run, plan)
+        self.assertIn("TIDIED_CALLS=a", output)
+        self.assertNotIn("FAILED=", output)
+
     def test_qualification_order_covers_all_keep_and_tidy_kinds(self):
         run = self.run_folder(archived=False, title="Task")
         tasks = {}

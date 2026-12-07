@@ -447,6 +447,17 @@ class PurgeCommands(unittest.TestCase):
         self.assertIn("DELETED=" + str(second), output)
         self.assertEqual(self.git("branch", "--list", "cc/single/*").strip(), "")
 
+    def test_topics_in_a_folder_outside_git_delete_without_snapshot_branch_or_worktree_steps(self):
+        run = self.run_folder()
+        self.helper(run)
+        self.topic(runs=[run])
+        shutil.rmtree(self.w.repo / ".git")
+        plan = self.plan("--topic", "old")
+        output = self.execute(plan, "--topic", "old")
+        self.assertNotIn("FAILED=", output)
+        self.assertFalse(run.exists())
+        self.assertFalse(self.hd.topic_dir(self.w.repo, "old").exists())
+
     def test_failed_batch_only_main_does_not_hold_unrelated_topics_or_runs(self):
         first, second = self.run_folder(), self.run_folder("dev-second")
         self.topic("first", runs=[first])

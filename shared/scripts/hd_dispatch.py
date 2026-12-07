@@ -6982,6 +6982,11 @@ def purge_git(repo, *args, env=None):
                           env=env or dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
 
 
+def purge_is_repo(repo):
+    """A Topic folder outside git has no snapshots, card branches or worktrees to list or delete."""
+    return purge_git(repo, "rev-parse", "--git-dir").returncode == 0
+
+
 def purge_current_repo(folder=None):
     top = purge_git(folder or ".", "rev-parse", "--show-toplevel")
     return Path(top.stdout.strip() if top.returncode == 0 else folder or ".").resolve()
@@ -7404,12 +7409,13 @@ def build_tidy_plan(run):
                     protected.add(Path(entry["worktree"]).resolve())
                 if entry.get("branch"):
                     protected_branches.add(entry["branch"].removeprefix("refs/heads/"))
-    trees = purge_git(repo, "worktree", "list", "--porcelain")
-    branches = purge_git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/")
-    if trees.returncode or branches.returncode:
+    is_repo = purge_is_repo(repo)
+    trees = purge_git(repo, "worktree", "list", "--porcelain") if is_repo else None
+    branches = purge_git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/") if is_repo else None
+    if is_repo and (trees.returncode or branches.returncode):
         raise OSError((trees.stderr or branches.stderr).strip())
     registered, current = {}, None
-    for line in trees.stdout.splitlines():
+    for line in trees.stdout.splitlines() if is_repo else []:
         if line.startswith("worktree "):
             current = Path(line.removeprefix("worktree ")).resolve()
             registered[current] = None
@@ -7428,18 +7434,21 @@ def build_tidy_plan(run):
     for row in selected.values():
         meta, item = row["meta"], row["row"]
         wt = tidy_worktree(repo, state, meta, protected, registered)
-        refs = purge_git(repo, "for-each-ref", "--format=%(refname)",
-                         f"refs/cc-dispatch/{run.name}/{meta['call']}/")
-        if refs.returncode:
-            raise OSError(refs.stderr.strip())
         prefix = f"refs/cc-dispatch/{run.name}/{meta['call']}/"
+        refs = []
+        if is_repo:
+            listed = purge_git(repo, "for-each-ref", "--format=%(refname)", prefix)
+            if listed.returncode:
+                raise OSError(listed.stderr.strip())
+            refs = listed.stdout.split()
         item.update(terminal=row["observed"]["state"] != "gone",
                     sessions=[{"agent": agent, "id": sid,
                                "files": sum(Path(path).exists() or Path(path).is_symlink() for path in files)}
                               for (agent, sid), files in sorted(row["sessions"].items())],
                     worktree=wt, branch=tidy_branch(repo, state, meta, wt, registered,
-                                                  set(branches.stdout.splitlines()), protected_branches),
-                    refs=sorted(ref for ref in refs.stdout.split() if ref.startswith(prefix)),
+                                                  set(branches.stdout.splitlines() if is_repo else []),
+                                                  protected_branches),
+                    refs=sorted(ref for ref in refs if ref.startswith(prefix)),
                     temp=tidy_temp(run, meta, others))
     title = state.get("title") or run.name
     bound = topic_binding_snapshot(repo, run)
@@ -8080,11 +8089,11 @@ def execute_purge(a):
                     or section == "packages" and any(key.startswith(path + os.sep) for path in run_paths)))
             for source, row in inv["runs"].items():
                 repo, run = Path(source[1]), row["path"]
-                refs = purge_git(repo, "for-each-ref", "--format=%(refname)",
-                                 f"refs/cc-dispatch/{run.name}/")
-                if refs.returncode:
+                refs = (purge_git(repo, "for-each-ref", "--format=%(refname)", f"refs/cc-dispatch/{run.name}/")
+                        if purge_is_repo(repo) else None)
+                if refs is not None and refs.returncode:
                     failed("SNAPSHOT", run, refs.stderr, [source])
-                for ref in refs.stdout.split():
+                for ref in refs.stdout.split() if refs is not None else []:
                     if attempt("SNAPSHOT", ref, [source], lambda: git_change(repo, "update-ref", "-d", ref)):
                         counts["snapshots"] += 1
                 ledger = repo / ".cc-dispatch" / ".retro-reviewed.json"
