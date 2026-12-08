@@ -670,6 +670,8 @@ class TransportRecovery(RunFixture):
         self.retire_after_transport_failure(unknown=True, force=False)
 
     def test_pause_retains_unknown_calls_and_retries_without_resuming_finished_helpers(self):
+        self.w.run_dir = self.w.run_dir.with_name("test-pause-unknown")
+        self.w.run_dir.mkdir()
         pending, working, done, gone, finished, closed = [
             self.w.dispatch(call, mode="read") for call in ("a", "b", "c", "d", "e", "f")
         ]

@@ -247,6 +247,8 @@ class CallContainment(RunFixture):
         self.assertEqual(self.w.hc_state(), terminals)
 
     def test_save_rejects_foreign_metadata_and_normal_call_names_still_work(self):
+        self.w.run_dir = self.w.run_dir.with_name("test-call-names")
+        self.w.run_dir.mkdir()
         for call in ("task-1", "item.v2", "name with space", "owner's-task"):
             meta = self.w.dispatch(call=call, mode="read")
             self.assertEqual(self.hd.load(self.w.run_dir, call), meta)

@@ -1246,6 +1246,33 @@ def run_topic_held(fn):
     return wrapped
 
 
+def grants(run: Path, ask_id: str) -> int:
+    return sum(a["id"] == ask_id and a.get("choice") == "allow" for a in answers(run))
+
+
+def refuse_at_limit(run: Path, kind: str, used: int, card=None):
+    """Check and record a dev allowance while the caller holds run_topic_guard."""
+    ask_id = f"limit:{card or 'run'}:{kind}"
+    limit = 3 + 3 * grants(run, ask_id)
+    if used < limit:
+        return
+    parallel = kind == "parallel"
+    title = ("本运行同时工作的子 agent 数量已达到上限" if parallel else
+             f"卡片 {card} 的{'返工次数' if kind == 'rework' else '附属只读调用数量'}已达到上限")
+    options = [{"key": "allow", "label": "再给 3 个名额" if parallel else "再给 3 次"}]
+    options += ([{"key": "wait", "label": "等手上的做完再派"}] if parallel else [
+        {"key": "rethink", "label": "换做法：主 agent 重新拆卡或改方案"},
+        {"key": "park", "label": "搁置这张卡"},
+    ])
+    asks = read_json(run / "asks.json", {})
+    asks[ask_id] = {"kind": "decision", "title": title, "context": f"已用：{used}；上限：{limit}。",
+                    "card": card, "options": options, "recommend": "wait" if parallel else "rethink",
+                    "asked": int(time.time())}
+    write_json(run / "asks.json", asks)
+    out(limit=limit, used=used, ask=ask_id)
+    fail(title, failure=f"LIMIT_{kind.upper()}", code=3)
+
+
 @run_topic_held
 def cmd_run(a):
     run = Path(a.run).resolve()
@@ -1275,6 +1302,15 @@ def cmd_run(a):
             fail(f"AGENT_UNAVAILABLE: agy cannot take {a.call} on {model} ({why})", "agent_unavailable", 3)
         if why:
             fell_back, agent, model = why, "codex", None  # Codex on its own default model
+    if run_kind(run) == "dev":
+        metas = [load(run, call) for call in calls(run)]
+        if a.mode == "read" and card is not None and a.call != card:
+            used = sum(m.get("mode") == "read" and m["call"] != card and call_card(state, m) == card
+                       for m in metas)
+            refuse_at_limit(run, "checks", used, card)
+        used = sum(1 for m in metas if not is_tidied(m) and (o := observe(m))["state"] == "live"
+                   and o["status"] not in ("done", "idle"))
+        refuse_at_limit(run, "parallel", used)
     agent_dir.mkdir(parents=True, exist_ok=True)
     report_dir = HOME / tag / a.call
     report_dir.mkdir(parents=True, exist_ok=True)
@@ -1327,10 +1363,30 @@ def cmd_send(a):
     activate_run(run)
     meta = load(run, a.call)
     o = observe(meta)
-    if o["state"] != "live":
+    argv, session = None, None
+    if o["state"] in ("finished", "gone") and not (meta.get("lost") or is_lost(meta, o)):
+        argv, session = resume_argv(meta)
+    if o["state"] != "live" and not argv:
         fail(f"NOT_LIVE: {a.call} is {o['state']}; start a new call with run")
-    if o["status"] == "blocked":
+    if o["state"] == "live" and o["status"] == "blocked":
         fail(f"BLOCKED: {a.call} is waiting on a person; diagnose it first")
+    if run_kind(run) == "dev":
+        card = call_card(read_json(run / "state.json", {}), meta)
+        if card is not None and a.call == card:
+            refuse_at_limit(run, "rework", meta["round"] - 1, card)
+    if argv:
+        try:
+            r = hc(*head_for(run, meta, meta.get("agent") or "codex"), "--", *argv)
+            launched = json.loads(r.stdout)
+            address = launched.get("address") if isinstance(launched, dict) and not launched.get("error") else None
+        except (OSError, ValueError):
+            address = None
+        if not address or r.returncode:
+            fail(f"NOT_LIVE: {a.call} could not resume its session; start a new call with run")
+        meta.update(address=address, open=True, acked=None, working_since=None)
+        save(run, meta)
+        event(meta, "reopen", how="resume", session=session)
+        out(reopened=a.call)
     backup_report(meta)
     meta["round"] += 1
     rep = Path(meta["report"])
@@ -1461,7 +1517,15 @@ def collect_one(run: Path, meta: dict, o: dict):
         if o["state"] != "gone":
             relabel(meta, report=meta["report_check"], failure=meta["failure"], retry=None)
         if control(run)["state"] == "running":
-            if meta["failure"] == "context_limit" and meta.get("open", True):
+            if meta.get("mode") == "read" and meta["report_check"] == "ok" and o["state"] == "live" and o["status"] in ("done", "idle"):
+                latest = observe(meta)
+                if latest["state"] == "live" and latest["status"] in ("done", "idle") and close_terminal(meta):
+                    meta["open"] = False
+                    meta.pop("lost", None)
+                    save(run, meta)
+                    event(meta, "auto_close")
+                    out(auto_closed=meta["call"])
+            elif meta["failure"] == "context_limit" and meta.get("open", True):
                 # Its session cannot go on: keep what it did while the terminal and logs are there.
                 out(handoff=freeze(run, meta, 0, "context_limit"))
             elif (meta.get("agent") == "agy" and meta.get("fallback") == "codex" and meta["failure"] in FALLBACK_ON
