@@ -435,6 +435,79 @@ class PurgeCommands(unittest.TestCase):
         self.assertFalse(bad.exists())
         self.assertFalse(self.hd.topic_dir(self.w.repo, "old").exists())
 
+    def test_purge_and_delete_remove_all_rounds_of_native_sessions_after_tidy(self):
+        for command in ("purge", "delete"):
+            with self.subTest(command=command):
+                run = self.run_folder("dev-tidied-" + command)
+                temporary = self.w.home / ("h" + run.name) / "a"
+                meta = self.helper(
+                    run, agent="claude", round=3, mode="read", parent="t1", dispatcher_agent="claude",
+                    schema=str(self.w.schema), report=str(temporary / "report.json"),
+                    workdir=str(temporary), agent_session=command + "-claude-current",
+                    claude_sessions=[command + "-claude-old"],
+                    recovered=[{"round": 1, "session": command + "-codex-recovered"}])
+                directory = Path(meta["agent_dir"])
+                for k in (1, 2, 3):
+                    self.write(directory / f"task-{k}.md", "task")
+                self.write(temporary / "report.json", {"status": "done"})
+                claude_paths = [self.claude(command + "-claude-" + suffix) for suffix in ("old", "current")]
+                codex_old, db = self.codex(command + "-codex-old", str(directory / "task-1.md"))
+                codex_recovered, _ = self.codex(command + "-codex-recovered", arbitrary=True)
+                codex_discovered, _ = self.codex(command + "-codex-discovered", str(directory / "task-2.md"))
+                unindexed = self.write(self.w.root / "unindexed" / f"{command}.jsonl", {
+                    "type": "session_meta", "payload": {"id": command + "-codex-unindexed"}})
+                handoff_log = self.write(self.w.root / "unindexed" / f"{command}-handoff.jsonl", {
+                    "type": "session_meta", "payload": {"id": command + "-codex-handoff"}})
+                meta["rollouts"] = [str(unindexed)]
+                self.hd.save(run, meta)
+                self.write(directory / "handoff" / "r1" / "handoff.json", {
+                    "round": 1, "from": {"agent": "codex", "session": command + "-codex-old",
+                                        "rollouts": [str(codex_old), str(handoff_log)]}})
+                self.write(directory / "handoff" / "r2" / "handoff.json", {
+                    "round": 2, "from": {"agent": "claude", "session": command + "-claude-old"}})
+                agy_id = command + "-agy-old"
+                agy = Path(os.environ["CC_HD_AGY_HOME"])
+                agy_paths = [
+                    self.write(agy / "conversations" / f"{agy_id}.db", str(directory / "task-1.md")),
+                    self.write(agy / "brain" / agy_id / "notes", "native"),
+                ]
+                codex_ids = [command + "-codex-" + suffix for suffix in
+                             ("old", "recovered", "discovered", "unindexed", "handoff")]
+                index = self.write(db.parent / "session_index.jsonl",
+                                   "".join(json.dumps({"id": sid}) + "\n" for sid in codex_ids))
+                history = db.parent / "thread_history_1.sqlite"
+                with contextlib.closing(sqlite3.connect(history)) as con, con:
+                    con.execute("CREATE TABLE IF NOT EXISTS history (thread_id TEXT, body TEXT)")
+                    con.executemany("INSERT INTO history VALUES (?, 'round')", [(sid,) for sid in codex_ids])
+                native_paths = [*claude_paths, codex_old, codex_recovered, codex_discovered,
+                                unindexed, handoff_log, *agy_paths, db, history, index]
+                native_before = {path: path.read_bytes() for path in native_paths}
+                plan = json.loads(self.invoke("tidy", "plan", "--run", run, "--json"))
+                self.assertNotIn("sessions", plan["tidy"][0])
+                self.assertIn("TIDIED_CALLS=a", self.invoke(
+                    "tidy", "run", "--run", run, "--plan", plan["plan"]))
+                self.assertTrue(self.hd.load(run, "a")["tidied"])
+                self.assertFalse(temporary.exists())
+                self.assertTrue((directory / "report-r3.json").exists())
+                self.assertEqual({path: path.read_bytes() for path in native_paths}, native_before)
+                if command == "purge":
+                    deletion = self.plan("--run", run)
+                    self.assertEqual({item["id"] for item in deletion["sessions"]["delete"]},
+                                     {*codex_ids, command + "-claude-old", command + "-claude-current", agy_id})
+                    self.execute(deletion, "--run", run)
+                else:
+                    self.invoke("delete", "--run", run)
+                self.assertFalse(run.exists())
+                for path in native_paths[:-3]:
+                    self.assertFalse(path.exists(), path)
+                for path in claude_paths:
+                    self.assertFalse(path.with_suffix("").exists())
+                with contextlib.closing(sqlite3.connect(db)) as con:
+                    self.assertEqual(con.execute("SELECT id FROM threads").fetchall(), [])
+                with contextlib.closing(sqlite3.connect(history)) as con:
+                    self.assertEqual(con.execute("SELECT thread_id FROM history").fetchall(), [])
+                self.assertEqual(index.read_text(), "")
+
     def test_single_run_and_topic_delete_use_the_executor_and_accept_plan_ids(self):
         first = self.run_folder()
         self.topic(runs=[first])

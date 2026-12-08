@@ -157,14 +157,13 @@ class TidyCommands(unittest.TestCase):
         plan = self.plan(run)
         row = next(item for item in plan["tidy"] if item["call"] == "T1")
         self.assertTrue(row["terminal"])
-        self.assertEqual({item["id"] for item in row["sessions"]},
-                         {"claude-old", "codex-old", "codex-recovered", "agy-current", "agy-discovered"})
+        self.assertTrue(all("sessions" not in item for item in plan["tidy"]))
         self.assertIsNone(next(item for item in plan["tidy"] if item["call"] == check["call"])["worktree"])
         self.assertIn("TIDIED=2", self.execute(run, plan))
         self.assertFalse(wt.exists())
         self.assertFalse(temporary.exists())
         for path in (old_claude, codex_old, recovered, *agy_paths):
-            self.assertFalse(path.exists(), path)
+            self.assertTrue(path.exists(), path)
         self.assertTrue(shared.exists())
         self.assertTrue(unrelated.exists())
         for path in (kept_wt, integration, self.w.repo):
@@ -176,10 +175,11 @@ class TidyCommands(unittest.TestCase):
         self.assertTrue((directory / "task-3.md").exists())
         self.assertTrue((directory / "handoff" / "r1" / "handoff.json").exists())
         events = [json.loads(line) for line in (directory / "events.jsonl").read_text().splitlines()]
-        self.assertEqual([entry["ev"] for entry in events], ["dispatch", "codex", "tidied"])
+        self.assertEqual([entry["ev"] for entry in events], ["dispatch", "tidied"])
         tidy = self.meta(run, "T1")["tidied"]
-        self.assertEqual((tidy["kind"], tidy["sessions"], tidy["worktree"], tidy["branch"]),
-                         ("merged", 5, str(wt), "cc/x/T1"))
+        self.assertNotIn("sessions", tidy)
+        self.assertEqual((tidy["kind"], tidy["worktree"], tidy["branch"]),
+                         ("merged", str(wt), "cc/x/T1"))
         self.assertFalse(self.meta(run, "T1")["open"])
         self.assertEqual(self.meta(run, "T1")["report_check"], "ok")
         self.assertEqual(self.git("branch", "--list", "cc/x/T1").strip(), "")
@@ -189,7 +189,8 @@ class TidyCommands(unittest.TestCase):
                                   f"refs/cc-dispatch/{run.name}/").split(),
                          [f"refs/cc-dispatch/{run.name}/T2/r1", f"refs/cc-dispatch/{run.name}/T2/r2"])
         with contextlib.closing(sqlite3.connect(db)) as con:
-            self.assertEqual(con.execute("SELECT id FROM threads").fetchall(), [])
+            self.assertEqual(con.execute("SELECT id FROM threads ORDER BY id").fetchall(),
+                             [("codex-old",), ("codex-recovered",)])
         self.assertEqual(self.plan(run)["tidy"], [])
 
     def test_plan_is_stable_read_only_and_does_not_create_missing_tag(self):
@@ -209,10 +210,11 @@ class TidyCommands(unittest.TestCase):
         self.assertIn("TIDY_CALL=a\tread\ta", text)
         self.assertEqual(self.tree(), before)
 
-    def test_plan_reads_wal_rows_without_changing_native_files(self):
+    def test_plan_and_run_never_look_up_native_sessions_even_with_wal_rows(self):
         run = self.run_folder()
         meta = self.helper(run)
         _, db = self.codex("checkpointed", str(Path(meta["agent_dir"]) / "task-1.md"))
+        first = self.plan(run)
         with contextlib.closing(sqlite3.connect(db)) as con:
             con.execute("PRAGMA journal_mode=WAL")
             path = self.write(db.parent / "sessions" / "rollout-in-wal.jsonl",
@@ -221,9 +223,16 @@ class TidyCommands(unittest.TestCase):
                         ("in-wal", str(Path(meta["agent_dir"]) / "task-2.md"), str(path)))
             con.commit()
             before = self.tree()
-            self.assertEqual({item["id"] for item in self.plan(run)["tidy"][0]["sessions"]},
-                             {"checkpointed", "in-wal"})
-            self.assertEqual(self.tree(), before)
+            native = {path: path.read_bytes() for path in db.parent.rglob("*") if path.is_file()}
+            with contextlib.ExitStack() as patches:
+                for name in ("purge_preview_homes", "purge_helper_refs", "purge_agy_index",
+                             "purge_lib", "helper_usage", "codex_rollouts"):
+                    patches.enter_context(mock.patch.object(
+                        self.hd, name, side_effect=AssertionError("tidy must not look up native sessions")))
+                self.assertEqual(self.plan(run), first)
+                self.assertEqual(self.tree(), before)
+                self.execute(run, first)
+            self.assertEqual({path: path.read_bytes() for path in native}, native)
 
     def test_home_alias_is_resolved_but_call_directory_symlink_is_protected(self):
         run = self.run_folder()
@@ -248,7 +257,7 @@ class TidyCommands(unittest.TestCase):
         self.assertTrue(temporary.is_symlink())
         self.assertTrue((outside / "report.json").exists())
 
-    def test_usage_snapshot_survives_native_log_deletion(self):
+    def test_tidy_preserves_recorded_usage_and_native_logs(self):
         run = self.run_folder()
         meta = self.helper(run)
         rollout, _ = self.codex("usage", str(Path(meta["agent_dir"]) / "task-1.md"))
@@ -258,8 +267,9 @@ class TidyCommands(unittest.TestCase):
                     "total_token_usage": {"input_tokens": 120, "cached_input_tokens": 30, "output_tokens": 9}}}
             }) + "\n")
         expected = self.hd.helper_usage(meta)
+        self.hd.event(meta, "codex", **expected)
         self.execute(run)
-        self.assertFalse(rollout.exists())
+        self.assertTrue(rollout.exists())
         events = [json.loads(line) for line in (Path(meta["agent_dir"]) / "events.jsonl").read_text().splitlines()]
         snapshot = next(entry for entry in events if entry["ev"] == "codex")
         self.assertEqual(snapshot["tokens"], expected["tokens"])
@@ -358,11 +368,11 @@ class TidyCommands(unittest.TestCase):
         other = self.run_folder("test-other", archived=False)
         self.helper(other, agent="claude", agent_session="other-run")
         paths = [self.claude(sid) for sid in ("same-run", "other-run")]
-        self.assertEqual(self.plan(run)["tidy"][0]["sessions"], [])
+        self.assertNotIn("sessions", self.plan(run)["tidy"][0])
         self.execute(run)
         self.assertTrue(all(path.exists() for path in paths))
 
-    def test_rollouts_without_database_rows_and_stale_tidied_failure_are_retried(self):
+    def test_stale_tidied_failure_can_retry_while_unindexed_rollouts_are_kept(self):
         run = self.run_folder()
         meta = self.helper(run, tidied={"at": 1}, tidy_failed=["session: interrupted"])
         rollout = self.write(self.w.root / "native" / "unusual.jsonl",
@@ -374,52 +384,54 @@ class TidyCommands(unittest.TestCase):
         self.write(Path(meta["agent_dir"]) / "handoff" / "r0" / "handoff.json",
                    {"round": 0, "from": {"agent": "codex", "rollouts": [str(old)]}})
         plan = self.plan(run)
-        self.assertEqual({item["id"] for item in plan["tidy"][0]["sessions"]},
-                         {"recorded-rollout", "handoff-rollout"})
+        self.assertNotIn("sessions", plan["tidy"][0])
         self.execute(run, plan)
-        self.assertFalse(rollout.exists())
-        self.assertFalse(old.exists())
+        self.assertTrue(rollout.exists())
+        self.assertTrue(old.exists())
         self.assertNotIn("tidy_failed", self.meta(run))
-        self.assertEqual(self.meta(run)["tidied"]["sessions"], 2)
+        self.assertNotIn("sessions", self.meta(run)["tidied"])
 
-    def test_partial_session_failure_preserves_retry_paths_after_db_row_disappears(self):
-        run = self.run_folder()
-        meta = self.helper(run)
+    def test_partial_temp_failure_retries_without_touching_native_sessions(self):
+        wt = self.worktree("T1", "cc/x/T1")
+        run = self.run_folder(tasks={"T1": {"status": "merged", "branch": "cc/x/T1", "worktree": str(wt)}})
+        meta = self.helper(run, "T1", mode="write", dir=str(wt))
+        temporary = Path(meta["report"]).parent
         arbitrary, db = self.codex("arbitrary", str(Path(meta["agent_dir"]) / "task-1.md"), arbitrary=True)
-        successful = self.claude("successful")
-        meta["claude_sessions"] = ["successful"]
+        native_claude = self.claude("also-kept")
+        meta["claude_sessions"] = ["also-kept"]
         self.hd.save(run, meta)
-        lib = self.hd.purge_lib()
-        original = lib._delete_path
+        original = self.hd.purge_remove
 
-        def fail_arbitrary(path, result):
-            if path == arbitrary:
-                result["failed"].append((str(path), "fixture deletion failed"))
-            else:
-                original(path, result)
+        def fail_temporary(path):
+            if Path(path) == temporary:
+                raise OSError("fixture deletion failed")
+            return original(path)
 
-        with mock.patch.object(self.hd, "purge_lib", return_value=lib), mock.patch.object(
-                lib, "_delete_path", side_effect=fail_arbitrary):
+        with mock.patch.object(self.hd, "purge_remove", side_effect=fail_temporary):
             output = self.execute(run, code=3)
         self.assertIn("TIDY_PARTIAL=1", output)
-        self.assertIn("FAILED=a\tsession codex:arbitrary:", output)
-        self.assertNotIn("tidied", self.meta(run))
-        self.assertTrue(self.meta(run)["tidy_failed"])
-        self.assertFalse(successful.exists())
+        self.assertIn("FAILED=T1\ttemp:", output)
+        self.assertNotIn("tidied", self.meta(run, "T1"))
+        self.assertTrue(self.meta(run, "T1")["tidy_failed"])
+        self.assertNotIn("sessions", self.meta(run, "T1")["tidy_pending"])
+        self.assertNotIn("sessions_done", self.meta(run, "T1")["tidy_pending"])
+        self.assertFalse(wt.exists())
+        self.assertFalse(self.git("branch", "--list", "cc/x/T1").strip())
+        self.assertTrue(native_claude.exists())
         self.assertTrue(arbitrary.exists())
-        self.assertFalse(Path(meta["report"]).parent.exists())
+        self.assertTrue(temporary.exists())
         with contextlib.closing(sqlite3.connect(db)) as con:
-            self.assertEqual(con.execute("SELECT id FROM threads").fetchall(), [])
+            self.assertEqual(con.execute("SELECT id FROM threads").fetchall(), [("arbitrary",)])
         plan = self.plan(run)
-        self.assertEqual(plan["tidy"][0]["sessions"], [{"agent": "codex", "id": "arbitrary", "files": 1}])
-        with mock.patch.object(self.hd, "purge_lib", return_value=lib), mock.patch.object(
-                lib, "delete_session", wraps=lib.delete_session) as deletion:
-            self.assertIn("TIDIED=1", self.execute(run, plan))
-            deletion.assert_called_once_with("codex", "arbitrary")
-        self.assertFalse(arbitrary.exists())
-        self.assertEqual(self.meta(run)["tidied"]["sessions"], 2)
-        self.assertNotIn("tidy_failed", self.meta(run))
-        self.assertNotIn("tidy_pending", self.meta(run))
+        self.assertNotIn("sessions", plan["tidy"][0])
+        self.assertIn("TIDIED=1", self.execute(run, plan))
+        self.assertTrue(arbitrary.exists())
+        self.assertTrue(native_claude.exists())
+        self.assertFalse(temporary.exists())
+        self.assertEqual(self.meta(run, "T1")["tidied"]["worktree"], str(wt))
+        self.assertEqual(self.meta(run, "T1")["tidied"]["branch"], "cc/x/T1")
+        self.assertNotIn("tidy_failed", self.meta(run, "T1"))
+        self.assertNotIn("tidy_pending", self.meta(run, "T1"))
 
     def test_report_copy_failure_keeps_temporary_reports_and_can_retry(self):
         run = self.run_folder()
@@ -456,7 +468,7 @@ class TidyCommands(unittest.TestCase):
         self.assertTrue(self.meta(run)["open"])
         self.assertNotIn("tidied", self.meta(run))
         self.execute(run)
-        self.assertFalse(native.exists())
+        self.assertTrue(native.exists())
 
     def test_close_with_transient_unknown_observation_stays_retryable_instead_of_lost(self):
         run = self.run_folder()
