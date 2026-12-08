@@ -1,6 +1,6 @@
 # Herdr + cc-dispatch
 
-Herdr 默认窗口的标签栏有 Dispatch 按钮，工作区旁有 cc-dispatch 面板。Herdr 原生 Agents 栏显示子 agent 的存活、状态和父子关系；面板按 **Topic → Task → 运行明细** 展示目标、草稿、派发请求、结论，以及运行内的子 agent、轮次、回报和历史。Topic 对应一个问题或目标，Task 对应一次 skill 工作；dev 的 T1、T2 等内部任务卡在该 Task 的运行明细中展示。
+Herdr 默认窗口的标签栏有 Dispatch 按钮，工作区旁有 cc-dispatch 面板。Herdr 原生 Agents 栏显示子 agent 的存活、状态和父子关系；面板按 **Topic → Task → 运行明细** 展示目标、草稿、派发请求、结论，以及运行内按卡片分组的子 agent、轮次、回报和历史。Topic 对应一个问题或目标，Task 对应一次 skill 工作；dev 的 T1、T2 等内部任务卡在该 Task 的运行明细中展示。
 
 下文命令里的 `$HD` 是 `shared/scripts/hd_dispatch.py` 的绝对路径，`$ROOT` 是仓库根目录，`$RD` 是运行目录。
 
@@ -25,9 +25,9 @@ Herdr 默认窗口的标签栏有 Dispatch 按钮，工作区旁有 cc-dispatch 
 - **Task 依赖**：`dependsState(topics, srcTopic, ref)` 解析同 Topic 的 `k2` 与跨 Topic 的 `<topic>:k2`。按 topic.json 与绑定运行的 state/control 快照区分 done、pending、stopped、abandoned、missing、cycle；pending 显示“等 Topic·Task”，stopped/abandoned/missing/cycle 分别显示“依赖已终止/已放弃/已删除/成环”，成环附完整路径。pending/stopped/cycle 禁用派发、改派和重发；abandoned/missing 提示后放行；折叠时也显示依赖提示。
 - **Backlog**：新增、编辑或删除待细化条目，逐条请求负责人细化。细化只建草稿，完成后由用户选择 Task 派发。条目显示未细化、细化中或已细化及关联 task_ids；排队中的细化在 Topic 没有负责人或负责人不在线时说明原因。
 - **Topic 控制**：操作前确认影响的 Task。暂停记下本次挂起的运行，阻止投递、启动与激活；继续只恢复这一批，保留之前单独暂停的运行；终止撤销未确认请求、保留草稿，并在后台逐个终止未结束的运行，运行明细可读各自的 `stop.md`。
-- **Task 整理**：Task 行有未整理、终端不在工作的调用时显示“整理”，删除中或终止中不显示。确认框列出将整理的标题，以及保留的标题和原因，无可整理项时不能确认。已结束的只读调用、已合入集成分支且标为 `merged` 的 dev 卡片、已收尾或归档运行中的其他 `write`/`net` 调用可整理。还在工作（含等人、出错、重试、等网络或状态无法确认）、已中断等恢复、已冻结等移交、已搁置、未合并的 dev 卡片和既未收尾也未归档运行中的其他写代码调用保留，并显示原因。
-- **整理内容与回报**：关闭终端，从 Claude Code、Codex、Antigravity 的全局原生会话库删除该调用各轮会话（包括 Codex 线程、历史和索引），删除专用 worktree、卡片或测试分片分支、临时文件和快照；仍被本次未整理调用引用的会话、主仓库、目标目录、集成 worktree 和集成分支保留。各轮回报先保存到 `agents/<call>/report-r<k>.json`，成功后才删 `/tmp/cc-dispatch/`（或 `$CC_HD_HOME`）下对应的临时目录；任务文件、调用记录、events 和交接说明保留。列表折叠成“已整理 N 个”，展开仍可看结果和回报，已整理的写代码调用只显示回报。
-- **整理命令与提醒**：用户或该运行的控制主 agent 先 `python3 $HD tidy plan --run $RD [--json]` 只读预览，再 `python3 $HD tidy run --run $RD --plan <PLAN>` 执行；agent 只能整理自己控制的运行。确认时仍有已完成但未合入的卡片，只给该运行的控制主 agent 发 `[cc-dispatch 面板] 用户整理了 Task「…」`，请它按原流程验收合并、更新为 `merged` 后再 plan → run；主 agent 也可在卡片合入后主动整理。主 agent 不在线、正忙或输入框有未发送文字时显示未送达原因。`PLAN_CHANGED` 时刷新预览并提示“内容有变化，请再确认”；执行后显示整理个数、失败项和通知结果，部分失败可重新预览后重试剩余项。
+- **Task 整理**：Task 行有未整理、终端不在工作的调用时显示“整理”，删除中或终止中不显示。确认框列出将整理的标题，以及保留的标题和原因，无可整理项时不能确认。已结束的只读调用、已合入集成分支且标为 `merged` 的 dev 卡片及归属该卡的附属调用（含 `write`/`net`）、已收尾或归档运行中的其余写代码调用可整理。还在工作（含等人、出错、重试、等网络或状态无法确认）、已中断等恢复、已冻结等移交、已搁置、未合并的 dev 卡片和既未收尾也未归档且不归属已合并卡片的其他写代码调用保留，并显示原因。
+- **整理内容与回报**：只关闭终端，删除专用 worktree、卡片或测试分片分支、临时文件和快照引用；原生会话保留到删除整个 Topic 或运行时，主仓库、目标目录、集成 worktree 和集成分支保留。各轮回报先保存到 `agents/<call>/report-r<k>.json`，成功后才删 `/tmp/cc-dispatch/`（或 `$CC_HD_HOME`）下对应的临时目录；任务文件、调用记录、events 和交接说明保留。确认框和结果说明回报与会话都保留。已整理调用并入各自卡片或「已完成 N 个」分组，展开仍可看结果和回报，已整理的写代码调用只显示回报。
+- **整理命令与提醒**：用户或该运行的控制主 agent 在卡片合入后用 `python3 $HD card merged --run $RD --card T<n>`，写入 `merged` 并自动整理该卡全部符合资格的子 agent，无需计划编号。整理本运行其他调用时先 `python3 $HD tidy plan --run $RD [--json]` 只读预览，再 `python3 $HD tidy run --run $RD --plan <PLAN>` 执行；agent 只能整理自己控制的运行。确认时仍有已完成但未合入的卡片，只给该运行的控制主 agent 发 `[cc-dispatch 面板] 用户整理了 Task「…」`，请它按原流程验收合并后运行 `card merged`；每张卡合入后就运行，不用等面板提醒。主 agent 不在线、正忙或输入框有未发送文字时显示未送达原因。`PLAN_CHANGED` 时刷新预览并提示“内容有变化，请再确认”；执行后显示整理个数、失败项和通知结果，部分失败可重新预览后重试剩余项，`card merged` 部分失败可直接重复执行。
 - **归档与删除**：归档要求所有已绑定 Task 完成或其运行已终止，且各运行没有未回答待决项，草稿不挡归档。归档撤销未确认请求并同步运行的 `archived` 标记。“已归档 N 个”旁在 N 大于 0 时显示“全部删除”，包含没有 `topic.json` 的历史运行；单个“删除”和“全部删除”共用同一实现。用户确认后清理 Topic 与运行记录、子 agent 终端、回报与临时文件、快照 ref、面板缓存、复盘台账、运行的 worktree 和分支、专属交接批次与共享批次中的对应条目、本 Topic 的消息（未删除的 Topic 发来的往来保留），以及子 agent 和符合删除条件的主 agent 原生会话。
 - **删除确认框**：列出将删除的 Topic 数和标题、运行数、worktree 数、全部分支，单独醒目列出未合入主分支的分支；分别显示将删除的子 agent、主 agent 会话数，以及保留的主 agent 会话与原因。主会话按 agent 类型和会话 id 跨当前仓库与登记仓库核对：出现在删除集合之外的 Topic 或运行（含已完成未归档）时保留；记录它的终端仍在线且前台不是 shell，或终端状态无法确认时也保留。整体预检有阻挡时显示原因并禁用确认，中途失败显示失败项，供重试。
 - **agent 清理申请**：agent 只能用 `python3 $HD purge request --repo "$ROOT" --why "<清理理由>"` 申请删除已归档内容，并告诉用户去面板确认；申请只写记录。面板自动打开同一个删除确认框，标题注明“`<agent>` 申请删除全部已归档 Topic”并显示理由；用户执行或取消后回报申请终端。
@@ -35,11 +35,22 @@ Herdr 默认窗口的标签栏有 Dispatch 按钮，工作区旁有 cc-dispatch 
 Task 的运行明细保留以下信息和操作：
 
 - 主 agent 的额度、交接包、复制交接或接手提示、暂停或终止状态与 `stop.md`；后台任务列在所属 Task 里、和子 agent 调用同级，每个一行：运行中的前面转圈、右侧写运行时长，结束的在标题和类型标签之后标对勾或叉、右侧只写用时；点开详情头部显示状态、开始时间和用时，命令、实时进程（运行中）和输出合在一篇可滚动的文档里分段显示。Topic 合并下属运行的统计，耗时取时段并集。
-- 运行内的 dev 卡片进度，分开计数已合并、验收中、进行中、排队中与已搁置；没有子 agent 的卡片显示依赖或备注。子 agent 每行显示调用名、中文标题、模式、effort、轮次与失败信息，已结束终端仍保留历史。
+- 运行内的 dev 卡片进度，分开计数已合并、验收中、进行中、排队中与已搁置；没有子 agent 的卡片显示依赖或备注。Task 内按卡片分组：卡片自身调用一行，复核、诊断等附属调用缩进挂在下面；附属调用全结束且无需处理时默认折叠成「另有 N 个复核/诊断」，有工作中或需处理的就默认展开。不属于卡片的已结束调用折叠成「已完成 N 个」，其余照常列出；已整理调用并入各自分组，仍能打开回报。子 agent 每行显示调用名、中文标题、模式、effort、轮次与失败信息，已结束终端仍保留历史。
 - 子 agent 状态文案用中文：等你、失败、等网络、重试中、已暂停、进行中、回报不合格、待收回报、待验收、验收中、回报合格、已合并、已完成、已搁置、已结束。断网恢复和服务端重试由脚本处理。
-- 行内按钮为“结果”“任务”“查看”“清理”“询问”或“请求验收”“移交…”。结果和子 agent 任务文件用有大纲的文档视图，支持“排版 / 原文”；查看跳到所属主 agent 的标签页并 peek 子 agent。“清理”与 `cleanup` 只关闭并移除终端，保留会话、worktree、临时文件和回报；整理会删除符合资格调用的资源并保留回报与记录。清理与移交先确认，移交框显示目标 agent、工作目录、下一轮和隔离说明。
+- 行内按钮为“结果”“任务”“查看”“清理”“询问”或“请求验收”“移交…”。结果和子 agent 任务文件用有大纲的文档视图，支持“排版 / 原文”；查看跳到所属主 agent 的标签页并 peek 子 agent。“清理”与 `cleanup` 只关闭并移除终端，保留会话、worktree、临时文件和回报；整理删除符合资格调用的专用资源并保留会话、回报与记录。清理与移交先确认，移交框显示目标 agent、工作目录、下一轮和隔离说明。
 - **待决项**：未回答的优先，decision 在 question 前，同类按提问时间排序。点击显示背景、open_questions、影响的卡片、选项、推荐与理由、补充输入和消息预览。发送写入所属运行的 `answers.jsonl` 并通知主 agent；主 agent 不在时按钮为“保存回答”。主 agent 用 `ask --resolve` 关闭条目；搁置卡片没有显式待决项时补“继续做 / 不做了”。
+- **dev 派发上限**：dev 运行中，脚本强制检查 `LIMIT_REWORK`（单卡返工）、`LIMIT_CHECKS`（单卡附属只读调用，含已整理的）和 `LIMIT_PARALLEL`（本运行未整理、终端存活且状态非 `done`/`idle` 的调用）。三项初始上限都是 3；拒绝输出 `FAILURE=LIMIT_*`、`ASK=`、`USED=`、`LIMIT=`，不启动或投递，并自动写入待决项。面板沿用通用决定框：单卡可选 `allow`「再给 3 次」、`rethink`「换做法：主 agent 重新拆卡或改方案」（推荐）、`park`「搁置这张卡」；并行可选 `allow`「再给 3 个名额」、`wait`「等手上的做完再派」（推荐）。每次同 id 的 `choice: allow` 答案使对应额度再加 3。主 agent 读取 `ASK=`，向用户说明并等面板或对话答复，放宽后重试、换做法则重新拆卡或改方案、搁置按 dev 4.5 处理；不换调用名、不开新运行绕过。
 - **跨 Topic 修改申请**：目标 Topic 的“需要你处理”与待决项共用区域，未决申请按提交时间排列，列出申请方 Topic 标题与 agent、summary、理由和多久前。点开可读完整身份、理由、目标操作与逐项中文参数说明；“批准并执行（推荐）”为主按钮，“驳回”直接决定，“其他回复”展开附言且必须填写后发送。成功关闭并刷新；决定失败保留弹窗与附言，`APPROVAL_CLOSED` 提示已处理并刷新，`STATE=failed` 留在弹窗展示执行原因且不能再次执行。已处理申请默认折叠，展开显示最近 5 条并可查看结果。底部“项等你”包含 open 申请；只有申请、没有进行中 Task 的 Topic 也保持靠前。
+
+卡片派发用 `run --card` 指定归属，合入后用 `card merged`；整理本运行其他调用时先预览再执行：
+
+```bash
+python3 $HD run --run $RD --call T<n> --card T<n> \
+  --mode write --effort high --dir <WT> --schema <SCHEMA> --prompt <PROMPT>
+python3 $HD card merged --run $RD --card T<n>
+python3 $HD tidy plan --run $RD [--json]
+python3 $HD tidy run --run $RD --plan <PLAN>
+```
 
 ## How it behaves
 
@@ -50,12 +61,14 @@ Task 的运行明细保留以下信息和操作：
 - 面板读取 release 输出的 `BATCH=`、`PROMPT=`、`RUNS=`、`TOPICS=`，直接复制或发送 `PROMPT=` 文件内容；原 agent 的 `handoff --all` 也给出同一格式提示。提示让新 agent 运行 `python3 $HD takeover --batch <批次目录>`，先读 READ 清单，再对各 Topic 执行 `topic peers`、对各运行执行 `ask --list`。原 agent 留下的说明有就读，没有时以运行的 state.json、log.md、agents/ 回报、worktree、git 现状和 Topic 的 summary.md、Task 结论、待决项、未确认消息为准，自己整理进度与实际接手范围，向用户复述后等确认。
 - 批次接手先运行后 Topic，原 agent 在线或状态无法确认都可接手；`RUN_ADOPTED=`、`TOPIC_ADOPTED=` 确认成功项，`SKIPPED_RUN=` 表示运行已由第三方控制，`TOPIC_SKIPPED=` 表示 release 已失效，`OWNER_KEPT=<topic>:<tid,...>` 表示仍有批次外的原负责人 Task，建议用户在面板“换负责人”生成新批次。`BATCH_CLOSED` 时核对最新批次；本终端重复接手已归自己的批次输出 `TAKEOVER=self` 和 READ 清单。接手完成后批次记为 taken，原 agent 对运行的写入被 RUN_CONTROL=adopted 拒绝，对 Topic 的写入被 NOT_OWNER 拒绝。原 agent 改主意用 `python3 $HD handoff --cancel --batch <批次目录>`，恢复仍可撤销的运行并清 Topic release，批次记为 cancelled。
 - `taskGroup` 返回 `you`、`active`、`queued` 或 `done`；`requestState` 返回 null、`queued` 或 `delivered`。`topicTotals` 合并运行用量且不重复计数，elapsed 取时段并集；`assignTasks` 把每个后台任务只分给一个运行，Task 下直接取它运行的那份。`loadSummary` 读取显式 Topic 的 summary.md；隐式 Topic 读取运行内存在的 research.md、result.md 或 log.md。
+- 卡片归属（`callCard(cards, call)`）：先取有效的 `call.card`（`buildCall` 从 `meta.card` 读取，缺省为 `null`），否则用调用名与 `state.tasks` 的键精确匹配或匹配 `<键>-` 前缀，多个匹配取最长键；其余返回 `null`。`run --card` 只接受已有卡片键，未知卡片不建调用。分组的折叠状态键包含 `on/topic/task/run/卡片`，不同来源、Topic、Task 和运行互不影响。
+- 只读调用交回报后，`wait`/`collect` 在 `REPORT_OK` 且终端空闲时自动关终端（`meta.open=False`），输出 `AUTO_CLOSED=`，记录 `auto_close`；写代码调用不自动关。`send` 遇到已正常关闭、未中断且未整理的调用时先恢复原会话，再投递，输出 `REOPENED=` 并记录 `reopen`；恢复失败返回 `NOT_LIVE`，已整理仍返回 `TIDIED`，已中断走 `recover`，运行和 Topic 状态的拒绝顺序保持不变。
 - `topicCmd(io, hd, args)` 通过 `TOPIC_SCRIPT` 执行 `hd_dispatch.py topic`，参数分别传 argv，先用 meta.hd，失效时从 `~/.claude/skills/cc-herdr-dispatch-*/shared/scripts/` 找脚本；Topic stop 用 nohup 在后台执行。`refresh()` 扫描后，仓库有 Topic 时调 `topic deliver --repo <repo>`，`checking()` 时跳过。
 - 修改申请通过 `topic approval-decide --repo R --topic T --id aN --decision approve|reject|answer [--note ...]` 决定，使用 `io(on)` 与原样 argv，远程机器跟随弹窗 props；提交期间禁止重复决定。`approval` 弹窗检查 `STATE` 与 `FAILURE`，保存的执行失败及 `result.output` 也可从折叠历史重开查看。
 - 请求通过 `topic request --topic <id> (--task <tid> | --items b1,b2) --type dispatch|refine --target owner|new_tab` 创建。Claude Code 派发消息为 `/cc-herdr-dispatch-<kind> --topic <id> --task <tid> --request <rid>`；其他 agent 为 `按 cc-herdr-dispatch-<kind> skill 执行，参数：--topic <id> --task <tid> --request <rid>`。细化消息指明 backlog 条目与一次性 `topic refined --topic <id> --ack <rid> --drafts <json>` 提交，只建草稿。new_tab 把 MESSAGE 作为 `tab.new` 的 task，deliver 不处理它。
 - deliver 对仓库加非阻塞锁，跳过暂停、归档、删除中或 owner 离线的 Topic，只给状态 `idle` 或 `done` 且程序匹配的负责人投递；dispatch 还要求该终端在仓库所有 Topic 下没有由它控制的已绑定、未完成且未终止的 Task，也没有送到该终端后未绑定、未撤销的派发请求。按请求时间取最早的一条，每次每个 owner 最多一条。Claude Code 提示行有未发送文字时跳过；dispatch 逐字符键入斜杠命令再 enter，refine 和其他 agent 用 `hc send --if idle`。发送成功才记 `delivered_at` 和 `delivered_to`；换负责人后，未开工的派发和细化请求按新终端重新投递。旧请求已有 delivered_at、缺少 delivered_to 时按当前负责人处理；同一负责人已送达请求由用户重发或改派。
 - skill 准备时 `topic start --run <RD>` 原样转交 --topic/--task/--request/--parent，带 Task 时从 DETAIL 读取需求并保留确认点；拒绝 REQUEST_STALE、TOPIC_PAUSED、TASK_TAKEN 或 KIND_MISMATCH 就停下。`--parent` 在同一 Topic 建子 Task，state.json.children 保留子运行目录。收尾 `topic finish --run <RD> --line <结论> --artifact <路径>` 同步完成标记和摘要；`task-add` 可提议下一步草稿。修改草稿 kind/detail 或 backlog 文字会撤销旧请求。负责人 absent 时，new_tab 派发在绑定时自动接任并输出 OWNER=claimed；原负责人还有未完成 Task 则照常开工新 Task，输出 OWNER_KEPT 并保持负责人。
-- Topic archive 检查完成与待决项，再撤销请求并同步下属运行归档；purge 持锁整体预检运行已归档、目录有效、无 working 子 agent、无 paused/stopping/handoff 运行，写 deleting 后逐个清理，失败保留 deleting 供重跑。worktree 限于仓库旁 `.cc-dispatch-wt/<repo>/` 下属于本次运行的目录，主仓库和 `state.target.path` 目标目录保留；专属交接批次整个删除，共享批次只移除对应条目并清理对应的待停止记录；先投递本 Topic 的 outbox，再清理它的消息盒：未删除的 Topic 发给它的消息和问题（含答案）保留，其余消息、摘要与 outbox 删除；重试删除时依赖通知用固定 id，不重复投递。会话清理包含 Claude Code、Codex、Antigravity 的原生文件与配套目录，以及 Codex 的线程、线程历史和会话索引。Task 激活先检查 Topic 与绑定，再清 Topic/运行归档和完成标记；新 Task 的 start 拒绝已归档 Topic。单运行 adopt/takeover 在 Topic.owner 仍为前任终端时，只有它没有其他未完成 Task 才同步更换负责人；前任负责人还有其他未完成 Task 时输出 OWNER_KEPT，建议用户在面板“换负责人”一起交出。批次接手则在运行接手完成后处理 Topic，同批已接手的 Task 不再阻挡换负责人。
+- Topic archive 检查完成与待决项，再撤销请求并同步下属运行归档；purge 持锁整体预检运行已归档、目录有效、无 working 子 agent、无 paused/stopping/handoff 运行，写 deleting 后逐个清理，失败保留 deleting 供重跑。worktree 限于仓库旁 `.cc-dispatch-wt/<repo>/` 下属于本次运行的目录，主仓库和 `state.target.path` 目标目录保留；专属交接批次整个删除，共享批次只移除对应条目并清理对应的待停止记录；先投递本 Topic 的 outbox，再清理它的消息盒：未删除的 Topic 发给它的消息和问题（含答案）保留，其余消息、摘要与 outbox 删除；重试删除时依赖通知用固定 id，不重复投递。会话清理包含 Claude Code、Codex、Antigravity 的原生文件与配套目录，以及 Codex 的线程、线程历史和会话索引，已整理调用保留的会话也一并删除。Task 激活先检查 Topic 与绑定，再清 Topic/运行归档和完成标记；新 Task 的 start 拒绝已归档 Topic。单运行 adopt/takeover 在 Topic.owner 仍为前任终端时，只有它没有其他未完成 Task 才同步更换负责人；前任负责人还有其他未完成 Task 时输出 OWNER_KEPT，建议用户在面板“换负责人”一起交出。批次接手则在运行接手完成后处理 Topic，同批已接手的 Task 不再阻挡换负责人。
 - 删除预览按来源机器 `on` 分组，每组向 `purge plan --json` 传该机器涉及的全部 `--repo`；单个 Topic 或历史运行追加 `--topic <id>` 或 `--run <目录>`。不给 Topic、运行选择器时，计划包含这些仓库的全部已归档 Topic 和未被 Topic 认领的已归档运行。用户确认后以相同选择器运行 `purge run --plan <id>`；`PLAN_CHANGED` 时刷新预览并提示“内容有变化，请再确认”。面板调用时显式清除 `HC_TERMINAL_ID`，以用户身份执行；`purge run`、`topic delete`、`delete --run` 对带该变量的 agent 一律返回 `FAILURE=USER_ONLY`。后两个命令也走同一套 purge，面板一律传计划 id。输出统计删除的 Topic、运行、worktree、分支、会话和保留会话；`PURGE_PARTIAL` 与 `FAILED=` 列出失败项和原因，支持重试。
 - `purge request` 要求 `HC_TERMINAL_ID`，将申请写入仓库登记表同目录的 `purge-request.json`（默认 `~/.cc-dispatch/purge-request.json`），记录 `id`、`at`、`by`、`repos`、`why`、`state`、`result`，输出 `REQUEST=<id>`；已有 open 请求时覆盖其仓库与理由。每轮 refresh 读取申请，同一次面板会话对同一 open 申请只自动弹窗一次。用户取消后调用 `purge request --close <id> --state cancelled`，执行后调用 `purge request --close <id> --state done --result <摘要>`，由面板关闭申请并通知仍在的发起终端。
 - The panel follows the shown space. In the focused terminal's folder (else the space's folder) it finds the git top level and reads `<repo>/.cc-dispatch/*/agents/*/meta.json`. It also reads every repository `hd_dispatch.py` lists in `~/.cc-dispatch/repos` (`$CC_DISPATCH_REPOS`; `run` and every `topic` command add theirs), and the run folder of every live terminal labelled `cc.dir`, so helpers of another repository still show. A space's folder is only where its terminals start (the focused terminal's when it was made), so a Topic shows in the space recorded as its `owner.space` wherever it is kept; with that space gone, where its runs show, else in its repository's folder. The folder's repository and those of the shown Topics each deliver their own Topic messages.
@@ -80,7 +93,7 @@ Task 的运行明细保留以下信息和操作：
 - A helper's parent is hc's `parent` while it lives, except once a new main agent ran `adopt`: hc's parent is set at start and never changes, so meta.json's `parent` (with `adopted.from`) wins then.
 - "询问" appears for blocked, failed, schema-failing and uncollected helpers (`handoffAsks`). A good report on a card still pending or running (awaiting review) gets "请求验收" instead; a card parked for the person to decide (`parkedWhy` "user": state.json's `parked_why`, else read from its note) gets "决定…" (`ansi1`), or "已回答 · 修改…" once answered, opening the decide dialog on its item. An opened row also says what the card is: "卡片已搁置 · 等你决定 · <note>" in `ansi3`, or superseded by X / dropped / its note in `muted`. It asks the helper's main agent (whatever program it is): its parent terminal (the one that dispatched it, or adopted the run), else the focused agent, else the last one focused. The dialog shows the exact message; Send runs `hc send` and focuses that agent. Sending is off while that agent is blocked or gone.
 - Hand over runs `CONTROL_SCRIPT` with `handover <run> <call> <agent>`: `hd_dispatch.py handover --run --call --to <agent> --why manual --notify` in the background (`nohup`, logging to `agents/<call>/handover.log`), since freezing gives the helper up to 3 minutes to write its note. hd_dispatch.py labels the old terminal `cc.handover=<agent>` while it freezes; the new terminal carries `cc.agent`. The dialog closes once it has started; the main agent gets a message naming the package.
-- 行内“清理”先确认，再关闭并移除子 agent 终端；会话、worktree、分支、临时文件、任务、回报与记录保留，主 agent 不收到通知。Task“整理”按上述资格删除资源，保留回报与运行历史。
+- 行内“清理”先确认，再关闭并移除子 agent 终端；会话、worktree、分支、临时文件、任务、回报与记录保留，主 agent 不收到通知。Task“整理”按上述资格删除专用资源，保留会话、回报与运行历史。
 - The toggle and close button run `layout.toggle` / `layout.hide {id: "cc-dispatch-panel"}`; the node's hidden state survives space switches and restarts.
 
 ## Built from
@@ -118,10 +131,11 @@ Task 的运行明细保留以下信息和操作：
 - `layout.switch {name: "herdr-cc-dispatch"}` shows the layout with no `.error` and empty `errors` in `herdr-app status`.
 - The tab bar shows Files、Changes 和 Dispatch；Dispatch 显示或隐藏面板，切换空间后保持状态。
 - 新建 Topic 并添加 Task，分别验证负责人派发、新标签页派发与 backlog 细化；Task 启动后归入同一 Topic，显示结论与产物，原有确认点保留。
-- Task 的运行明细列出每个调用、轮次与回报结论，子 agent 终端关闭后保留历史；历史运行显示为隐式 Topic。
-- Task“整理”列出将整理的调用与保留原因，零项不能确认，计划变化后重新确认。整理仅处理已符合资格的调用，保留工作中、中断、等移交、搁置、未合并卡片和既未收尾也未归档运行中的其他写代码调用；整理后折叠“已整理 N 个”，回报和历史仍可打开。未合入卡片的提醒只发控制主 agent，未送达显示原因；其他 agent 整理该运行被拒绝，控制主可在验收合入后自行 plan → run。
+- Task 的运行明细按卡片分组列出每个调用、轮次与回报结论；验证附属调用结束时折叠为「另有 N 个复核/诊断」，工作中或需处理时展开，不归属卡片的已结束调用折叠为「已完成 N 个」，各运行的折叠状态互不影响。子 agent 终端关闭后保留历史，已整理调用仍可点开回报，已整理的写代码调用不再读取 diff；历史运行显示为隐式 Topic。
+- Task“整理”列出将整理的调用与保留原因，零项不能确认，计划变化后重新确认。整理仅处理已符合资格的调用，包含归属已合并卡片的附属写代码调用；保留工作中、中断、等移交、搁置、未合并卡片和既未收尾也未归档且不归属已合并卡片的其他写代码调用。确认框和结果说明回报、会话保留，整理后并入各自分组，回报和历史仍可打开。未合入卡片的提醒只发控制主 agent，未送达显示原因；其他 agent 整理该运行被拒绝，控制主在验收合入后用 `card merged` 自动整理该卡，重复执行幂等。
+- 验证合格只读回报自动关空闲终端，`send` 自动恢复原会话并保留上下文；写代码调用不自动关，已中断和已整理调用仍按各自拒绝或恢复流程处理。dev 三种上限满额拒绝且不派发，待决项选项正确，每次 `allow` 后对应额度增加 3，已整理复核仍计数。
 - 暂停时请求不投递、迟到请求不启动；继续只恢复本次挂起的运行。验证 Topic 归档、取消归档，以及草稿编辑后旧请求失效。
-- 单个删除与“全部删除”使用同一确认框，包含隐式历史运行，列全资源、未合入分支、将删会话和保留主会话的原因；有阻挡时不可确认，计划变化后刷新并再次确认。确认后清理对应 worktree、分支、会话、消息与批次，部分失败可重试；agent 直接删除返回 USER_ONLY，purge request 只写申请，用户在面板执行或取消后收到结果。
+- 单个删除与“全部删除”使用同一确认框，包含隐式历史运行，列全资源、未合入分支、将删会话和保留主会话的原因；有阻挡时不可确认，计划变化后刷新并再次确认。确认后清理对应 worktree、分支、会话、消息与批次，验证先 tidy 再 purge 仍删除已整理调用的会话文件；部分失败可重试。agent 直接删除返回 USER_ONLY，purge request 只写申请，用户在面板执行或取消后收到结果。
 - 信封计数、消息分组和各状态正确；留言/提问、撤销、确认后在原对话框更新，摘要常驻消息入口，关注可添加/解除。未确认来信的旧 Topic 保持可见；依赖等待/终止/成环时派发与重发不可点，成环显示路径；只发生消息送达也触发列表重载。
 - 修改申请与待决项同处显示，批准、驳回和必填附言的回复均透传远程机器；错误保留弹窗、重复决定提示刷新、批准后执行失败展示原因；底栏计入 open 申请，已处理结果默认折叠且可查看最近 5 条。
 - 负责人徽章正确区分空闲、忙、在线和不在，release 存在时显示“已同意交出”和来源、时间；折叠后仍显示等待提示。换负责人列出一起交出的未完成 Task，空闲时可选请求整理，也可直接交接；原 agent 无响应、没有说明时仍可生成批次。换人后未开工请求和未确认留言送给新负责人。

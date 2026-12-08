@@ -26,7 +26,7 @@
 | 通过 | 1-5 全部满足 | 进入 4.6，提交并合入集成分支 |
 | 小修 | 问题集中、修法明确，并且在小活范围内：一个文件、约 20 行以内 | 你直接改，重跑验收命令，在 `log.md` 记"Claude 小修：<内容>" |
 | 返工 | 超出小修范围：问题分散在多个文件、需要重新设计某段逻辑、测试缺失、或者原因还要排查 | `hd_dispatch.py send` 发给原来的子 agent，提示格式见下 |
-| 搁置 | 返工满 3 轮、`blocked`、契约本身有错 | 停下，交给用户 |
+| 搁置 | 用户在上限待决项中选搁置、`blocked`、契约本身有错 | 按 SKILL.md 4.5 记录搁置，落实决定或交给用户 |
 
 如果某次小修改动了核心逻辑（不只是改名、补判空、调整格式），就对你的改动做一次只读复核，弥补自己审自己的盲区。
 
@@ -35,9 +35,13 @@
 用于大 diff 的验收（第 4 步）和核心逻辑的小修。开新调用，不发给实现者，避免沿用它的思路。复核调用不是卡片，不写进 `state.json.tasks`；结论记在被复核的卡的 `checks` 里（如 `{"r1": "ISSUES"}`）和 `log.md`。只读模式改不了 git 索引，派发前先由你 `git -C "$WT_ROOT/T<n>" add -N .`，让新文件出现在 `git diff` 里：
 
 ```bash
-python3 $HD run --run $RD --call T<n>-check-r<k> --mode read --effort medium \
+python3 $HD run --run $RD --call T<n>-check-r<k> --card T<n> --mode read --effort medium \
   --dir "$WT_ROOT/T<n>" --schema "$SKILL_DIR/references/check.schema.json" --prompt $RD/T<n>-check-r<k>.md
 ```
+
+复核、诊断都归属被检查的卡片，派发时传 `--card T<n>`。dev 运行中，每卡附属只读调用初始总额度为 3 个，复核与诊断共用，已整理的也计数；同一调用用 `send` 追问不新建调用。附属只读调用满额返回 `FAILURE=LIMIT_CHECKS`，给主卡 `send` 返工满额返回 `LIMIT_REWORK`，`run` 并行名额满返回 `LIMIT_PARALLEL`；按 shared/herdr.md「dev 派发上限」读取 `ASK=`，等用户决定，不换调用名、不开新运行绕过。用户每次放宽再给 3 次额度；选换做法就重新拆卡或改方案，选搁置按 SKILL.md 4.5 处理，并行名额满可等手上的做完再派。
+
+`wait`/`collect` 收到合格只读回报后自动关闭空闲终端；仍需追问时对原调用 `send`，脚本先恢复原会话。卡片合入后用 `card merged --run $RD --card T<n>` 自动整理该卡全部符合资格的调用，会话和回报保留。
 
 check-prompt：
 

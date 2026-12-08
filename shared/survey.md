@@ -52,4 +52,6 @@ python3 $HD run --run $RD --call survey --mode read --effort medium \
 
 把回报整理成调用方运行目录下的 `survey.md`，头部写一行 `base_sha: <摸底时的 HEAD>`，供下游判断能不能复用。
 
+`wait`/`collect` 收到合格只读回报后会自动关闭空闲终端；核对时需要补充证据，用 `send --call survey` 追问，脚本先恢复原会话。摸底结论采信后可按 shared/herdr.md 整理，保留原生会话与回报；摸底针对某张已有卡片时，派发追加 `--card T<n>`，计入该卡的附属只读调用额度。
+
 会左右决策的位置（写进契约、决定怎么拆、决定修在哪一层）你逐一打开那一段核对（`sed -n '<起>,<止>p'`）；与回报不符时以你看到的为准，并在 `survey.md` 里更正。其余线索照录。

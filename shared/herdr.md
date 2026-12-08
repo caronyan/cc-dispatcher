@@ -81,7 +81,7 @@ Topic 是一个问题或目标，Task 是其中一次 skill 工作（`research`�
 
 **面板派发**：Claude Code 收到 `/cc-herdr-dispatch-<kind> --topic <id> --task <tid> --request <rid>`；其他 agent 收到 `按 cc-herdr-dispatch-<kind> skill 执行，参数：--topic <id> --task <tid> --request <rid>`。照常进入对应 skill 的准备步骤。research、review、retro 的这类命令是用户从面板发起的调用；主 agent 不自行调用 retro，research、review 只按「提议后调用」在用户确认后调用。
 
-**面板整理提醒**：收到 `[cc-dispatch 面板] 用户整理了 Task「…」` 时，对消息列出的未合入卡片按原流程验收、合并并把状态写为 `merged`，再按「派发与回报」先 `tidy plan` 查看、后 `tidy run` 整理自己控制的运行；未通过验收或已搁置的卡片继续保留。
+**面板整理提醒**：收到 `[cc-dispatch 面板] 用户整理了 Task「…」` 时，对消息列出的未合入卡片按原流程验收、合并，再运行 `python3 $HD card merged --run $RD --card T<n>`，写入 `merged` 并自动整理该卡片的全部符合资格的子 agent；未通过验收或已搁置的卡片继续保留。
 
 面板只向在线、状态为 `idle` 或 `done` 且当前程序与记录一致的负责人投递；`idle` 的文本发送带 `--if idle`，`done` 因 hc 不支持相应条件而在检查后直接发送。派发还要求该终端在仓库所有 Topic 中都没有由它控制的已绑定、未完成且未终止的 Task，也没有送到该终端后未绑定、未撤销的派发请求；细化只要求空闲，可跳过被挡住的派发。Topic 暂停、终止中、归档或删除中时不投递；终止期间也拒绝启动和激活运行，到期的自动重试、`recover` 和移交也不再启动或唤醒子 agent；终止进程中途退出时，再终止一次即可收尾。终止后清除暂停记录，继续只恢复仍为暂停的运行。暂停时仍可撤销请求。Claude Code 提示行已有未发送文字时也不投递，细化消息中的标题换行与控制字符会替换为空格。
 
@@ -175,9 +175,10 @@ python3 $HD topic refined --topic <id> --ack <rid> --drafts '<JSON 数组或文�
 
 ```bash
 python3 $HD run --run $RD --call <调用名> --mode read|write|net --effort medium|high \
-  --dir <工作目录> --prompt <提示文件> --schema <回报 schema> --title "<任务的中文短标题>"
+  --dir <工作目录> --prompt <提示文件> --schema <回报 schema> --title "<任务的中文短标题>" [--card T<n>]
 ```
 
+- `--card`：实现、复核、诊断等调用归属某张卡时都传该卡编号；必须是 `state.json.tasks` 中的键，否则返回 `FAILURE=UNKNOWN_CARD`，不建调用。未传时，调用名等于卡片编号或以 `<卡片编号>-` 开头的自动归到该卡，多项匹配取最长编号；其余调用不属于卡片。归属写入 `meta.json.card`，`status` 每行显示 `card=<卡片|->`。面板在 Task 内按卡片分组，附属调用挂在卡片下面。
 - `--mode`：`read` 只读（摸底、调研、审查、复核）：子 agent 在 `/tmp/cc-dispatch` 下自己的目录里运行，`--dir` 指向的仓库或 worktree 能读不能写。`write` 在 `--dir` 里改动，终端不联网。`net` 同 `write`，但终端能联网，只在任务确实要装新依赖或访问外部接口时用，理由写进记录。三种模式都能用网页搜索查资料。
 - `--title`：一个中文短标题概括这次调用在做什么（`刷新令牌`、`折扣取整`），面板上这一行显示为"调用名 标题"，让用户一眼认出它；调用名本身已经说清时（`unit`、`stress-r1`）可以省略。
 - 面板是中文的：写给面板和用户看的文字（`--title`、`state.json` 里卡片的 title、note、result，待决项的标题、上下文和选项）都用中文写；调用名、卡片编号、命令、路径保持原样。子 agent 的回报由 `hd_dispatch.py` 发给它的消息要求用中文写。
@@ -188,6 +189,25 @@ python3 $HD run --run $RD --call <调用名> --mode read|write|net --effort medi
 - `--dir` 下首次运行 Codex 时会弹出"信任这个目录"的确认，脚本自动确认；worktree 继承所属仓库的信任。
 - 输出最后一行 `FAILURE=none` 且 `FIRST_MESSAGE=sent` 才算派出；把 `CALL`/`NAME` 记进 `state.json`。
 - **提示要窄**：范围写到文件和行号，子 agent 每多一步探索都更慢。提示里不用写回报格式和回报路径，脚本会把它们写进任务文件头。
+
+**dev 派发上限**：dev 运行中由脚本在启动或投递前强制检查。三项初始上限都是 3；每条对应 `ASK` 的 `choice: allow` 答案再增加 3，答案保存在 `$RD/answers.jsonl`。
+
+| FAILURE | 触发条件与待决项 |
+|---|---|
+| `LIMIT_REWORK` | `send` 给卡片本身（调用名等于卡片编号），已用完该卡的返工额度；首轮实现不计返工。`ASK=limit:<卡片>:rework`。 |
+| `LIMIT_CHECKS` | `run` 新的附属只读调用，卡片已有的复核、诊断等只读调用数已到上限；不含卡片本身，已整理的仍计数。`ASK=limit:<卡片>:checks`。 |
+| `LIMIT_PARALLEL` | `run` 新调用，本运行未整理、终端存活且状态不是 `done`/`idle` 的调用数已到上限。`ASK=limit:run:parallel`。 |
+
+拒绝时退出码为 3，输出 `FAILURE=LIMIT_*`、`LIMIT=<上限>`、`USED=<已用>` 和 `ASK=<id>`；不建新调用、不投递提示，脚本已在 `asks.json` 写好同 id 的待决项。单卡上限提供三个选项：`allow`「再给 3 次」、`rethink`「换做法：主 agent 重新拆卡或改方案」（推荐）、`park`「搁置这张卡」；并行上限提供 `allow`「再给 3 个名额」、`wait`「等手上的做完再派」（推荐）。
+
+主 agent 读取 `ASK=` 对应项，向用户说明 `USED`、`LIMIT` 和选项，等待面板或对话答复；不换调用名、不开新运行绕过，也不按 Codex 不可用降级。按答案处理：
+
+- **放宽**：确认同 id 的 `choice: allow` 已记入 `answers.jsonl` 后，按原参数重试，每次放宽增加 3 次额度（并行项增加 3 个名额）。对话答案尚未同步时，把这次已批准的选择按答案结构（`id`、`at`、`choice`、`label`、`text`、`by`）追加到该文件，`at` 用当前 Unix 秒数，`by` 用 `conversation`；同一个答案只记一次。
+- **换做法**：重新拆卡或改方案，更新契约、任务卡与依赖，再按新方案推进。
+- **搁置**：按 dev SKILL.md 4.5 写 `status: parked`、`parked_why: user` 和原因，保留已有结果。
+- **等手上的做完再派**：照常收回报、验收，释放并行名额后再派。
+
+决定落实后按「待决项」用 `ask --resolve <id> --decision "…"` 关闭原项；只关闭待决项不会增加额度。
 
 **等待**：一批派完后，用 Bash 的 `run_in_background: true` 启动
 
@@ -206,7 +226,7 @@ NESTED=…             （子 agent 自己启动了终端时才有，已被清�
 WORKING=T2,T3 | none
 ```
 
-- `REPORT_OK`：读回报文件（JSON），进入验收。
+- `REPORT_OK`：读回报文件（JSON），进入验收。`wait`/`collect` 对交出合格回报、终端仍在且空闲（`done`/`idle`）的 `read` 调用自动关闭终端，输出 `AUTO_CLOSED=<调用名>` 并记 `auto_close` 事件；会话和回报保留，写代码调用不自动关终端。
 - `REPORT_MISSING`/`REPORT_BAD`：子 agent 结束了这一轮但没交合格的回报，`send` 一句"回报文件缺失/不符合 schema：<问题列表>，请按任务文件要求重写回报"。同一调用连续两次仍不合格，按 `other` 处理。
 - `FAILURE=`：按"调用失败"处理。同一段里紧跟着 `FALLBACK=<调用名> agy→codex …` 时，这个调用已经自动换成 Codex 接着做，不用处理。
 - `WORKING` 不是 `none` 时，处理完这一批后再启动一次 `wait`。`RETRYING=` 里的调用正在自动重试，同样算在 `WORKING` 里。
@@ -221,7 +241,7 @@ WORKING=T2,T3 | none
 
 herdr 也会把 Codex、Claude 子 agent 出错、等人、退出的通知（`<hc>…</hc>`）直接送进对话；agy 子 agent 不发这类通知，它的状态只由 `wait`/`collect` 报告（agy 启动时会短暂报"等人（auth）"，持续 30 秒以上才算数）。收到时运行 `python3 $HD collect --run $RD`，按它的输出处理；`wait` 若还在后台跑，它之后报到同一状态时不会重复。
 
-**返工与追问**：写提示文件，`python3 $HD send --run $RD --call <调用名> --prompt <提示文件>`，然后照常启动 `wait`。上一轮的回报会改名为 `report.r<k>.json` 保留。子 agent 已退出（`STATE=finished`/`gone`）时 `send` 会拒绝，改用 `run` 开新调用，把需要的上下文写进提示。
+**返工与追问**：写提示文件，`python3 $HD send --run $RD --call <调用名> --prompt <提示文件>`，然后照常启动 `wait`。上一轮的回报会改名为 `report.r<k>.json` 保留。终端已正常结束或自动关闭（`STATE=finished`/`gone`）、未中断且未整理时，`send` 会先恢复原会话，输出 `REOPENED=<调用名>` 并记 `reopen` 事件，再投递本次提示，追问保留上下文。恢复失败才返回 `FAILURE=NOT_LIVE`，按提示用 `run` 开新调用并带原卡的 `--card`、补齐上下文；已中断（`lost`）的仍按「中断后恢复」处理，已整理的仍返回 `FAILURE=TIDIED`。运行暂停、终止或 Topic 删除中的拒绝先按原规则处理；`FAILURE=LIMIT_*` 按上面的派发上限处理。
 
 **子 agent 移交**：一个子 agent 没法再接着做时，把它的进度交给另一个新会话，调用名、工作目录和回报路径都不变：
 
@@ -237,16 +257,24 @@ python3 $HD handover --run $RD --call <调用名> [--to codex|claude|agy] [--why
 
 调用的历史（派发、返工、重试、每次交回、卡住）由脚本记在 `$RD/agents/<调用名>/events.jsonl`，给面板和复盘用，你不用读也不用写。
 
-**其他子命令**：`pause`/`resume`/`stop --run $RD` 由用户在面板上确认后执行，你不要自己运行（上面说的终止后恢复除外）。`status --run $RD` 列出所有调用的状态；`diagnose --run $RD --call <调用名>` 重新判断失败类别并显示屏幕；`cleanup --run $RD [--call <调用名>]` 只关闭并移除子 agent 终端，会话、worktree、分支、临时文件和回报保留。一个调用的事做完（验收通过、结论已采信）就 `cleanup` 它；收尾时对整个运行 `cleanup`。
+**其他子命令**：`pause`/`resume`/`stop --run $RD` 由用户在面板上确认后执行，你不要自己运行（上面说的终止后恢复除外）。`status --run $RD` 列出所有调用的状态与卡片归属；`diagnose --run $RD --call <调用名>` 重新判断失败类别并显示屏幕；`cleanup --run $RD [--call <调用名>]` 只关闭并移除子 agent 终端，会话、worktree、分支、临时文件和回报保留。一个调用的事做完（验收通过、结论已采信）且终端未自动关闭时就 `cleanup` 它；收尾时对整个运行 `cleanup`。
 
-**整理已完成的子 agent**：用户可在面板 Task 行点“整理”，或从命令行执行；主 agent 也可以在卡片合入后或运行收尾后主动整理。agent 只能执行自己控制的运行（接手后以当前控制主为准），不能整理其他主 agent 的运行。先查看只读计划，再用输出的 `PLAN=` 执行：
+**整理已完成的子 agent**：用户可在面板 Task 行点“整理”，或从命令行执行；主 agent 在卡片合入后运行：
+
+```bash
+python3 $HD card merged --run $RD --card T<n>
+```
+
+它保留卡片其他字段，把 `state.json.tasks` 中该卡状态写为 `merged`，再自动整理所有归属该卡且符合资格的调用，包括实现、复核和诊断，不需要计划编号。输出 `CARD=`、`STATUS=merged`、`TIDIED_CALLS=<调用名列表|none>`；保留项逐个输出 `KEPT_CALL=<调用名><TAB><原因>`，失败项输出 `FAILED=`，部分失败时 `TIDY_PARTIAL=1`、退出码 3。重复执行幂等，可重试剩余项。用户或该运行的控制主可执行，其他 agent 收到 `FAILURE=NOT_MINE`；卡片不存在时为 `FAILURE=UNKNOWN_CARD`。
+
+运行收尾或需要整理本运行其他调用时，先查看只读计划，再用输出的 `PLAN=` 执行。agent 只能整理自己控制的运行（接手后以当前控制主为准），不能整理其他主 agent 的运行：
 
 ```bash
 python3 $HD tidy plan --run $RD [--json]
 python3 $HD tidy run --run $RD --plan <PLAN>
 ```
 
-`tidy plan` 列出将整理、保留的调用及原因；`UNMERGED=` 是已完成但未合入的 dev 卡片。先排除还在工作、已中断和等移交的调用，再按资格整理：dev 卡片必须已合入集成分支且状态为 `merged`；其他已结束的 `read` 调用可整理；非卡片的 `write`/`net` 调用要等运行收尾（`finished`）或归档后才可整理。保留原因如下：
+`tidy plan` 列出将整理、保留的调用及原因，不查找或列出原生会话；`UNMERGED=` 是已完成但未合入的 dev 卡片。先排除还在工作、已中断和等移交的调用，再按资格整理：dev 卡片必须已合入集成分支且状态为 `merged`；归属已合并卡片的附属调用（含 `write`/`net`）可整理；其他已结束的 `read` 调用可整理；其余非卡片的 `write`/`net` 调用要等运行收尾（`finished`）或归档后才可整理。保留原因如下：
 
 | 原因 | 保留的调用 |
 |---|---|
@@ -255,11 +283,11 @@ python3 $HD tidy run --run $RD --plan <PLAN>
 | 等着移交给别的 agent | 已冻结且尚未由下一轮接手。 |
 | 已搁置，等你决定 | 状态为 `parked` 的 dev 卡片。 |
 | 已完成，改动还没合进集成分支 | 尚未标为 `merged` 的其他 dev 卡片。 |
-| 运行还没收尾，改动可能还要用 | 未收尾也未归档运行中的非卡片写代码调用。 |
+| 运行还没收尾，改动可能还要用 | 未收尾也未归档，且不归属已合并卡片的非卡片写代码调用。 |
 
-整理关闭终端，从 Claude Code、Codex、Antigravity 的全局原生会话库删除该调用各轮会话（包括 Codex 线程、历史和索引），删除专用 worktree、卡片或测试分片分支、快照和 `/tmp/cc-dispatch/`（或 `$CC_HD_HOME`）下对应的临时文件。被本次未整理调用引用的同一会话保留；主仓库、目标目录、只读调用的工作目录、集成 worktree，以及 base 分支、集成分支和当前检出分支保留。任务文件、`meta.json`、`events.jsonl`、交接说明和回报保留；删除临时目录前，各轮回报保存到 `$RD/agents/<调用名>/report-r<k>.json`，保存失败则保留临时目录并报失败。
+整理只关闭终端，删除专用 worktree、卡片或测试分片分支、`refs/cc-dispatch/<run>/<call>/` 下的快照引用和 `/tmp/cc-dispatch/`（或 `$CC_HD_HOME`）下对应的临时文件。原生会话保留到删除整个 Topic 或运行时，届时 `purge run`、`topic delete`、`delete --run` 仍会删除已整理调用的全部会话（含 Codex 线程、历史和索引）。主仓库、目标目录、只读调用的工作目录、集成 worktree，以及 base 分支、集成分支和当前检出分支保留。任务文件、`meta.json`、`events.jsonl`、交接说明和回报保留；删除临时目录前，各轮回报保存到 `$RD/agents/<调用名>/report-r<k>.json`，保存失败则保留临时目录并报失败。
 
-面板确认框列出将整理的标题，以及保留的标题和原因；无可整理项时不能确认。确认时有未合入的已完成卡片，面板只给该运行的控制主 agent 发验收合并提醒；未送达时显示原因。执行后，已整理调用折叠成“已整理 N 个”，仍能打开结果与回报，写代码调用只看回报。`wait`、`collect` 跳过已整理调用，`status` 仍列出并显示 `tidied`；需要后续工作时开新调用。
+面板确认框列出将整理的标题，以及保留的标题和原因，说明会关闭终端、删除 worktree、分支和临时文件，回报和会话都保留；无可整理项时不能确认。确认时有未合入的已完成卡片，面板只给该运行的控制主 agent 发验收合并提醒；未送达时显示原因。Task 内按卡片分组：卡片自身一行，复核、诊断等附属调用缩进列在下面；附属调用全结束且无需处理时默认折叠成「另有 N 个复核/诊断」，有工作中或需处理的调用就默认展开。不归属卡片的已结束调用折叠成「已完成 N 个」，工作中或需处理的照常列出。已整理调用并入各自分组，仍能打开结果与回报，已整理的写代码调用只看回报。`wait`、`collect` 跳过已整理调用，`status` 仍列出并显示 `tidied`；需要后续工作时开新调用并带原卡的 `--card`。
 
 `tidy run` 输出 `TIDIED=`、`KEPT=`、`UNMERGED=`；`FAILED=` 与 `TIDY_PARTIAL=1` 表示部分失败，重新预览后重试剩余项。`FAILURE=PLAN_CHANGED` 表示计划变化且未执行，重新查看再使用新的 `PLAN=`，面板会要求再次确认。`FAILURE=NOT_MINE` 时交还当前控制主处理；运行已被别人接手时停止操作。整理保留运行记录和回报；删除整个已归档 Topic 仍按上面的 `purge request` 交给用户确认。
 
@@ -480,9 +508,10 @@ python3 $HD ask --run $RD --add <文件>
 
 | FAILURE | 动作 |
 |---|---|
+| `LIMIT_REWORK`、`LIMIT_CHECKS`、`LIMIT_PARALLEL` | 按「dev 派发上限」读取 `ASK=`，向用户说明并等面板或对话答复；不换调用名、不开新运行绕过，不按 Codex 不可用降级。 |
 | `capacity`、`rate_limit` | 服务端繁忙、连接断开或限流。`wait`/`collect` 已按 30、60、120、300 秒自动让子 agent 接着干，每轮最多 4 次（输出里 `RETRYING=` 列出正在重试的调用，它们算在 `WORKING` 里，不用你管）；报到你这里说明重试已用完（附 `RETRIED=`），按 `quota` 处理，问用户时说明是服务端繁忙或限流，不是额度用完。`probe` 报这两种时等 60 秒再 `probe` 一次 |
 | 断网 | 本机连不上网时，`wait`/`collect` 的输出带 `NET=down`。此时停下的子 agent（auth、quota、refused、context_limit 以外的原因）不报给你，也不占重试次数，标为等待网络（`RETRYING=<调用>(network)`，面板上显示 waiting for network）；网络恢复后脚本自动让它接着做。你照常 `wait`，不要 `send`、不要重派；断网期间你自己也做不了联网的事，告诉用户网络断了、恢复后会自动继续 |
-| `auth` | 停下来，提示用户执行 `! codex login`；登录后运行 `probe` 确认，再 `send` 让原调用继续（已退出的用 `run` 重开） |
+| `auth` | 停下来，提示用户执行 `! codex login`；登录后运行 `probe` 确认，再 `send` 让原调用继续，已正常关闭的终端会先恢复原会话；恢复失败时按 `NOT_LIVE` 提示处理 |
 | `context_limit` | 子 agent 自己的会话上下文满了，账号额度还在，原会话不能再续。不自动重试。用 `python3 $HD handover --run $RD --call <调用名> --to codex` 把它的进度交给一个新会话接着做（见"子 agent 移交"），然后照常 `wait`；不要 `send` 给原会话 |
 | `quota` | 账号额度用完（不是单个会话满了）。不自动移交：用 AskUserQuestion 让用户选 **等额度恢复 / 移交给 Claude Code 接着做（`handover --to claude --why quota`）/ 按降级规则处理**。选降级时：`state.json.codex` 设为 `unavailable`，不再派发新的调用，按 SKILL.md 的降级规则处理。能用 magpie-quota skill 查到 Codex 额度的重置时间时，告诉用户 |
 | `model_unavailable` | 子 agent 的账号用不了它被指定的模型。agy 调用带默认的 `--fallback codex` 时脚本已自动换成 Codex（见 `FALLBACK=`）；其余情况告诉用户是哪个模型不可用，问用户换模型还是 `handover --to codex` |
