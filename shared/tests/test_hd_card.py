@@ -52,6 +52,7 @@ class CardCommands(unittest.TestCase):
                             "--dir", self.w.repo, "--prompt", self.w.schema, "--schema", self.w.schema,
                             *flags, terminal="t1")
                 meta = self.meta(run, call)
+                self.w.patch(meta["name"], status="done")  # finished helpers leave room under the parallel limit
                 if card is None:
                     self.assertNotIn("card", meta)
                 else:
