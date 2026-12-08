@@ -14,10 +14,9 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
 const colors = { foreground: "white", muted: "grey", ansi1: "red", ansi2: "green", ansi3: "yellow" };
 const valueOf = (args, flag) => args[args.indexOf(flag) + 1];
 const taskKey = (topic) => `${model.topicKey(topic)}|${topic.tasks[0].id}`;
-const tidied = { at: 100, kind: "merged", sessions: 1, worktree: "/wt/T1", branch: "cc/dev-one/T1" };
+const tidied = { at: 100, kind: "merged", worktree: "/wt/T1", branch: "cc/dev-one/T1" };
 const tidyCall = (call = "T1", extra = {}) => ({
   call, name: `dev-${call}`, title: `卡片 ${call}`, kind: "merged", terminal: true,
-  sessions: [{ agent: "codex", id: `session-${call}`, files: 3 }],
   worktree: `/wt/${call}`, branch: `cc/dev-one/${call}`, refs: [], temp: `/tmp/cc-dispatch/tag/${call}`, ...extra,
 });
 const plan = (extra = {}) => ({
@@ -30,8 +29,8 @@ const plan = (extra = {}) => ({
   unmerged: ["T3"], main: { address: "t-main" }, ...extra,
 });
 
-function snapshot({ repo = "/one", topicId = "A", runId = "dev-one", metas = [{}] } = {}) {
-  const dir = `${repo}/.cc-dispatch/${runId}`, states = { [dir]: { title: "Task 标题" } };
+function snapshot({ repo = "/one", topicId = "A", taskId = "k1", runId = "dev-one", metas = [{}], cards = {} } = {}) {
+  const dir = `${repo}/.cc-dispatch/${runId}`, states = { [dir]: { title: "Task 标题", tasks: cards } };
   const entries = metas.map((extra, index) => {
     const call = extra.call ?? `T${index + 1}`;
     return { path: `${dir}/agents/${call}/meta.json`, meta: {
@@ -43,7 +42,7 @@ function snapshot({ repo = "/one", topicId = "A", runId = "dev-one", metas = [{}
   const runs = model.buildRuns(entries, [], {}, {}, {}, states);
   const topics = model.buildTopics(runs, model.parseTopics(`\n${model.TOPIC_SEP}${repo}/.cc-dispatch/topics/${topicId}/topic.json\n${JSON.stringify({
     id: topicId, title: "Topic 标题", owner: { space: "space" },
-    tasks: { k1: { title: "Task 标题", kind: "dev", run: runId } },
+    tasks: { [taskId]: { title: "Task 标题", kind: "dev", run: runId } },
   })}`), states);
   return { runs, topics, states, error: null };
 }
@@ -146,9 +145,13 @@ const taskRoot = (panel, topic = panel.topics[0]) => {
 test("tidy previews validate the full contract before confirmation", () => {
   assert.deepEqual(model.parseTidyPlan(JSON.stringify(plan())), plan());
   assert.ok(model.parseTidyPlan(JSON.stringify(plan({ main: { address: null } }))));
+  for (const sessions of [[], [{ agent: "codex", id: "legacy", files: 3 }], null, "ignored legacy field"]) {
+    const legacy = plan({ tidy: [tidyCall("T1", { sessions })] });
+    assert.deepEqual(model.parseTidyPlan(JSON.stringify(legacy)), legacy);
+  }
   for (const value of [null, [], {}, plan({ plan: "old" }), plan({ run: "relative" }),
-    plan({ tidy: [{ ...tidyCall(), terminal: "true" }] }), plan({ tidy: [{ ...tidyCall(), sessions: [] }, tidyCall()] }),
-    plan({ tidy: [{ ...tidyCall(), sessions: [{ agent: "codex", id: "a", files: [] }] }] }),
+    plan({ tidy: [{ ...tidyCall(), terminal: "true" }] }), plan({ tidy: [tidyCall(), tidyCall()] }),
+    plan({ tidy: [tidyCall("T1", { worktree: false })] }), plan({ tidy: [tidyCall("T1", { refs: null })] }),
     plan({ keep: [{ call: "T3", reason: "unmerged" }] }), plan({ unmerged: [] }),
     plan({ unmerged: ["missing"] }), plan({ main: {} })]) {
     assert.equal(model.parseTidyPlan(JSON.stringify(value)), null, JSON.stringify(value));
@@ -198,9 +201,11 @@ test("tidy preview shows titles, retained reasons and the main agent follow-up",
   const h = harness(), panel = h.panel("remote"), d = await openTidy(h, panel);
   const text = texts(d.root()).join("\n");
   for (const word of ["将整理 2 个子 agent", "卡片 T1", "只读复核", "保留 2 个",
-    "尚未合入：已完成，改动还没合进集成分支", "正在实现：还在工作", "确认后会请主 agent 验收合并后自己整理"]) {
+    "尚未合入：已完成，改动还没合进集成分支", "正在实现：还在工作", "确认后会请主 agent 验收合并后自己整理",
+    "会关闭终端，删除专用 worktree、分支、快照引用和临时文件", "回报和 session 都保留", "session 在删除 Topic 时一并删除"]) {
     assert.ok(text.includes(word), word);
   }
+  assert.doesNotMatch(text, /删除会话|删除 session/i);
   assert.deepEqual(argsOf(h, "plan").map((c) => [c.on, c.args.slice(1)]),
     [["remote", ["tidy", "plan", "--run", d.p.run.dir, "--json"]]]);
   assert.equal(typeof byId(d.root(), "go").attrs.on_click, "function");
@@ -301,26 +306,31 @@ for (const [name, code, stdout, expected] of [
     click(d.root(), "go", h.cx); await h.drain();
     const text = texts(d.root()).join("\n");
     for (const word of expected) assert.ok(text.includes(word), word);
+    assert.match(text, /回报和 session 都保留/);
+    assert.match(text, /session 在删除 Topic 时一并删除/);
+    assert.doesNotMatch(text, /删除会话|删除 session/i);
     assert.equal(byId(d.root(), "go"), undefined);
     d.view.runTidy(h.cx, d.p); await h.drain();
     assert.equal(argsOf(h, "run").length, 1);
   });
 }
 
-test("tidied calls fold after active calls and preserve expansion by machine, repository, Topic and run", () => {
-  const metas = [{ tidied }, { call: "check", mode: "read", tidied: { ...tidied, kind: "read" } }, { call: "T3", tidy_failed: ["session: locked"] }];
+test("completed loose calls share a fold scoped by machine, repository, Topic, Task and run", () => {
+  const metas = [{ tidied }, { call: "check", mode: "read", tidied: { ...tidied, kind: "read" } },
+    { call: "done", mode: "read" }, { call: "T3", tidy_failed: ["worktree: locked"] }];
   const h = harness(snapshot({ metas })), panel = h.panel(), topic = panel.topics[0];
-  const root = taskRoot(panel), fold = elements(root).find((el) => el.attrs.id?.startsWith("tidied-"));
-  assert.ok(texts(root).includes("已整理 2 个"));
+  const root = taskRoot(panel), fold = elements(root).find((el) => el.attrs.id?.startsWith("call-fold-"));
+  assert.ok(texts(root).includes("已完成 3 个"));
+  assert.ok(!texts(root).some((text) => text.startsWith("已整理 ")));
   assert.ok(byId(root, `call-${topic.runs[0].dir}#T3`));
   assert.equal(byId(root, `call-${topic.runs[0].dir}#T1`), undefined);
   click(root, fold.attrs.id, h.cx);
   assert.ok(byId(taskRoot(panel), `call-${topic.runs[0].dir}#T1`));
   for (const other of [
     snapshot({ repo: "/two", metas }).topics[0], snapshot({ topicId: "B", metas }).topics[0],
-    snapshot({ runId: "dev-two", metas }).topics[0], { ...topic, on: "remote" },
+    snapshot({ taskId: "k2", metas }).topics[0], snapshot({ runId: "dev-two", metas }).topics[0], { ...topic, on: "remote" },
   ]) {
-    const otherRoot = taskRoot(panel, other), otherFold = elements(otherRoot).find((el) => el.attrs.id?.startsWith("tidied-"));
+    const otherRoot = taskRoot(panel, other), otherFold = elements(otherRoot).find((el) => el.attrs.id?.startsWith("call-fold-"));
     assert.notEqual(otherFold.attrs.id, fold.attrs.id);
     assert.equal(byId(otherRoot, `call-${other.runs[0].dir}#T1`), undefined);
   }
@@ -329,14 +339,85 @@ test("tidied calls fold after active calls and preserve expansion by machine, re
   assert.equal(byId(taskRoot(panel), `call-${topic.runs[0].dir}#T1`), undefined);
 });
 
+test("card calls stay visible while their completed extras fold beneath them", () => {
+  const cards = { T1: { status: "merged" }, T2: { status: "accepting" } };
+  const metas = [{ tidied }, { call: "T1-check", mode: "read" },
+    { call: "diagnostic", card: "T1", mode: "read", tidied },
+    { call: "T2" }, { call: "T2-check", mode: "read" }];
+  const h = harness(snapshot({ cards, metas })), panel = h.panel(), topic = panel.topics[0];
+  const root = taskRoot(panel), dir = topic.runs[0].dir;
+  const groups = elements(root).filter((el) => el.attrs.id?.startsWith("call-group-"));
+  assert.equal(groups.length, 2);
+  assert.ok(byId(groups[0], `call-${dir}#T1`), "the tidied card call remains the group row");
+  assert.ok(byId(groups[1], `call-${dir}#T2`));
+  assert.ok(texts(groups[0]).includes("另有 2 个复核/诊断"));
+  assert.ok(texts(groups[1]).includes("另有 1 个复核/诊断"));
+  const folds = groups.map((group) => elements(group).find((el) => el.attrs.id?.startsWith("call-fold-")));
+  assert.notEqual(folds[0].attrs.id, folds[1].attrs.id);
+  assert.equal(byId(root, `call-${dir}#T1-check`), undefined);
+  assert.equal(byId(root, `call-${dir}#diagnostic`), undefined);
+  assert.equal(byId(root, `call-${dir}#T2-check`), undefined);
+  click(root, folds[0].attrs.id, h.cx);
+  const expanded = taskRoot(panel);
+  assert.ok(byId(expanded, `call-${dir}#T1-check`));
+  assert.ok(byId(expanded, `call-${dir}#diagnostic`));
+  assert.equal(byId(expanded, `call-${dir}#T2-check`), undefined);
+  assert.equal(byId(expanded, `call-${dir}#diagnostic`).attrs.pl,
+    byId(expanded, `call-${dir}#T1`).attrs.pl + 14);
+  for (const other of [
+    snapshot({ repo: "/two", cards, metas }).topics[0], snapshot({ topicId: "B", cards, metas }).topics[0],
+    snapshot({ taskId: "k2", cards, metas }).topics[0], snapshot({ runId: "dev-two", cards, metas }).topics[0],
+    { ...topic, on: "remote" },
+  ]) {
+    panel.states[other.runs[0].dir] ??= { tasks: cards };
+    const otherRoot = taskRoot(panel, other);
+    assert.equal(byId(otherRoot, `call-${other.runs[0].dir}#T1-check`), undefined);
+    const otherFold = elements(otherRoot).find((el) => el.attrs.id?.startsWith("call-fold-"));
+    assert.notEqual(otherFold.attrs.id, folds[0].attrs.id);
+    assert.ok(texts(otherRoot).includes("另有 2 个复核/诊断"));
+  }
+  assert.ok(byId(taskRoot(panel, snapshot({ cards, metas }).topics[0]), `call-${dir}#diagnostic`));
+});
+
+test("extras reopen by default when work or actionable states appear and refold after completion", () => {
+  const cards = { T1: { status: "merged" } };
+  const h = harness(snapshot({ cards, metas: [{}, { call: "T1-check", mode: "read" }] }));
+  const panel = h.panel(), c = panel.runs[0].calls.find((c) => c.call === "T1-check");
+  assert.equal(byId(taskRoot(panel), `call-${c.key}`), undefined);
+  for (const extra of [{ state: "live", status: "working" }, { state: "live", status: "blocked" },
+    { state: "gone", status: null, tidyFailed: ["worktree: locked"] }]) {
+    Object.assign(c, extra);
+    assert.ok(byId(taskRoot(panel), `call-${c.key}`), JSON.stringify(extra));
+  }
+  Object.assign(c, { state: "gone", status: null, tidyFailed: null });
+  assert.equal(byId(taskRoot(panel), `call-${c.key}`), undefined);
+});
+
+test("a card with only attached calls has one header and absent cards remain undispatched", () => {
+  const cards = { T1: { title: "卡片归属", status: "running" }, T2: { title: "待派发", status: "pending" } };
+  const h = harness(snapshot({ cards, metas: [{ call: "diagnostic", card: "T1", mode: "read" }] }));
+  const panel = h.panel(), root = taskRoot(panel), text = texts(root);
+  assert.equal(elements(root).filter((el) => el.attrs.id?.startsWith("call-card-")).length, 1);
+  assert.equal(text.filter((word) => word === "T1").length, 1);
+  assert.ok(text.includes("卡片归属"));
+  assert.ok(text.includes("未派出的卡片"));
+  assert.ok(text.includes("T2"));
+  assert.equal(byId(root, `call-${panel.runs[0].calls[0].key}`), undefined);
+});
+
 for (const mode of ["write", "net"]) {
   test(`tidied ${mode} results read durable reports and earlier rounds without a diff`, async () => {
-    const h = harness(snapshot({ metas: [{ mode, round: 2, tidied }] })), panel = h.panel(), c = panel.runs[0].calls[0];
+    const h = harness(snapshot({ cards: { T1: { status: "merged" } },
+      metas: [{ call: "T1-diagnostic", mode, round: 2, tidied }] }));
+    const panel = h.panel(), c = panel.runs[0].calls[0];
     const kept = `${c.agentDir}/report-r2.json`, earlier = `${c.agentDir}/report-r1.json`;
     h.files.set(kept, '{"summary":"持久回报"}'); h.files.set(earlier, "{}");
     h.files.set(c.reportPath, '{"summary":"临时旧文件"}');
     h.files.set(c.reportPath.replace(/report\.json$/, "report.r1.json"), "{}");
-    click(panel.renderActions(colors, c), `result-${c.key}`, h.cx); await h.drain();
+    const root = taskRoot(panel), fold = elements(root).find((el) => el.attrs.id?.startsWith("call-fold-"));
+    click(root, fold.attrs.id, h.cx);
+    click(taskRoot(panel), `call-${c.key}`, h.cx);
+    click(taskRoot(panel), `result-${c.key}`, h.cx); await h.drain();
     const p = h.overlays.at(-1).props;
     assert.match(p.text, /持久回报/);
     assert.ok(p.text.includes(kept) && p.text.includes(earlier));

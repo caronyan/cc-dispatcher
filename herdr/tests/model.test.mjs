@@ -258,7 +258,7 @@ test("Task abandonment controls and confirmation follow the command contract", a
   const panel = new context.TaskView();
   Object.assign(panel, {
     repo: "/r", ctx: { folder: "/r", on: null },
-    fold: new Map(), bgMore: new Map(), programs: [], topics: [], states: {}, stats: { runs: {} },
+    fold: new Map(), groupFold: new Map(), bgMore: new Map(), programs: [], topics: [], states: {}, stats: { runs: {} },
     controlButtons: () => [], mainAgentOf: () => null, renderControl: () => null,
     renderTakeover: () => null, renderCall: node, itemsOf: () => [{ answer: null }],
   });

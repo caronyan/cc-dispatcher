@@ -235,8 +235,7 @@ export function parseTidyPlan(text) {
     || !string(p.run) || !p.run.startsWith("/") || typeof p.title !== "string"
     || !Array.isArray(p.tidy) || !p.tidy.every((c) => objectJSON(c) && string(c.call) && string(c.name)
       && typeof c.title === "string" && ["merged", "read", "run_finished"].includes(c.kind)
-      && typeof c.terminal === "boolean" && Array.isArray(c.sessions)
-      && c.sessions.every((s) => objectJSON(s) && string(s.agent) && string(s.id) && Number.isInteger(s.files) && s.files >= 0)
+      && typeof c.terminal === "boolean"
       && optional(c.worktree) && optional(c.branch) && strings(c.refs) && optional(c.temp))
     || !Array.isArray(p.keep) || !p.keep.every((c) => objectJSON(c) && string(c.call) && string(c.name)
       && typeof c.title === "string" && ["working", "lost", "frozen", "parked", "unmerged", "run_open"].includes(c.reason)
@@ -441,6 +440,7 @@ export function buildCall(meta, runDir, terminals) {
     key: `${runDir}#${meta.call}`,
     runDir,
     call: meta.call,
+    card: meta.card ?? null,
     // The name herdr's Agents list shows for this helper: the live terminal's, else the one it was given.
     name: term?.name || meta.name || meta.call,
     mode: labels["cc.mode"] || meta.mode || "",
@@ -1347,6 +1347,42 @@ export const runStage = (stages) => [...stages].sort((a, b) => STAGES.indexOf(a)
 
 /** Stages whose work needs nobody: their groups start folded. */
 export const SETTLED = new Set(["ok", "merged", "done", "parked", "ended"]);
+
+/** Explicit card ownership wins; legacy call names use the longest matching card ID. */
+export function callCard(cards, call) {
+  const ids = Object.keys(cards ?? {});
+  if (typeof call?.card === "string" && ids.includes(call.card)) return call.card;
+  if (typeof call?.call !== "string") return null;
+  return ids.filter((id) => call.call === id || call.call.startsWith(`${id}-`))
+    .sort((a, b) => b.length - a.length)[0] ?? null;
+}
+
+/** Keep each card's own call visible; completed extras and unowned calls can share folded rows. */
+export function groupCalls(cards, calls) {
+  const grouped = new Map(), loose = [], looseDone = [];
+  const done = (c) => {
+    if (c.tidyFailed?.length || c.handingTo) return false;
+    if (c.tidied) return true;
+    return !c.retry && !c.offline && SETTLED.has(callStage(c));
+  };
+  for (const c of calls ?? []) {
+    const card = callCard(cards, c);
+    if (card == null) {
+      (done(c) ? looseDone : loose).push(c);
+      continue;
+    }
+    if (!grouped.has(card)) grouped.set(card, { card, self: null, extras: [], extrasDone: true });
+    const group = grouped.get(card);
+    if (c.call === card) group.self = c;
+    else group.extras.push(c);
+  }
+  const groups = Object.keys(cards ?? {}).filter((id) => grouped.has(id)).map((id) => {
+    const group = grouped.get(id);
+    group.extrasDone = group.extras.every(done);
+    return group;
+  });
+  return { groups, loose, looseDone };
+}
 
 /** A run's helpers grouped by stage, most urgent group first, dispatch order kept inside a group. → [{stage, calls}] */
 export function groupByStage(calls, stageOf) {

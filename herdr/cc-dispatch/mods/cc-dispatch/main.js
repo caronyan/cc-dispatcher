@@ -4,7 +4,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import { exec, hc, run, spaces, agents, terminals, panes, focused, theme, settings, layout, openOverlay, closeOverlay, readTextFile, knownAgents, checking, notify, props as blockProps } from "herdr";
-import { statsKey, callTags, callStage, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, mainLive, taskHandoff, canTakeOverTask, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicRepo, topicKey, findTopic, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, parsePurgePlan, parseTidyPlan, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice, mainKey, ownerPresence, ownerUnfinished, topicExportName } from "./model.js";
+import { statsKey, callTags, callStage, groupCalls, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, mainLive, taskHandoff, canTakeOverTask, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicRepo, topicKey, findTopic, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, parsePurgePlan, parseTidyPlan, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice, mainKey, ownerPresence, ownerUnfinished, topicExportName } from "./model.js";
 import { findRepo, knownRoots, loadPurgeRequest, loadRuns, loadReport, loadTasks, loadDiff, loadEvents, loadStopReport, loadHandoff, loadHandoffPrompt, controlRun, handOver, earlierReports, loadStats, loadBg, loadOutput, loadLive, loadQuota, archiveRun, saveAnswer, topicCmd, loadSummary, loadOwnerDraft } from "./loader.js";
 import { assignTasks, bgView, bgSummary, liveMarkdown, BG_MORE } from "./bg.js";
 import { topicTotals, callSpend, fmtTok, fmtDur } from "./stats.js";
@@ -1271,18 +1271,26 @@ export default class Dispatch extends View {
       if (take) box.child(take);
       const bg = bgView(assigned[r.dir] ?? [], Boolean(this.mainAgentOf(r)), this.bgMore.get(key) ?? 0);
       if (bg.running.length || bg.ended.length) box.child(this.renderBg(t, key, bg, inset));
-      box.children(r.calls.filter((c) => !tidiedCall(c)).map((c) => this.renderCall(t, c, true, inset)));
-      const tidied = r.calls.filter(tidiedCall);
-      if (tidied.length) {
-        const tidyKey = operationKey(sourceOn(topic, this.ctx?.on), topic, "tidied", [task.id, r.dir]);
-        const expanded = this.groupFold.get(tidyKey) === false;
-        box.child(h_flex().id(`tidied-${tidyKey}`).min_h(30).pl(inset).pr(10).gap(7).items_center().cursor_pointer().hover((s) => s.bg(t.hover))
-          .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); this.groupFold.set(tidyKey, expanded); cx.notify(); })
-          .child(icon(expanded ? "chevron-down" : "chevron-right", 10, t.muted))
-          .child(note(t, `已整理 ${tidied.length} 个`)));
-        if (expanded) box.children(tidied.map((c) => this.renderCall(t, c, true, inset)));
+      const stats = this.stats.runs[r.dir];
+      const cards = this.states[r.dir]?.tasks ?? stats?.cards
+        ?? Object.fromEntries(Object.entries(stats?.status ?? {}).map(([id, status]) => [id, { status }]));
+      const { groups, loose, looseDone } = groupCalls(cards, r.calls);
+      const groupKey = (card) => operationKey(sourceOn(topic, this.ctx?.on), topic, "calls", [task.id, r.dir, card]);
+      for (const group of groups) {
+        const key = groupKey(group.card), card = cards[group.card];
+        const rows = v_flex().id(`call-group-${key}`).flex_none();
+        if (group.self) rows.child(this.renderCall(t, group.self, true, inset));
+        else rows.child(h_flex().id(`call-card-${key}`).min_h(30).pl(inset).pr(10).gap(7).items_center()
+          .child(div().flex_none().text_size(S().body).child(group.card))
+          .child(div().flex_1().min_w(0).truncate().tooltip(String(card?.title ?? "")).text_size(S().small).text_color(t.muted).child(card?.title ?? ""))
+          .children([statusMark(t, `mark-${key}`, card?.status)].filter(Boolean)));
+        if (group.extras.length) rows.child(this.renderCallFold(t, key, `另有 ${group.extras.length} 个复核/诊断`,
+          group.extras, group.extrasDone, inset + 14));
+        box.child(rows);
       }
-      const away = cardView(this.stats.runs[r.dir], r.calls.map((c) => c.call)).undispatched;
+      box.children(loose.map((c) => this.renderCall(t, c, true, inset)));
+      if (looseDone.length) box.child(this.renderCallFold(t, groupKey(null), `已完成 ${looseDone.length} 个`, looseDone, true, inset));
+      const away = cardView({ ...stats, cards }, groups.map((group) => group.card)).undispatched;
       if (away.length) box.child(v_flex().pl(inset).pr(10).py(6).gap(4)
         .child(note(t, "未派出的卡片"))
         .children(away.map((k) => h_flex().id(`card-${r.dir}|${k.id}`).gap(7).items_center()
@@ -1292,6 +1300,16 @@ export default class Dispatch extends View {
           .tooltip(k.waits.length ? `等 ${k.waits.join("、")}` : k.note ?? ""))));
     }
     return box;
+  }
+
+  renderCallFold(t, key, label, calls, defaultFolded, inset) {
+    const folded = this.groupFold.get(key) ?? defaultFolded;
+    return v_flex().flex_none()
+      .child(h_flex().id(`call-fold-${key}`).min_h(30).pl(inset).pr(10).gap(7).items_center().cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); this.groupFold.set(key, !folded); cx.notify(); })
+        .child(icon(folded ? "chevron-right" : "chevron-down", 10, t.muted))
+        .child(note(t, label)))
+      .when(!folded, (el) => el.children(calls.map((c) => this.renderCall(t, c, true, inset))));
   }
 
   /**
@@ -1612,6 +1630,8 @@ export default class Dispatch extends View {
           .child(note(t, `保留 ${plan.keep.length} 个`, t.foreground).pt(6))
           .children(plan.keep.map((c) => note(t, `${c.title || c.call}：${c.text}`)))
           .when(plan.unmerged.length > 0, (el) => el.child(note(t, "确认后会请主 agent 验收合并后自己整理", t.ansi3).pt(6))),
+      !result && note(t, "会关闭终端，删除专用 worktree、分支、快照引用和临时文件。"),
+      note(t, "回报和 session 都保留；session 在删除 Topic 时一并删除。"),
       !result && busy && !this.sending && note(t, "这个 Task 正在处理，请等待面板刷新后重新预览。", t.ansi3),
       this.failed && note(t, this.failed, t.ansi1),
     ], [
