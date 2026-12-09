@@ -15,6 +15,9 @@ AGENTS = ("codex", "claude", "agy")
 OWNERS = ("claude",)  # herdr's main agent; the field waits for owners by tier
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 GATES = ("auto", "ask")
+# Points inside a Task that stop for the person when set to ask, beside the start gate (`gate`): the plan a
+# design Task adopts, and merging a dev Task's work into its base branch.
+POINTS = {"design": ("pick",), "dev": ("merge",)}
 FALLBACKS = (*AGENTS, "skip", "ask")
 
 
@@ -68,6 +71,9 @@ def problems(t: Any) -> list[str]:
             out.append(f"{at}.owner must be one of {', '.join(OWNERS)}")
         if spec.get("gate") not in GATES:
             out.append(f"{at}.gate must be auto or ask")
+        for point in POINTS.get(kind, ()):
+            if spec.get(point) not in GATES:
+                out.append(f"{at}.{point} must be auto or ask")
         roles = spec.get("roles")
         if not isinstance(roles, dict) or not roles:
             out.append(f"{at}.roles must name at least one role")
@@ -128,6 +134,18 @@ def route(kind: str, role: str, table: dict[str, Any] | None = None) -> Choice:
     r = rs[role]
     d = defaults(r["agent"], t)
     return Choice(r["agent"], r.get("model", d.model), r.get("effort", d.effort), r["fallback"])
+
+
+def gate(kind: str, point: str = "start", table: dict[str, Any] | None = None) -> str:
+    """auto or ask: whether a kind of Task starts, or passes one of its POINTS, without asking the person."""
+    t = table or load()
+    if kind not in t["tasks"]:
+        raise TableError(f"no Task kind {kind} in the dispatch table; kinds: {', '.join(KINDS)}")
+    if point != "start" and point not in POINTS.get(kind, ()):
+        known = ", ".join(["start", *POINTS.get(kind, ())])
+        raise TableError(f"{kind} Tasks have no gate {point}; gates: {known}")
+    g: str = t["tasks"][kind]["gate" if point == "start" else point]
+    return g
 
 
 def limit(table: dict[str, Any] | None = None) -> int:

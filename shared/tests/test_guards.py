@@ -37,8 +37,11 @@ class Table(unittest.TestCase):
         table["tasks"]["dev"]["gate"] = "maybe"
         table["tasks"]["review"]["roles"]["reviewer"]["fallback"] = "codex"  # itself
         del table["tasks"]["report"]
+        del table["tasks"]["dev"]["merge"]
+        table["tasks"]["design"]["pick"] = "later"
         bad = "\n".join(cfg.problems(table))
-        for field in ("limits.workers", "tasks.dev.gate", "tasks.review.roles.reviewer.fallback", "tasks must have"):
+        for field in ("limits.workers", "tasks.dev.gate", "tasks.review.roles.reviewer.fallback", "tasks must have",
+                      "tasks.dev.merge", "tasks.design.pick"):
             self.assertIn(field, bad)
 
     def test_a_role_takes_the_agent_defaults_unless_it_names_its_own(self):
@@ -52,7 +55,7 @@ class Table(unittest.TestCase):
 
 class Skills(unittest.TestCase):
     def test_every_role_a_skill_dispatches_is_in_the_table_for_its_kind(self):
-        table = cfg.load()
+        table = json.loads((ROOT / "config" / "dispatch.json").read_text())
         missing = []
         for skill in SKILLS:
             kind = skill.name.removeprefix("cc-herdr-dispatch-")
@@ -105,6 +108,23 @@ class Skills(unittest.TestCase):
                     if not (skill / target).exists():
                         broken.append(f"{p.relative_to(ROOT)} → $SKILL_DIR/{target}")
         self.assertEqual(broken, [])
+
+
+class Kinds(unittest.TestCase):
+    def test_every_kind_has_its_skill_and_every_list_of_kinds_names_them_all(self):
+        kinds = set(cfg.KINDS)
+        self.assertEqual({s.name.removeprefix("cc-herdr-dispatch-") for s in SKILLS}, kinds,
+                         "each kind in hd_config.KINDS has skills/cc-herdr-dispatch-<kind>, and each skill a kind")
+        handoff = (ROOT / "shared" / "scripts" / "hd_handoff.py").read_text()
+        listed = set(re.findall(r'"(\w+)"', re.search(r"SKILL_KINDS = \(([^)]*)\)", handoff).group(1)))
+        self.assertEqual(listed, kinds - {"dev"}, "hd_handoff.SKILL_KINDS: every kind but dev (the default)")
+        mod = ROOT / "herdr" / "cc-dispatch" / "mods" / "cc-dispatch"
+        for name, pattern, extra in (("model.js", r"export const KINDS = \[([^\]]*)\]", {"probe"}),
+                                     ("main.js", r"const TASK_KINDS = \[([^\]]*)\]", set())):
+            listed = set(re.findall(r'"(\w+)"', re.search(pattern, (mod / name).read_text()).group(1)))
+            self.assertEqual(listed, kinds | extra, f"{name} lists every Task kind")
+        guide = re.search(r"const KIND_GUIDE = \{(.*?)\n\};", (mod / "main.js").read_text(), re.S).group(1)
+        self.assertEqual(set(re.findall(r"^  (\w+): \{", guide, re.M)), kinds, "main.js KIND_GUIDE explains every kind")
 
 
 if __name__ == "__main__":

@@ -14,15 +14,17 @@ const POLL = 4000;                 // meta.json re-read while shown; live status
 const HISTORY = 6;                 // ended runs shown before "Show n older"
 const LIVE_POLL = 2000;            // a running background task's dialog re-reads its processes
 const QUOTA_POLL = 30000;          // the main agents' quota (hd_usage.py keeps magpie's answer 60 s)
-const TASK_KINDS = ["research", "review", "dev", "fix", "test", "retro"];
+const TASK_KINDS = ["research", "design", "review", "dev", "fix", "test", "report", "retro"];
 /** What each Task kind is for, what it may do, its limits and what its detail should say, shown under the kind picker. */
 const KIND_GUIDE = {
-  research: { use: "调研一个问题，或出一份能直接拿去实现的方案。", can: "读代码、查资料、做小实验，交回结论和证据；要方案时另给方案对比和实施步骤。", limit: "只读，不改你的代码。", hint: "写要回答的问题或要做的决定、背景约束、已排除的选项" },
+  research: { use: "查清一个问题的事实：现状怎样、为什么、哪些做法可行。", can: "读代码、查资料、做小实验，交回结论和证据。", limit: "只读，不改你的代码；不出方案，出方案用 design。", hint: "写要回答的问题、背景约束、已排除的选项" },
+  design: { use: "出一份能直接拿去开发的方案。", can: "两个不同模型和主 agent 各出备选，对比后推荐，由你选定，再写成能拆卡的方案。", limit: "只读，不改你的代码；选哪个方案要你点一下。", hint: "写要做什么、约束和不能动的地方；有调研就把它设为依赖" },
   review: { use: "审查一份方案或一段代码改动。", can: "多方各自审查后合并结论，再找反例验证；默认把确认的问题修掉。", limit: "修复留在工作区、不提交；需要重新设计的列为后续任务，先问你。", hint: "写审查对象（方案文件、提交范围或分支）和需求背景；只要报告就写“只审不修”" },
   dev: { use: "按方案实现一项较大的改动。", can: "拆成任务卡并行写代码，逐张验收、合并、跑全量测试。", limit: "开工前会请你确认拆分；小改动和单个 bug 不必用它。", hint: "写方案或需求、验收标准、不能动的地方" },
   fix: { use: "修复已经确认、修法明确的问题。", can: "改代码并补回归测试，测试通过后放进工作区。", limit: "不提交；需要重新设计的问题交给 dev。", hint: "写问题现象、复现方法、期望的行为" },
   test: { use: "跑测试或补测试，查清失败原因。", can: "运行指定范围的测试，把失败分成产品问题、测试问题和环境问题。", limit: "只出报告，不修产品代码。", hint: "写测试范围（文件、提交范围，或全部）" },
-  retro: { use: "复盘已经结束的运行，改进做法。", can: "读运行记录，修改 skill 规则或项目文档。", limit: "不改产品代码，不调用其他职责。", hint: "写要复盘的运行或 Topic，以及你关心的问题" },
+  report: { use: "把已有的结论和产出写成给别人看的汇报。", can: "按读者定提纲，一位写手起草、一位读者挑刺，出本地网页或飞书文档，图用 SVG 或飞书画板。", limit: "不查新东西、不改代码；格式每次问你，发给别人前也先问你。", hint: "写给谁看、想让他们做什么、用哪些 Task 的产出" },
+  retro: { use: "复盘已经结束的运行，改进做法。", can: "读运行记录，每条建议标明改 skill、项目规则还是记忆，你确认后再改。", limit: "不改产品代码，不调用其他职责。", hint: "写要复盘的运行或 Topic，以及你关心的问题" },
 };
 const taskKey = (topic, id) => `${topicKey(topic)}|${id}`;
 const runTopic = (run) => ({ implicit: true, runs: [run] });

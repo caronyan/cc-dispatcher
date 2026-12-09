@@ -2,7 +2,7 @@
 name: cc-herdr-dispatch-test
 description: "herdr 内：派 Codex 子 agent 跑测试并分诊失败，主 agent 只抽查和兜底。只在 herdr 终端里（HC_TERMINAL_ID 有值）用于：cc-herdr-dispatch-dev/-fix/-review 流程里的回归、用户点名用 cc-herdr-dispatch-test 跑测试或补测试"
 user-invocable: true
-argument-hint: "[full | 改动范围 | 测试命令] [--path 目录或 worktree] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>]"
+argument-hint: "[full | 改动范围 | 测试命令] [--path 目录或 worktree] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved "<用户的批准>"]"
 ---
 
 ## 角色
@@ -40,7 +40,7 @@ agents/        hd_dispatch.py 的调用记录，调用名即分片 id（unit、i
 
 1. 按 shared/herdr.md 运行 `probe`。不可用时直接进入"Codex 不可用时"，由你代劳。
 2. 冻结快照：`SNAP=$(python3 $HD snapshot --dir "$TARGET" | sed -n 's/^SNAP=//p')`（含未跟踪的新文件，不改动工作区和暂存区）。
-3. 建运行目录，把 `.cc-dispatch/` 写进 `$ROOT/.git/info/exclude`。随后运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；选中“可接手”的 Topic 时，先按「接手 Topic」运行 `topic takeover`；没有 `--task` 时加 `--title "<本次问题>"`。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TASK_TAKEN` 或 `KIND_MISMATCH` 就停下告诉用户，不继续启动；其余拒绝及绑定输出的 `OWNER_KEPT` 按 shared/herdr.md「Topic 与面板请求」处理。输出 `WORK_REPO=` 时按 shared/herdr.md「在别的仓库干活」在那个仓库里做代码工作；Task 有依赖时按「带上上游产出」运行 `topic inputs`。带 `--task` 时将输出的 `DETAIL` 按 JSON 解码作为测试范围的输入，原有范围核对和用户确认照常进行。
+3. 建运行目录，把 `.cc-dispatch/` 写进 `$ROOT/.git/info/exclude`。随后运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent`、`--approved` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；选中“可接手”的 Topic 时，先按「接手 Topic」运行 `topic takeover`；没有 `--task` 时加 `--title "<本次问题>"`。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TASK_TAKEN` 或 `KIND_MISMATCH` 就停下告诉用户，不继续启动；其余拒绝及绑定输出的 `OWNER_KEPT` 按 shared/herdr.md「Topic 与面板请求」处理。输出 `WORK_REPO=` 时按 shared/herdr.md「在别的仓库干活」在那个仓库里做代码工作；Task 有依赖时按「带上上游产出」运行 `topic inputs`。带 `--task` 时将输出的 `DETAIL` 按 JSON 解码作为测试范围的输入，原有范围核对和用户确认照常进行。
 
 完成标准：`state.json` 已写入 target、`SNAP` 和 scope。
 
@@ -125,7 +125,7 @@ git -C "$WT_ROOT/write" add -A && git -C "$WT_ROOT/write" diff --cached $SNAP --
 
 ### 5. 清理
 
-`python3 $HD cleanup --run $RD` 结束各分片的子 agent，删除各分片 worktree（`git -C "$ROOT" worktree remove --force`），保留 `.cc-dispatch/test-$RUN/`。你启动的外部服务，调用方不再需要时停掉。运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留和待决的事，没有就不传>" --line "<测试通过、失败或受阻的一句结论>" --artifact "$RD/result.md"`；有下一步建议时可按 shared/herdr.md 用 `topic task-add` 提议草稿，不自动派发。
+`python3 $HD cleanup --run $RD` 结束各分片的子 agent，删除各分片 worktree（`git -C "$ROOT" worktree remove --force`），保留 `.cc-dispatch/test-$RUN/`。你启动的外部服务，调用方不再需要时停掉。运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留和待决的事，没有就不传>" --line "<测试通过、失败或受阻的一句结论>" --artifact "$RD/result.md"`；下一步按 shared/herdr.md「下一步与确认点」从 `NEXT=` 里挑。
 
 ## Codex 不可用时
 

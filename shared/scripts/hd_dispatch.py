@@ -847,7 +847,7 @@ def helper_usage(meta: dict):
 
 def run_kind(run: Path) -> str:
     kind = run.name.split("-", 1)[0]
-    return kind if kind in ("research", "design", "review", "fix", "test", "report", "probe", "retro") else "dev"
+    return kind if kind in (*TOPIC_KINDS, "probe") else "dev"
 
 
 def relabel(meta: dict, **labels):
@@ -3366,7 +3366,7 @@ ASK_KINDS = ("decision", "question")
 
 # ---- topics: drafts, requests and authoritative run bindings ----------------------------------------
 
-TOPIC_KINDS = ("research", "review", "dev", "fix", "test", "retro")
+TOPIC_KINDS = config_lib().KINDS
 
 
 def repo_of_run(run):
@@ -4363,7 +4363,7 @@ def topic_binding(repo, run):
     return None
 
 
-def bind_topic_run(repo, topic_id, task_id, data, run, request_id, agent, kind):
+def bind_topic_run(repo, topic_id, task_id, data, run, request_id, agent, kind, approved=None):
     topic_writable(data, active=True)
     task = topic_task(data, task_id)
     require_task_depends(repo, topic_id, task)
@@ -4376,6 +4376,12 @@ def bind_topic_run(repo, topic_id, task_id, data, run, request_id, agent, kind):
     allowed = task.get("consumed_request") if bound else current
     if request_id is not None and request_id != allowed:
         fail(f"request is stale: {request_id}", failure="REQUEST_STALE", code=3)
+    if not bound and request_id is None and task_gate(task["kind"]) == "ask" and not (approved or "").strip():
+        fail(f"GATE_ASK: {task['kind']} Tasks start only with the person's approval (config/dispatch.json gate). "
+             "Ask first (a decision in the panel and AskUserQuestion); once they agree, or when they asked for "
+             "this themselves, start again with --approved '<their words or the option they chose>'. "
+             "A start the person sent from the panel carries --request and needs no --approved",
+             failure="GATE_ASK", code=3)
     terminal = os.environ.get("HC_TERMINAL_ID")
     owner_changed, owner_result = False, {}
     if terminal:
@@ -4410,6 +4416,8 @@ def bind_topic_run(repo, topic_id, task_id, data, run, request_id, agent, kind):
         task.update(run=run.name, agent=agent, session=main_session(agent) if terminal else None,
                     started_at=time.time(), request=None,
                     consumed_request=current)
+        if request_id is None and (approved or "").strip():
+            task["approved"] = clean_line(approved.strip())
     save_topic(repo, topic_id, data)
     state_path = run / "state.json"
     state = read_json(state_path, {})
@@ -4449,7 +4457,7 @@ def cmd_topic_start(a):
             topic_id, task_id = (a.topic, a.task) if a.task else bound
             with topic_lock(repo, topic_id):
                 changed = bind_topic_run(repo, topic_id, task_id, load_topic(repo, topic_id), run, a.request,
-                                         agent, a.kind)
+                                         agent, a.kind, a.approved)
         else:
             parent_task = None
             if a.topic:  # a new Task in a chosen Topic
@@ -4471,7 +4479,7 @@ def cmd_topic_start(a):
                     topic_writable(data, active=True)
                     task_id = add_topic_task(data, a.title or run.name, kind, parent_task=parent_task or None,
                                              work_repo=data["tasks"].get(parent_task, {}).get("work_repo"))
-                    changed = bind_topic_run(repo, topic_id, task_id, data, run, a.request, agent, a.kind)
+                    changed = bind_topic_run(repo, topic_id, task_id, data, run, a.request, agent, a.kind, a.approved)
             else:
                 owner = topic_owner()
                 while True:
@@ -4481,7 +4489,7 @@ def cmd_topic_start(a):
                             continue
                         data = new_topic_data(topic_id, a.title or run.name, owner)
                         task_id = add_topic_task(data, a.title or run.name, kind)
-                        changed = bind_topic_run(repo, topic_id, task_id, data, run, a.request, agent, a.kind)
+                        changed = bind_topic_run(repo, topic_id, task_id, data, run, a.request, agent, a.kind, a.approved)
                         break
     if changed:
         nudge(repo)
@@ -5965,7 +5973,24 @@ def cmd_topic_finish(a):
     nudge(repo)
     out(finished=task_id)
     for step in task["next"]:
-        out(next=f"{step['kind']}\t{step['why']}")
+        out(next=f"{step['kind']}\t{step['why']}\t{task_gate(step['kind'])}")
+
+
+def task_gate(kind, point="start"):
+    """auto or ask from the dispatch table; ask when the table cannot be read, so nothing starts unasked."""
+    cfg = config_lib()
+    try:
+        return cfg.gate(kind, point)
+    except cfg.TableError:
+        return "ask"
+
+
+def cmd_gate(a):
+    cfg = config_lib()
+    try:
+        out(gate=cfg.gate(a.kind, a.point))
+    except cfg.TableError as e:
+        fail(str(e), failure="TABLE", code=3)
 
 
 def next_kinds(kind):
@@ -6979,6 +7004,8 @@ def register_topic_parser(sub):
             for flag in ("--topic", "--task", "--request", "--parent", "--title"):
                 c.add_argument(flag)
             c.add_argument("--kind", choices=TOPIC_KINDS)
+            c.add_argument("--approved", help="ask-gated kinds started without --request: the person's words or "
+                                              "chosen option that approved this start; kept on the Task")
         elif name == "inputs":
             c.add_argument("--run", required=True)
         elif name == "finish":
@@ -7576,7 +7603,7 @@ def purge_worktrees(repo, state, metas):
 
 
 def purge_branches(repo, run, state):
-    name = state.get("run") or re.sub(r"^(?:dev|test|fix|review|research|retro|probe)-", "", run.name)
+    name = state.get("run") or re.sub(rf"^(?:{'|'.join((*TOPIC_KINDS, 'probe'))})-", "", run.name)
     wanted = {state.get("branch"), state.get("integration")}
     for field in ("tasks", "shards"):
         wanted.update(entry.get("branch") for entry in (state.get(field) or {}).values()
@@ -7728,6 +7755,19 @@ def tidy_temp(run, meta, others):
         if any(value and Path(value).resolve().is_relative_to(path) for value in values):
             return None
     return str(path)
+
+
+def prune_empty_parents(path, repo, keep=()) -> None:
+    """Remove the folders a removed worktree leaves empty, up to the repository's .cc-dispatch-wt/<repo>/."""
+    repo = Path(repo)
+    prefix = repo.parent / ".cc-dispatch-wt" / repo.name
+    parent = Path(path).parent
+    while parent.is_relative_to(prefix) and parent not in keep:
+        try:
+            parent.rmdir()
+        except OSError:
+            break
+        parent = parent.parent
 
 
 def build_tidy_plan(run, *, card=None):
@@ -7907,8 +7947,9 @@ def tidy_call(run, row):
                 line.splitlines()[0] if line else "", "missing")
         if item["worktree"]:
             path = Path(item["worktree"])
-            attempt("worktree", lambda: git_change("worktree", "remove", "--force", str(path))
-                    if path.exists() else git_change("worktree", "prune"))
+            if attempt("worktree", lambda: git_change("worktree", "remove", "--force", str(path))
+                       if path.exists() else git_change("worktree", "prune")):
+                prune_empty_parents(path, repo_of_run(run))
         if item["branch"]:
             attempt("branch", lambda: git_change("branch", "-D", "--", item["branch"]))
         for ref in item["refs"]:
@@ -8385,14 +8426,7 @@ def execute_purge(a):
                 if attempt("WORKTREE", path, sources,
                            lambda: git_change(owner, "worktree", "remove", "--force", path)):
                     counts["worktrees"] += 1
-                    parent = Path(path).parent
-                    prefix = repo.parent / ".cc-dispatch-wt" / repo.name
-                    while parent.is_relative_to(prefix) and parent not in protected_targets:
-                        try:
-                            parent.rmdir()
-                        except OSError:
-                            break
-                        parent = parent.parent
+                    prune_empty_parents(path, repo, keep=protected_targets)
             for (repo, branch), sources in inv["branches"].items():
                 if attempt("BRANCH", branch, sources, lambda: git_change(repo, "branch", "-D", "--", branch)):
                     counts["branches"] += 1
@@ -8588,7 +8622,9 @@ def build_sweep_plan() -> dict:
                     helper_dirs.add(str(Path(meta.get("dir", "/")).resolve()))
                     untidied += 1
             if untidied and not run_active(run):
-                tidy_runs.append({"run": str(run), "untidied": untidied})
+                eligible = len(build_tidy_plan(run)[0]["tidy"])
+                if eligible:
+                    tidy_runs.append({"run": str(run), "untidied": eligible})
         root = (repo.parent / ".cc-dispatch-wt" / repo.name).resolve()
         if not root.is_dir():
             continue
@@ -9108,6 +9144,10 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("probe")
+    g = sub.add_parser("gate", help="GATE=auto|ask: whether a kind of Task starts, or passes a point, without asking")
+    g.add_argument("--kind", required=True, choices=TOPIC_KINDS)
+    g.add_argument("--point", default="start", choices=("start", "pick", "merge"),
+                   help="start (every kind), pick (design: adopting a plan), merge (dev: merging into the base branch)")
     sub.add_parser("snapshot").add_argument("--dir", default=".")
     oi = sub.add_parser("owner-input")
     oi.add_argument("--terminal", required=True)
@@ -9260,7 +9300,7 @@ def main():
         if not a.all and a.notes:
             p.error("--notes is for handoff --all")
     try:
-        {"owner-input": cmd_owner_input, "topic": cmd_topic, "purge": cmd_purge, "tidy": cmd_tidy, "sweep": cmd_sweep, "card": cmd_card, "recover": cmd_recover, "adopt": cmd_adopt, "takeover": cmd_takeover, "release": cmd_release, "runs": cmd_runs, "delete": cmd_delete, "retire": cmd_retire, "ask": cmd_ask, "handoff": cmd_handoff, "handover": cmd_handover, "probe": cmd_probe, "snapshot": cmd_snapshot, "run": cmd_run, "send": cmd_send, "wait": cmd_wait, "collect": cmd_collect,
+        {"owner-input": cmd_owner_input, "topic": cmd_topic, "purge": cmd_purge, "tidy": cmd_tidy, "sweep": cmd_sweep, "card": cmd_card, "recover": cmd_recover, "adopt": cmd_adopt, "takeover": cmd_takeover, "release": cmd_release, "runs": cmd_runs, "delete": cmd_delete, "retire": cmd_retire, "ask": cmd_ask, "handoff": cmd_handoff, "handover": cmd_handover, "probe": cmd_probe, "gate": cmd_gate, "snapshot": cmd_snapshot, "run": cmd_run, "send": cmd_send, "wait": cmd_wait, "collect": cmd_collect,
          "status": cmd_status, "diagnose": cmd_diagnose, "cleanup": cmd_cleanup, "freeze": cmd_freeze,
          "pause": cmd_pause, "resume": cmd_resume, "stop": cmd_stop}[a.cmd](a)
     except FileUnreadable as e:

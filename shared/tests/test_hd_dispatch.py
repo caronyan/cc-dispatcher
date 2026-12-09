@@ -13,6 +13,14 @@ HERE = Path(__file__).resolve().parent
 os.environ["CC_DISPATCH_REPOS"] = str(Path(tempfile.mkdtemp(prefix="hd-repos-")) / "repos")
 HD = HERE.parent / "scripts" / "hd_dispatch.py"
 ROOT = HERE.parent.parent
+# The real dispatch table. Tests start Tasks of every kind without anyone approving, so the table they run on
+# (CC_HD_TABLE) opens every start gate; gate tests pass CC_HD_TABLE=str(REAL_TABLE).
+REAL_TABLE = ROOT / "config" / "dispatch.json"
+_table = json.loads(REAL_TABLE.read_text())
+for _spec in _table["tasks"].values():
+    _spec["gate"] = "auto"
+os.environ["CC_HD_TABLE"] = str(Path(tempfile.mkdtemp(prefix="hd-table-")) / "dispatch.json")
+Path(os.environ["CC_HD_TABLE"]).write_text(json.dumps(_table, ensure_ascii=False))
 SCHEMA = {"type": "object", "required": ["status"], "properties": {"status": {"type": "string"}}}
 
 

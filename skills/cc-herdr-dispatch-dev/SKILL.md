@@ -2,7 +2,7 @@
 name: cc-herdr-dispatch-dev
 description: "herdr 内的重型协作编码：Claude 定契约、拆任务卡、验收、合并，Codex 子 agent 在独立 worktree 中并行实现。只在 herdr 终端里（HC_TERMINAL_ID 有值），且用户点名用 cc-herdr-dispatch-dev，或 cc-herdr-dispatch-review 收尾时用户确认交给它时调用。普通需求、小改动和 bug 修复不要调用"
 user-invocable: true
-argument-hint: "[方案文件路径或需求描述] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--checkpoints on|off]"
+argument-hint: "[方案文件路径或需求描述] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved "<用户的批准>"] [--checkpoints on|off]"
 ---
 
 ## 角色
@@ -43,7 +43,7 @@ Worktree 放在仓库**外面**，避免被主仓库的测试和构建扫到：`
 
 1. 按 shared/herdr.md 运行 `probe`，确认 Codex 可用。
 2. 确认在 git 仓库内（`git rev-parse --show-toplevel` → `$REPO`）。如果工作区不干净，告诉用户未提交的改动不会进入 worktree，问他们是先提交/stash 还是照常继续。
-3. 建运行目录，并把 `.cc-dispatch/` 写进 `$REPO/.git/info/exclude`（不改用户的 `.gitignore`）。随后运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；选中“可接手”的 Topic 时，先按「接手 Topic」运行 `topic takeover`；没有 `--task` 时加 `--title "<本次问题>"`。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TASK_TAKEN` 或 `KIND_MISMATCH` 就停下告诉用户，不继续启动；其余拒绝及绑定输出的 `OWNER_KEPT` 按 shared/herdr.md「Topic 与面板请求」处理。输出 `WORK_REPO=` 时按 shared/herdr.md「在别的仓库干活」在那个仓库里做代码工作；Task 有依赖时按「带上上游产出」运行 `topic inputs`。带 `--task` 时将输出的 `DETAIL` 按 JSON 解码作为本次需求。
+3. 建运行目录，并把 `.cc-dispatch/` 写进 `$REPO/.git/info/exclude`（不改用户的 `.gitignore`）。随后运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent`、`--approved` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；选中“可接手”的 Topic 时，先按「接手 Topic」运行 `topic takeover`；没有 `--task` 时加 `--title "<本次问题>"`。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TASK_TAKEN` 或 `KIND_MISMATCH` 就停下告诉用户，不继续启动；其余拒绝及绑定输出的 `OWNER_KEPT` 按 shared/herdr.md「Topic 与面板请求」处理。输出 `WORK_REPO=` 时按 shared/herdr.md「在别的仓库干活」在那个仓库里做代码工作；Task 有依赖时按「带上上游产出」运行 `topic inputs`。带 `--task` 时将输出的 `DETAIL` 按 JSON 解码作为本次需求。
 4. 记下 `base_branch`、`base_sha`，建集成分支并检出到它自己的 worktree，所有合并和全量测试都在这里做：
    ```bash
    git -C "$REPO" worktree add -b cc/$RUN/integration "$WT_ROOT/integration" $base_sha
@@ -55,7 +55,7 @@ Worktree 放在仓库**外面**，避免被主仓库的测试和构建扫到：`
 
 如果 $ARGUMENTS 指向一个已有的 `.cc-dispatch/<run>/` 目录，或用户要你续上、接手之前没做完或中断的运行（"接着上次的""续上""接手"，没给路径也算），这是续跑：先按 shared/herdr.md 的"接手运行"找到运行（没给路径时 `runs` 列出来问用户）并 `takeover`，向用户复述现状、等确认；再按 [references/codex-failures.md](references/codex-failures.md) 的"续跑与恢复"处理。
 
-**找输入**：带 `--task` 时用第 0 步得到的 `DETAIL`，其中指定的文件按需读取；否则按 $ARGUMENTS 指定的文件 → 对话中刚产出的方案（例如 cc-herdr-dispatch-research 的 `plan.md`、cc-herdr-dispatch-review 的结果）→ 都没有时，摸底之后根据需求和代码现状写一份简版方案。方案存为 `plan.md`。如果需求含糊到会影响拆分，先问用户。
+**找输入**：带 `--task` 时用第 0 步得到的 `DETAIL`，其中指定的文件按需读取；否则按 $ARGUMENTS 指定的文件 → 对话中刚产出的方案（例如 cc-herdr-dispatch-design 的 `plan.md`、cc-herdr-dispatch-review 的结果）→ 都没有时，摸底之后根据需求和代码现状写一份简版方案。方案存为 `plan.md`。如果需求含糊到会影响拆分，先问用户。
 
 **摸底**：拆分要的是代码现状，按 [shared/survey.md](shared/survey.md) 做（要不要派发、提示、核对），`<用途>` 写"拆分实现任务"。整理出的 `survey.md` 是任务卡"现有代码线索"的来源。
 
@@ -80,7 +80,7 @@ Worktree 放在仓库**外面**，避免被主仓库的测试和构建扫到：`
 向用户展示拆分概要（契约要点、波次表：卡片 / 标题 / 负责人 / 依赖），然后用 AskUserQuestion 询问**是否需要中途确认**：
 
 - **需要**：在"拆分完成后"和"合并进 base 分支前"两处停下来等确认。此时就处在第一个确认点，再问一次"按这个拆分开始执行吗"；用户提出修改就修改后再确认。
-- **不需要**：全程自主执行到合并完成；遇到派发上限（shared/herdr.md「dev 派发上限」）、搁置（4.5 节）或 Codex 需要重新登录时仍找用户。
+- **不需要**：全程自主执行到合并前；合并前要不要停下由派发表定（第 5 步）。遇到派发上限（shared/herdr.md「dev 派发上限」）、搁置（4.5 节）或 Codex 需要重新登录时仍找用户。
 
 把结果写进 `state.json.checkpoints`（`on`/`off`）。面板派发的 Task 也保留本步骤，派卡前按原规则确认。
 
@@ -143,7 +143,7 @@ python3 $HD card merged --run $RD --card T<n>
 
 ### 5. 合并进 base 分支
 
-1. 如果 `checkpoints=on`：展示 `git diff --stat $base_sha..cc/$RUN/integration`、测试结果、搁置项，等用户确认后再合并。
+1. **合并确认点**：运行 `python3 $HD gate --kind dev --point merge`。输出 `GATE=ask`，或 `checkpoints=on` 时，按 shared/herdr.md「待决项」写一条 `decision`（id `merge`）：`context` 写 `git diff --stat $base_sha..cc/$RUN/integration` 的要点、全量测试结果和搁置项；选项 `merge`「合并进 <base_branch>」、`hold`「先不合并，集成分支留着」，改动涉及安全、并发或数据一致性时再加 `review`「先审查再合并」；按测试结果给出推荐和理由。同时用 AskUserQuestion 问，等答案；选 `hold` 就到第 6 步收尾、保留集成 worktree 和分支，选 `review` 就按 shared/herdr.md「下一步与确认点」调用 cc-herdr-dispatch-review（参数 `$base_sha..cc/$RUN/integration --parent .cc-dispatch/$RUN`），交还后再问一次。`GATE=auto` 且 `checkpoints=off` 时直接合并。
 2. 如果 base 分支在运行期间有了新提交，先在集成 worktree 里 `git rebase $base_branch`，再用 cc-herdr-dispatch-test 跑一次 `full`（没有它时自己跑全量测试）。
 3. 在主仓库快进合并，不产生合并提交：`git -C "$REPO" checkout $base_branch && git -C "$REPO" merge --ff-only cc/$RUN/integration`。用户要求整个方案只留一个提交时，改用 `git merge --squash cc/$RUN/integration` 再按通用守则提交。
 4. 不 push，推送由用户决定。
@@ -152,7 +152,7 @@ python3 $HD card merged --run $RD --card T<n>
 
 `python3 $HD cleanup --run $RD` 只关闭剩余的子 agent 终端；已交合格回报的只读调用通常已自动关终端。每张卡合入后都应已运行 `card merged --run $RD --card T<n>`。把最终结论写进 `log.md`，运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留和待决的事，没有就不传>" --line "<实现、合并与测试的一句结论>" --artifact "$RD/log.md"`，使运行完成收尾。然后按 shared/herdr.md 先 `python3 $HD tidy plan --run $RD` 查看，再用输出的计划执行 `python3 $HD tidy run --run $RD --plan <PLAN>`，整理剩余的已合并卡片及其附属调用、已结束的只读调用和其他已符合资格的写代码调用。agent 只能整理自己控制的运行；未合并、已搁置、还在工作、已中断和等移交的调用仍保留。
 
-整理保留原生会话，以及 `.cc-dispatch/$RUN/` 内的各轮回报、任务、事件与交接记录；会话到删除整个 Topic 或运行时才删除。失败项按输出处理，重新预览后重试。集成 worktree 与集成分支不在整理范围内，集成 worktree 先问用户是否保留，再删除不保留的 worktree 和已合并的剩余 `cc/$RUN/*` 分支（卡片分支是 squash 合入的，用 `git branch -D` 删除）；搁置卡片的 worktree 和分支仍先问用户是否保留。有下一步建议时可按 shared/herdr.md 用 `topic task-add` 提议草稿，不自动派发。然后输出：
+整理保留原生会话，以及 `.cc-dispatch/$RUN/` 内的各轮回报、任务、事件与交接记录；会话到删除整个 Topic 或运行时才删除。失败项按输出处理，重新预览后重试。集成 worktree 与集成分支不在整理范围内，集成 worktree 先问用户是否保留，再删除不保留的 worktree 和已合并的剩余 `cc/$RUN/*` 分支（卡片分支是 squash 合入的，用 `git branch -D` 删除）；搁置卡片的 worktree 和分支仍先问用户是否保留。下一步按 shared/herdr.md「下一步与确认点」从 `NEXT=` 里挑。然后输出：
 
 ```
 ## cc-herdr-dispatch-dev 完成：<方案标题>
@@ -168,7 +168,7 @@ python3 $HD card merged --run $RD --card T<n>
 记录目录：.cc-dispatch/$RUN/
 ```
 
-如果改动涉及安全、并发或数据一致性，按 shared/herdr.md「提议后调用」写 `decision`（id `next`）并用 AskUserQuestion 问：**审查合并后的改动 / 先放着**。选了审查时用 Skill 调用 cc-herdr-dispatch-review，参数写 `$base_sha..<合并后的提交> --parent .cc-dispatch/$RUN`，运行目录记进 `state.json.children`，在报告末尾补一行它的结论。
+合并后要审查、补测试或汇报的，按 shared/herdr.md「下一步与确认点」从 `NEXT=` 里挑，开同一 Topic 的新 Task；合并前已经审查过的不再开审查。
 
 ## 被其他 skill 调用时
 
@@ -178,7 +178,7 @@ python3 $HD card merged --run $RD --card T<n>
   `base_branch` 只记录调用方所在的分支，后面不往上合并。
 - **第 1 步**：输入是调用方给的问题清单（`followup.md`：问题、证据、约束、建议方向），按"找输入"的第三种情况处理：摸底后写简版方案。
 - **第 3 步**：不问检查点，用 `--checkpoints` 的值（调用方已经问过用户），没给时为 `off`。`on` 时仍在拆分完成后、交付前两处停下确认。
-- **第 5 步**：不 rebase，不合并进 base 分支，而是把集成分支相对快照的全部改动应用到用户工作区，不提交：
+- **第 5 步**：不查合并确认点，不 rebase，不合并进 base 分支，而是把集成分支相对快照的全部改动应用到用户工作区，不提交：
   ```bash
   git -C "$WT_ROOT/integration" diff --binary $base_sha HEAD | git -C "$REPO" apply
   ```

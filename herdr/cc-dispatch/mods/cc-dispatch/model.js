@@ -8,7 +8,7 @@
 // A run the person paused or stopped from the panel has <run>/control.json (hd_dispatch.py pause,
 // resume, stop): that is the run's state, a different thing from any helper's.
 
-export const KINDS = ["research", "review", "dev", "fix", "test", "probe", "retro"];
+export const KINDS = ["research", "design", "review", "dev", "fix", "test", "report", "probe", "retro"];
 export const SEP = "@@cc-dispatch-meta ";
 export const CONTROL_SEP = "@@cc-dispatch-control ";
 // A run the user archived from the panel: <run>/archived holds when (epoch seconds). Listed before the
@@ -1129,16 +1129,18 @@ export function nextSteps(task) {
 
 /** The next Task's title and detail, handing it the finished Task's outputs (absolute paths). */
 export function nextDraft(task, kind, artifacts = []) {
-  const what = { research: "调研", review: "审查", dev: "开发", fix: "修复", test: "测试", retro: "复盘" }[kind] ?? kind;
+  const what = { research: "调研", design: "方案", review: "审查", dev: "开发", fix: "修复", test: "测试", report: "汇报", retro: "复盘" }[kind] ?? kind;
   const lines = [
     artifacts.length ? `输入：${artifacts.join("、")}` : null,
     `接 ${task.id}（${task.kind}）「${task.title}」${task.summaryLine ? `，结论：${task.summaryLine}` : ""}`,
     {
-      review: task.kind === "research" ? "审查这份方案。" : "审查它带来的改动。",
+      design: "根据输入出方案。",
+      review: { design: "审查这份方案。", research: "审查这份调研结论。" }[task.kind] ?? "审查它带来的改动。",
       dev: task.kind === "review" ? "按输入里需要重新设计的问题实现。" : "按输入实现。",
       fix: task.kind === "test" ? "修复输入里失败的用例。" : "修复输入里成立、还没修的问题。",
       test: "跑相关测试并回归。",
-      research: task.kind === "research" ? "在这份调研的基础上出方案。" : "继续调研。",
+      research: "继续调研。",
+      report: "把输入整理成汇报。",
       retro: "复盘。",
     }[kind] ?? null,
   ].filter(Boolean);

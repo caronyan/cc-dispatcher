@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_hd_dispatch import Env, HD, module
+from test_hd_dispatch import Env, HD, REAL_TABLE, module
 
 
 class Topics(unittest.TestCase):
@@ -523,12 +523,12 @@ class Topics(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         saved = self.data(topic)["tasks"][task]
         self.assertEqual(saved["artifacts"], files)
-        table = json.loads((Path(__file__).resolve().parents[2] / "config" / "dispatch.json").read_text())
+        table = json.loads(Path(os.environ["CC_HD_TABLE"]).read_text())
         expected = [s for s in table["tasks"]["dev"].get("next", []) if s["kind"] in module().TOPIC_KINDS]
         self.assertTrue(expected, "派发表给 dev 写了下一步建议")
         self.assertEqual(saved["next"], expected)
         self.assertEqual([l.split("=", 1)[1] for l in r.stdout.splitlines() if l.startswith("NEXT=")],
-                         [f"{s['kind']}\t{s['why']}" for s in expected])
+                         [f"{s['kind']}\t{s['why']}\t{table['tasks'][s['kind']]['gate']}" for s in expected])
 
     def test_a_task_can_work_in_another_repository_and_start_says_where(self):
         other = self.w.root / "other repo"
@@ -775,6 +775,43 @@ class Topics(unittest.TestCase):
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
                 self.assertIn("error:", r.stderr)
                 self.assertNotIn("FAILURE=", r.stdout)
+
+    def test_an_ask_gated_kind_starts_only_from_the_panel_or_with_the_persons_approval(self):
+        real = {"CC_HD_TABLE": str(REAL_TABLE)}
+        topic = self.init()
+        dev = self.task(topic, "开发")
+        args = ["--run", self.w.run_dir, "--topic", topic, "--task", dev]
+        r = self.w.hd("topic", "start", "--repo", str(self.w.repo), *map(str, args), **real)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("FAILURE=GATE_ASK", r.stdout)
+        self.assertIn("--approved", r.stdout + r.stderr, "拒绝时说清怎样带上批准")
+        self.assertIsNone(self.data(topic)["tasks"][dev].get("run"))
+        self.command("start", *args, "--approved", "  ", code=3, **real)
+        self.command("start", *args, "--approved", "选了「直接开发」", **real)
+        self.assertEqual(self.data(topic)["tasks"][dev]["approved"], "选了「直接开发」")
+        self.command("start", *args, **real)  # the bound run starts again without asking twice
+        fix = self.task(topic, "修复", kind="fix")
+        rid = self.request(topic, fix)["REQUEST"]
+        self.command("start", "--run", self.new_run("fix-a"), "--topic", topic, "--task", fix, "--request", rid, **real)
+        self.assertNotIn("approved", self.data(topic)["tasks"][fix], "面板请求本身就是批准")
+        research = self.task(topic, "调研", kind="research")
+        self.command("start", "--run", self.new_run("research-a"), "--topic", topic, "--task", research, **real)
+        self.command("start", "--run", self.new_run("retro-a"), "--topic", topic, code=3, **real)
+        self.command("start", "--run", self.new_run("fix-b"), "--parent", self.w.run_dir, code=3, **real)
+        self.command("start", "--run", self.new_run("test-a"), "--parent", self.w.run_dir, **real)
+
+    def test_gate_reads_each_point_from_the_table(self):
+        real = {"CC_HD_TABLE": str(REAL_TABLE)}
+        table = json.loads(REAL_TABLE.read_text())
+        for kind, point, key in (("dev", "start", "gate"), ("research", "start", "gate"),
+                                 ("design", "pick", "pick"), ("dev", "merge", "merge")):
+            r = self.w.hd("gate", "--kind", kind, "--point", point, **real)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(self.w.kv(r)["GATE"], table["tasks"][kind][key])
+        r = self.w.hd("gate", "--kind", "research", "--point", "merge", **real)
+        self.assertEqual((r.returncode, self.w.kv(r).get("FAILURE")), (3, "TABLE"))
+        for kind in ("design", "report"):
+            self.task(self.init(kind), kind=kind)
 
 
 if __name__ == "__main__":

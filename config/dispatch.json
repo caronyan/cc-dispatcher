@@ -1,5 +1,5 @@
 {
-  "说明": "派发表：每类 Task 由哪个主 agent 负责、开工前是否先问（auto 直接开工，ask 先问）、各角色派给哪个子 agent、不可用时的替补（另一个 agent，skip 跳过这个角色，ask 问用户）、做完建议的下一步；agents 是各子 agent 的默认模型和推理档位，角色可单独写 model、effort 覆盖；limits.workers 是所有 Topic 合计同时运行的子 agent 上限。hd_dispatch.py 每次派发都重新读这个文件。owner 目前只能是 claude（herdr 的主 agent），先记下，以后按档位分配。",
+  "说明": "派发表：每类 Task 由哪个主 agent 负责、开工前是否先问（gate：auto 直接开工，ask 先问；design 的 pick 是选定方案前、dev 的 merge 是合并回主分支前是否先问）、各角色派给哪个子 agent、不可用时的替补（另一个 agent，skip 跳过这个角色，ask 问用户）、做完建议的下一步；agents 是各子 agent 的默认模型和推理档位，角色可单独写 model、effort 覆盖；limits.workers 是所有 Topic 合计同时运行的子 agent 上限。hd_dispatch.py 每次派发都重新读这个文件。owner 目前只能是 claude（herdr 的主 agent），先记下，以后按档位分配。",
   "limits": {
     "workers": 8
   },
@@ -26,12 +26,11 @@
       "gate": "auto",
       "roles": {
         "investigator": {"agent": "agy", "fallback": "codex"},
-        "planner": {"agent": "agy", "fallback": "codex"},
         "surveyor": {"agent": "codex", "fallback": "ask"}
       },
       "next": [
         {"kind": "design", "why": "把调研结论变成可实施的方案"},
-        {"kind": "dev", "why": "方案已经清楚，直接开发"},
+        {"kind": "dev", "why": "要做的事已经清楚，不需要比较方案"},
         {"kind": "report", "why": "向团队同步调研结论"},
         {"kind": "research", "why": "还有没查清的问题"}
       ]
@@ -39,6 +38,7 @@
     "design": {
       "owner": "claude",
       "gate": "auto",
+      "pick": "ask",
       "roles": {
         "planner": {"agent": "agy", "fallback": "codex"},
         "planner-alt": {"agent": "codex", "fallback": "skip"},
@@ -68,6 +68,7 @@
     "dev": {
       "owner": "claude",
       "gate": "ask",
+      "merge": "ask",
       "roles": {
         "implementer": {"agent": "codex", "fallback": "ask"},
         "checker": {"agent": "codex", "fallback": "ask"},
