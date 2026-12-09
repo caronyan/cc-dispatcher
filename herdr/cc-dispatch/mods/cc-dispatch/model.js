@@ -685,7 +685,8 @@ export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
   for (const { topic: raw, backlog, approvals } of Object.values(topics ?? {})) {
     if (!objectJSON(raw) || !raw.id) continue;
     const topic = {
-      id: raw.id, title: raw.title ?? raw.id, implicit: false, archived: epochMs(raw.archived),
+      id: raw.id, title: raw.title ?? raw.id, purpose: raw.purpose ?? null, doneWhen: raw.done_when ?? null,
+      implicit: false, archived: epochMs(raw.archived),
       pausedAt: epochMs(raw.paused_at), deleting: Boolean(raw.deleting), owner: raw.owner ?? null,
       ownerChanges: Array.isArray(raw.owner_changes) ? raw.owner_changes.filter(objectJSON) : [],
       ownerNotes: objectJSON(raw.owner_notes) ? raw.owner_notes : null,
@@ -705,11 +706,13 @@ export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
       const task = {
         id, title: t.title ?? id, kind: t.kind ?? run?.kind ?? "dev", detail: t.detail ?? "",
         context: Array.isArray(t.context) ? t.context.filter((x) => typeof x === "string") : [],
-        dependsOn: Array.isArray(t.depends_on) ? [...t.depends_on] : [], parentTask: t.parent_task ?? null,
+        dependsOn: Array.isArray(t.depends_on) ? [...t.depends_on] : [], parentTask: t.parent_task ?? null, workRepo: typeof t.work_repo === "string" ? t.work_repo : null,
         fromBacklog: t.from_backlog ?? null, run,
         runDir: run?.dir ?? (repo != null ? boundRunDir(raw, t.run) : t.run ?? null), agent: t.agent ?? null,
         handoffs: Array.isArray(t.handoffs) ? t.handoffs.filter((h) => h && typeof h === "object").map((h) => ({ from: h.from ?? null, to: h.to ?? null, at: epochMs(h.at) })) : [],
-        request: requestView(t.request), summaryLine: t.summary_line ?? null, artifact: t.artifact ?? null,
+        request: requestView(t.request), summaryLine: t.summary_line ?? null,
+        artifacts: Array.isArray(t.artifacts) ? t.artifacts.filter((x) => typeof x === "string") : [],
+        next: Array.isArray(t.next) ? t.next.filter((x) => objectJSON(x) && typeof x.kind === "string") : [],
         createdAt: epochMs(t.created_at) ?? 0, startedAt: epochMs(t.started_at), finishedAt: epochMs(t.finished_at),
         abandonedAt: epochMs(t.abandoned_at), abandonReason: t.abandon_reason ?? null,
         summaryDone: t.summary_done ?? null, summaryOpen: t.summary_open ?? null,
@@ -734,8 +737,8 @@ export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
     const task = {
       // The Topic already carries the run's directory name; the Task shows what the run is about.
       id: "k1", title: states[run.dir]?.title || run.id || baseName(run.dir), kind: run.kind, detail: "", dependsOn: [],
-      parentTask: null, fromBacklog: null, run, runDir: run.dir, agent: run.mainAgent ?? null,
-      request: null, summaryLine: null, artifact: null, createdAt: run.startedAt || 0,
+      parentTask: null, workRepo: null, fromBacklog: null, run, runDir: run.dir, agent: run.mainAgent ?? null,
+      request: null, summaryLine: null, artifacts: [], next: [], createdAt: run.startedAt || 0,
       startedAt: run.startedAt || null, finishedAt: null, abandonedAt: null, abandonReason: null,
       summaryDone: null, summaryOpen: null, group: "active",
     };
@@ -1097,28 +1100,17 @@ export function taskSource(task, topic) {
 /** Tasks that follow on from `task`. */
 export const taskFollowers = (task, topic) => topic.tasks.filter((x) => x !== task && taskSource(x, topic) === task);
 
-// The usual next step after each kind of Task, first is the most common one.
-const NEXT_STEPS = {
-  research: (plan) => plan ? [["review", "审查方案"], ["dev", "按方案开发"]] : [["research", "出方案"], ["dev", "直接开发"]],
-  review: () => [["fix", "修复问题"], ["dev", "重新设计"]],
-  dev: () => [["review", "审查改动"], ["test", "跑测试"]],
-  test: () => [["fix", "修复失败"]],
-  fix: () => [["test", "回归测试"], ["review", "审查修复"]],
-  retro: () => [],
-};
-
-/** A finished Task's suggested next steps: [{ kind, label }]. */
+/** A finished Task's suggested next steps, as the dispatch table gave them when it finished: [{ kind, label }]. */
 export function nextSteps(task) {
   if (task?.abandonedAt != null) return [];
-  const plan = /(^|\/)plan\.md$/.test(task?.artifact ?? "");
-  return (NEXT_STEPS[task?.kind]?.(plan) ?? []).map(([kind, label]) => ({ kind, label }));
+  return (task?.next ?? []).map((step) => ({ kind: step.kind, label: step.why ?? step.kind }));
 }
 
-/** The next Task's title and detail, handing it the finished Task's output. `artifact`: its absolute path. */
-export function nextDraft(task, kind, artifact) {
+/** The next Task's title and detail, handing it the finished Task's outputs (absolute paths). */
+export function nextDraft(task, kind, artifacts = []) {
   const what = { research: "调研", review: "审查", dev: "开发", fix: "修复", test: "测试", retro: "复盘" }[kind] ?? kind;
   const lines = [
-    artifact ? `输入：${artifact}` : null,
+    artifacts.length ? `输入：${artifacts.join("、")}` : null,
     `接 ${task.id}（${task.kind}）「${task.title}」${task.summaryLine ? `，结论：${task.summaryLine}` : ""}`,
     {
       review: task.kind === "research" ? "审查这份方案。" : "审查它带来的改动。",
@@ -1145,7 +1137,7 @@ export function topicTimeline(topic) {
       at: task.startedAt || task.createdAt || 0, end: task.abandonedAt ?? task.finishedAt ?? null,
       line: task.abandonedAt != null ? `已放弃：${task.abandonReason ?? "未写原因"}` : task.summaryLine ?? null,
       done: lines(task.summaryDone), open: [...new Set([...lines(task.summaryOpen), ...waiting, ...unmerged])],
-      artifact: task.artifact ?? null,
+      artifacts: task.artifacts ?? [], workRepo: task.workRepo ?? null,
     };
   });
   for (const [i, change] of (topic?.ownerChanges ?? []).entries()) nodes.push({

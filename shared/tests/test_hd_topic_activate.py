@@ -15,6 +15,8 @@ class TopicActivation(unittest.TestCase):
         self.topic, self.task = result["TOPIC"], result["TASK"]
         self.prompt = self.w.root / "again.md"
         self.prompt.write_text("Continue the task.")
+        self.result = self.w.root / "result.md"
+        self.result.write_text("result")
 
     def legacy_run(self):
         """A run from before Topics: no Topic binds it in topic.json."""
@@ -56,7 +58,7 @@ class TopicActivation(unittest.TestCase):
 
     def finish_and_archive(self):
         self.command("topic", "finish", "--run", self.w.run_dir, "--line", "Task completed",
-                     "--artifact", "result.md")
+                     "--artifact", self.result)
         self.alter_topic(archived=123)
         (self.w.run_dir / "archived").write_text("123\n")
         self.assertIsNotNone(self.topic_data()["tasks"][self.task]["finished_at"])
@@ -69,7 +71,7 @@ class TopicActivation(unittest.TestCase):
         self.assertIsNone(task["finished_at"])
         self.assertFalse((self.w.run_dir / "archived").exists())
         self.assertNotIn("finished", self.state())
-        self.assertEqual((task["summary_line"], task["artifact"]), ("Task completed", "result.md"))
+        self.assertEqual((task["summary_line"], task["artifacts"]), ("Task completed", [str(self.result.resolve())]))
         self.assertEqual((self.state()["topic"], self.state()["task"]), (self.topic, self.task))
 
     def assert_refused_without_changes(self, action, failure):
@@ -275,7 +277,7 @@ class TopicActivation(unittest.TestCase):
 
     def test_finished_task_handed_over_from_panel_reopens_when_its_new_main_agent_carries_on(self):
         self.w.dispatch()
-        self.command("topic", "finish", "--run", self.w.run_dir, "--line", "Task completed", "--artifact", "result.md")
+        self.command("topic", "finish", "--run", self.w.run_dir, "--line", "Task completed", "--artifact", self.result)
         self.w.set_terminals({"next": {"address": "t2", "status": "working", "argv": ["codex"],
                                        "cwd": "/next main", "labels": {"herdr.space": "s2"}}})
         out = self.command("takeover", "--run", self.w.run_dir, "--force", HC_TERMINAL_ID="t2", CODEX_THREAD_ID="next")

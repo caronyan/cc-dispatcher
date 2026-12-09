@@ -74,7 +74,7 @@ class Topics(unittest.TestCase):
         topic = self.init("中文标题", HC_TERMINAL_ID="")
         self.assertRegex(topic, r"^\d{8}-[0-9a-f]{4}$")
         data = self.data(topic)
-        self.assertEqual(set(data), {"id", "title", "created_at", "archived", "paused_at", "paused_runs",
+        self.assertEqual(set(data), {"id", "title", "purpose", "done_when", "created_at", "archived", "paused_at", "paused_runs",
                                      "deleting", "owner", "next_task", "tasks"})
         self.assertEqual(data["owner"], dict.fromkeys(("terminal", "agent", "session", "space", "cwd")))
         self.assertEqual((data["id"], data["title"], data["next_task"], data["tasks"]),
@@ -122,8 +122,8 @@ class Topics(unittest.TestCase):
         self.assertEqual((tasks[k2]["title"], tasks[k2]["kind"], tasks[k2]["detail"], tasks[k2]["depends_on"]),
                          ("Second", "test", "Changed", [k1]))
         self.assertEqual(set(tasks[k1]), {"title", "kind", "detail", "context", "depends_on", "from_backlog",
-                                         "parent_task", "run", "agent", "request", "consumed_request",
-                                         "summary_line", "artifact", "created_at", "started_at", "finished_at",
+                                         "parent_task", "work_repo", "run", "agent", "request", "consumed_request",
+                                         "summary_line", "artifacts", "created_at", "started_at", "finished_at",
                                          "end_event"})
         self.assertEqual(self.command("task-rm", "--topic", topic, "--task", k2)["REMOVED"], k2)
         self.assertEqual(self.task(topic), "k3")
@@ -434,7 +434,8 @@ class Topics(unittest.TestCase):
                     original(path, value)
 
                 with mock.patch.dict(os.environ, self.w.env()), mock.patch.object(sys, "argv", argv):
-                    with mock.patch.object(hd, "write_json", side_effect=interrupted):
+                    with mock.patch.object(hd, "write_json", side_effect=interrupted), \
+                            mock.patch.object(hd.store, "write_json", side_effect=interrupted):
                         with self.assertRaisesRegex(OSError, "interrupted"):
                             hd.main()
                 self.assertEqual(calls, ["topic.json", "state.json"])
@@ -449,16 +450,20 @@ class Topics(unittest.TestCase):
         result = self.start()
         topic, task = result["TOPIC"], result["TASK"]
         line = "实现完成\n验证通过"
-        args = ["--run", self.w.run_dir, "--line", line, "--artifact", '结果/"a".md']
+        made = self.w.root / "结果" / '"a".md'
+        made.parent.mkdir()
+        made.write_text("a")
+        made = made.resolve()
+        args = ["--run", self.w.run_dir, "--line", line, "--artifact", made, "--artifact", made]
         self.assertEqual(self.command("finish", *args)["FINISHED"], task)
         summary = self.topic_path(topic) / "summary.md"
-        expected = f'## {task} {self.w.run_dir.name}（dev）\n{line}\n产物：结果/"a".md\n\n'
+        expected = f'## {task} {self.w.run_dir.name}（dev）\n{line}\n产物：{made}\n\n'
         self.assertEqual(summary.read_text(), expected)
         self.command("finish", *args)
         self.assertEqual(summary.read_text(), expected)
         saved = self.data(topic)["tasks"][task]
         state = json.loads((self.w.run_dir / "state.json").read_text())
-        self.assertEqual((saved["summary_line"], saved["artifact"]), (line, '结果/"a".md'))
+        self.assertEqual((saved["summary_line"], saved["artifacts"]), (line, [str(made)]))
         self.assertEqual(saved["finished_at"], state["finished"])
         self.command("finish", "--run", self.w.run_dir, "--line", "更新结论")
         self.assertTrue(summary.read_text().endswith("更新结论\n\n"))
@@ -467,13 +472,16 @@ class Topics(unittest.TestCase):
     def test_finish_records_what_was_done_and_what_is_left_for_the_timeline(self):
         result = self.start()
         topic, task = result["TOPIC"], result["TASK"]
+        log = (self.w.root / "log.md")
+        log.write_text("log")
+        log = log.resolve()
         self.command("finish", "--run", self.w.run_dir, "--line", "做完了",
-                     "--done", "- 加了命令\n- 补了测试", "--open", "等你定默认值", "--artifact", "log.md")
+                     "--done", "- 加了命令\n- 补了测试", "--open", "等你定默认值", "--artifact", log)
         saved = self.data(topic)["tasks"][task]
         self.assertEqual((saved["summary_done"], saved["summary_open"]), ("- 加了命令\n- 补了测试", "等你定默认值"))
         self.assertEqual((self.topic_path(topic) / "summary.md").read_text(),
                          f"## {task} {self.w.run_dir.name}（dev）\n做完了\n已完成：\n- 加了命令\n- 补了测试\n"
-                         "遗留待决：\n等你定默认值\n产物：log.md\n\n")
+                         f"遗留待决：\n等你定默认值\n产物：{log}\n\n")
         self.command("finish", "--run", self.w.run_dir, "--line", "又做完了")
         saved = self.data(topic)["tasks"][task]
         self.assertEqual((saved["summary_done"], saved["summary_open"]), (None, None))
@@ -485,6 +493,82 @@ class Topics(unittest.TestCase):
                 if '$HD topic finish --run "$RD" --line "<' in line or '$HD topic finish --run "$RD" --done' in line:
                     self.assertIn("--done", line, f"{skill.parent.name}: topic finish 要带 --done（已完成）和 --open（遗留待决），面板时间线靠它们")
                     self.assertIn("--open", line, skill.parent.name)
+
+    def test_edit_sets_purpose_and_done_criterion_and_list_shows_them(self):
+        topic = self.command("init", "--title", "T", "--purpose", "让面板更清楚")["TOPIC"]
+        self.assertEqual((self.data(topic)["purpose"], self.data(topic)["done_when"]), ("让面板更清楚", None))
+        self.assertEqual(self.command("edit", "--topic", topic, "--done-when", "面板能看到目的")["UPDATED"], topic)
+        self.command("edit", "--topic", topic, "--purpose", " ")
+        data = self.data(topic)
+        self.assertEqual((data["title"], data["purpose"], data["done_when"]), ("T", None, "面板能看到目的"))
+        self.command("edit", "--topic", topic, code=2)
+        self.command("edit", "--topic", topic, "--title", " ", code=2)
+        self.alter(topic, archived=1)
+        self.command("edit", "--topic", topic, "--purpose", "x", code=3)
+
+    def test_finish_keeps_every_artifact_refuses_missing_ones_and_suggests_next_kinds(self):
+        result = self.start()
+        topic, task = result["TOPIC"], result["TASK"]
+        files = []
+        for name in ("plan.md", "notes.md"):
+            (self.w.root / name).write_text(name)
+            files.append(str((self.w.root / name).resolve()))
+        r = self.w.hd("topic", "finish", "--repo", str(self.w.repo), "--run", str(self.w.run_dir), "--line", "x",
+                      "--artifact", files[0], "--artifact", str(self.w.root / "gone.md"))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("ARTIFACT_MISSING", r.stdout + r.stderr)
+        self.assertIsNone(self.data(topic)["tasks"][task]["finished_at"])
+        r = self.w.hd("topic", "finish", "--repo", str(self.w.repo), "--run", str(self.w.run_dir), "--line", "x",
+                      "--artifact", files[0], "--artifact", files[1])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        saved = self.data(topic)["tasks"][task]
+        self.assertEqual(saved["artifacts"], files)
+        table = json.loads((Path(__file__).resolve().parents[2] / "config" / "dispatch.json").read_text())
+        expected = [s for s in table["tasks"]["dev"].get("next", []) if s["kind"] in module().TOPIC_KINDS]
+        self.assertTrue(expected, "派发表给 dev 写了下一步建议")
+        self.assertEqual(saved["next"], expected)
+        self.assertEqual([l.split("=", 1)[1] for l in r.stdout.splitlines() if l.startswith("NEXT=")],
+                         [f"{s['kind']}\t{s['why']}" for s in expected])
+
+    def test_a_task_can_work_in_another_repository_and_start_says_where(self):
+        other = self.w.root / "other repo"
+        (other / ".git").mkdir(parents=True)
+        topic = self.init()
+        task = self.task(topic, work_repo=other)
+        self.assertEqual(self.data(topic)["tasks"][task]["work_repo"], str(other.resolve()))
+        self.command("task-add", "--topic", topic, "--title", "x", "--kind", "dev", "--work-repo", self.w.root, code=2)
+        own = self.task(topic, "own", work_repo=self.w.repo)
+        self.assertIsNone(self.data(topic)["tasks"][own]["work_repo"])
+        rid = self.request(topic, task)["REQUEST"]
+        result = self.start(topic, task, request=rid)
+        self.assertEqual(result["WORK_REPO"], str(other.resolve()))
+        self.assertNotIn("WORK_REPO", self.start(topic, own, run=self.new_run("dev-own")))
+        child = self.start(run=self.new_run("test-child"), parent=self.w.run_dir)
+        self.assertEqual(child["WORK_REPO"], str(other.resolve()), "子运行沿用父 Task 的仓库")
+        draft = self.task(topic, "draft", work_repo=other)
+        self.command("task-edit", "--topic", topic, "--task", draft, "--work-repo", "")
+        self.assertIsNone(self.data(topic)["tasks"][draft]["work_repo"])
+
+    def test_inputs_copies_finished_upstream_artifacts_into_the_run(self):
+        topic = self.init()
+        first = self.task(topic, "调研", kind="research")
+        second = self.task(topic, "开发", depends=first)
+        upstream = self.new_run("research-up")
+        self.start(topic, first, run=upstream)
+        plan = self.w.root / "plan.md"
+        plan.write_text("方案")
+        gone = self.w.root / "gone.md"
+        gone.write_text("x")
+        self.command("finish", "--run", upstream, "--line", "方案定了", "--artifact", plan, "--artifact", gone)
+        gone.unlink()
+        self.start(topic, second)
+        r = self.w.hd("topic", "inputs", "--repo", str(self.w.repo), "--run", str(self.w.run_dir))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        copied = self.w.run_dir / "inputs" / f"{topic}-{first}" / "plan.md"
+        self.assertEqual(copied.read_text(), "方案")
+        self.assertIn(f"INPUT={topic}:{first}\tresearch\t调研\t方案定了\t{copied}", r.stdout)
+        self.assertIn(f"INPUT_MISSING={gone.resolve()}", r.stdout)
+        self.assertIn("INPUTS=1", r.stdout)
 
     def test_finish_unbound_run_refuses_without_writes(self):
         self.assertEqual(self.command("finish", "--run", self.w.run_dir, "--line", "Done",

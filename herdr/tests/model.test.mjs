@@ -349,14 +349,15 @@ test("Task abandonment controls and confirmation follow the command contract", a
 
   await t.test("a finished Task offers next steps; one opens the dispatch dialog with its output, or the draft already written for it", async () => {
     const topic = buildTopics([], { a: uiRecord({
-      k1: { kind: "research", title: "调研", run: "research-x", started_at: 30, finished_at: 40, summary_line: "方案定了", artifact: "/r/plan.md" },
+      k1: { kind: "research", title: "调研", run: "research-x", started_at: 30, finished_at: 40, summary_line: "方案定了", artifacts: ["/r/plan.md"],
+        next: [{ kind: "review", why: "开发前先审方案" }, { kind: "dev", why: "方案已经确定，直接开发" }] },
     }) })[0];
     const task = topic.tasks[0], key = taskKey(topic);
     const opened = [];
     panel.openForm = (...args) => opened.push(args);
     panel.fold.delete(key);
     let card = panel.renderTask(colors, topic, task);
-    assert.ok(byId(card, `artifact-${key}`), "最新完成且没人接的 Task 默认展开，能看到产出");
+    assert.ok(byId(card, `artifact-${key}-0`), "最新完成且没人接的 Task 默认展开，能看到产出");
     byId(card, `next-${key}-review`).attrs.on_click({}, cx);
     assert.equal(opened[0][0], "dispatch");
     assert.equal(opened[0][2].next.from, "k1");
@@ -365,7 +366,8 @@ test("Task abandonment controls and confirmation follow the command contract", a
     byId(card, `next-${key}-other`).attrs.on_click({}, cx);
     assert.equal(opened[1][2].next.from, "k1", "其他…也带着这一步的产出");
     const withDraft = buildTopics([], { a: uiRecord({
-      k1: { kind: "research", title: "调研", run: "research-x", started_at: 30, finished_at: 40, artifact: "/r/plan.md" },
+      k1: { kind: "research", title: "调研", run: "research-x", started_at: 30, finished_at: 40, artifacts: ["/r/plan.md"],
+        next: [{ kind: "review", why: "开发前先审方案" }, { kind: "dev", why: "方案已经确定，直接开发" }] },
       k2: { kind: "review", title: "审查方案", depends_on: ["k1"], created_at: 41 },
     }) })[0];
     panel.fold.set(taskKey(withDraft), false);
@@ -376,7 +378,7 @@ test("Task abandonment controls and confirmation follow the command contract", a
 
     const saved = { blockProps: context.blockProps, agents: context.agents };
     context.agents = () => [{ address: "t1", state: "live", program: { key: "claude", name: "Claude" } }];
-    const next = { from: "k1", ...model.nextDraft(task, "review", "/r/plan.md") };
+    const next = { from: "k1", ...model.nextDraft(task, "review", ["/r/plan.md"]) };
     const props = { role: "dispatch", topic: { ...panel.topicProps(topic), owner: { terminal: "t1", agent: "claude" } },
       next, repo: "/r", on: null, hd: "/hd.py", ownerLive: true };
     context.blockProps = () => props;
@@ -1307,7 +1309,7 @@ import { topicTimeline } from "../cc-dispatch/mods/cc-dispatch/model.js";
 test("the Topic timeline lists Tasks oldest first with what each completed and leaves open, drafts last", () => {
   const topic = buildTopics([], { a: topicRecord({
     k1: { kind: "research", title: "调研", run: "research-old", started_at: 30, finished_at: 40, summary_line: "可行",
-      summary_done: "- 摸清现状\n- 给出方案\n", summary_open: "等你定 A 还是 B", artifact: "/r/plan.md" },
+      summary_done: "- 摸清现状\n- 给出方案\n", summary_open: "等你定 A 还是 B", artifacts: ["/r/plan.md"], work_repo: "/other/repo" },
     k2: { kind: "dev", title: "实现", created_at: 5 },
     k3: { kind: "fix", title: "修复", started_at: 20, run: "gone", abandoned_at: 25, abandon_reason: "不需要了" },
   }) })[0];
@@ -1316,7 +1318,9 @@ test("the Topic timeline lists Tasks oldest first with what each completed and l
   assert.deepEqual(nodes[1].done, ["摸清现状", "给出方案"]);
   assert.deepEqual(nodes[1].open, ["等你定 A 还是 B"]);
   assert.equal(nodes[1].line, "可行");
-  assert.equal(nodes[1].artifact, "/r/plan.md");
+  assert.deepEqual(nodes[1].artifacts, ["/r/plan.md"]);
+  assert.equal(nodes[1].workRepo, "/other/repo", "在别的仓库干活的 Task 记着那个仓库");
+  assert.equal(nodes[2].workRepo, null);
   assert.equal(nodes[0].line, "已放弃：不需要了");
   assert.equal(nodes[0].end, 25000);
 });
@@ -1349,7 +1353,8 @@ test("a Task or Topic spins only while work runs; a Task whose helpers all settl
 
 test("Tasks follow the timeline: by start, drafts last; a finished Task suggests next steps by kind and hands its output on", () => {
   const T = (id, extra = {}) => ({ id, kind: "dev", title: id, run: null, runDir: null, request: null, dependsOn: [], parentTask: null, ...extra });
-  const research = T("k1", { kind: "research", startedAt: 3000, finishedAt: 4000, runDir: "/r/a", artifact: "/r/a/plan.md", summaryLine: "方案定了" });
+  const research = T("k1", { kind: "research", startedAt: 3000, finishedAt: 4000, runDir: "/r/a", artifacts: ["/r/a/plan.md"], summaryLine: "方案定了",
+    next: [{ kind: "review", why: "开发前先审方案" }, { kind: "dev", why: "方案已经确定，直接开发" }] });
   const dev = T("k2", { startedAt: 1000, createdAt: 9000, runDir: "/r/b" });
   const draft = T("k3", { kind: "review", createdAt: 500, dependsOn: ["k1"] });
   const topic = { id: "x1", implicit: false, tasks: [draft, research, dev], runs: [] };
@@ -1359,17 +1364,14 @@ test("Tasks follow the timeline: by start, drafts last; a finished Task suggests
   assert.equal(taskSource(T("k4", { dependsOn: ["y9:k1"] }), topic), null, "依赖别的 Topic 不算接");
   assert.equal(taskSource(T("k5", { parentTask: "k2" }), topic), dev);
   assert.deepEqual(taskFollowers(research, topic), [draft]);
-  assert.deepEqual(nextSteps(research).map((s) => s.kind), ["review", "dev"], "有方案的调研：审查或开发");
-  assert.deepEqual(nextSteps({ ...research, artifact: "/r/a/research.md" }).map((s) => s.kind), ["research", "dev"]);
-  assert.deepEqual(nextSteps(T("k6", { kind: "review" })).map((s) => s.kind), ["fix", "dev"]);
-  assert.deepEqual(nextSteps(T("k7", { kind: "dev" })).map((s) => s.kind), ["review", "test"]);
-  assert.deepEqual(nextSteps(T("k8", { kind: "test" })).map((s) => s.kind), ["fix"]);
-  assert.deepEqual(nextSteps(T("k9", { kind: "fix" })).map((s) => s.kind), ["test", "review"]);
+  assert.deepEqual(nextSteps(research), [{ kind: "review", label: "开发前先审方案" }, { kind: "dev", label: "方案已经确定，直接开发" }],
+    "下一步照 Task 完成时派发表给的建议");
+  assert.deepEqual(nextSteps(T("k6", { kind: "review" })), [], "没记建议的 Task 没有下一步");
   assert.deepEqual(nextSteps({ ...research, abandonedAt: 1 }), [], "放弃的 Task 没有下一步");
-  const next = nextDraft(research, "review", "/repo/plan.md");
+  const next = nextDraft(research, "review", ["/repo/plan.md", "/repo/notes.md"]);
   assert.equal(next.kind, "review");
   assert.match(next.title, /审查：k1/);
-  assert.match(next.detail, /^输入：\/repo\/plan\.md\n接 k1（research）「k1」，结论：方案定了\n审查这份方案。$/);
+  assert.match(next.detail, /^输入：\/repo\/plan\.md、\/repo\/notes\.md\n接 k1（research）「k1」，结论：方案定了\n审查这份方案。$/);
 });
 
 

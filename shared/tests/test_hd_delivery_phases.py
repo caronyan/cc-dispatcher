@@ -511,7 +511,7 @@ class DeliveryPhases(unittest.TestCase):
                     return "\u276f "
 
                 def index(repo):
-                    self.assertFalse(any(lock["depth"] for lock in self.hd._TOPIC_LOCKS.values()))
+                    self.assertFalse(any(lock["depth"] for lock in self.hd.store._LOCKS.values()))
                     events.append("index")
                     return real_index(repo)
 

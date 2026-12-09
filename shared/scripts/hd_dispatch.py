@@ -213,6 +213,23 @@ HOME = Path(os.environ.get("CC_HD_HOME", "/tmp/cc-dispatch"))
 # Topic in the space that started it, wherever that space's folder is.
 REPOS = Path(os.environ.get("CC_DISPATCH_REPOS") or Path.home() / ".cc-dispatch" / "repos")
 CHECK = Path(__file__).with_name("hd_check.py")
+
+
+def _sibling(name):
+    """A module beside this script, loaded by path (python3 -I leaves this folder off sys.path) and shared
+    through sys.modules, so every copy of this script holds the same locks."""
+    import importlib.util
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"{name}.py"))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules[name]
+
+
+store = _sibling("hd_store")
+STORE = store.LocalFiles()
+read_json, write_json, file_lock = store.read_json, store.write_json, store.file_lock
 SETTLED = {"done", "idle", "error", "blocked"}
 # The panel is Chinese, so a report's prose is too; schema keys and enum values, code, commands and paths stay as they are.
 REPORT_LANG = "回报里的说明文字用中文写；字段名、schema 规定的取值、代码、命令和路径保持原样。"
@@ -3243,24 +3260,9 @@ def parked_why(card: dict) -> str:
 ASK_KINDS = ("decision", "question")
 
 
-def read_json(path: Path, default):
-    try:
-        v = json.loads(path.read_text())
-        return v if isinstance(v, type(default)) else default
-    except (OSError, ValueError):
-        return default
-
-
-def write_json(path: Path, value):
-    tmp = path.with_name(path.name + f".{os.getpid()}")
-    tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
-    os.replace(tmp, path)
-
-
 # ---- topics: drafts, requests and authoritative run bindings ----------------------------------------
 
 TOPIC_KINDS = ("research", "review", "dev", "fix", "test", "retro")
-_TOPIC_LOCKS = {}
 
 
 def repo_of_run(run):
@@ -3278,15 +3280,15 @@ def remember_repo(repo):
 
 
 def topic_dir(repo, tid):
-    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", tid):
+    try:
+        return STORE.folder(repo, tid)
+    except store.BadId:
         fail("invalid topic id", failure="TOPIC_NOT_FOUND", code=3)
-    return Path(repo).resolve() / ".cc-dispatch" / "topics" / tid
 
 
-@contextmanager
 def topic_lock(repo, tid):
-    with file_lock(topic_dir(repo, tid).parent / f".{tid}.lock"):
-        yield
+    topic_dir(repo, tid)
+    return STORE.lock(repo, tid)
 
 
 def run_lock(run):
@@ -3296,61 +3298,31 @@ def run_lock(run):
 
 
 def depends_lock(repo):
-    """Taken before any Topic lock by every dependency edit; Topic locks are named .<id>.lock, so no clash."""
-    return file_lock(Path(repo).resolve() / ".cc-dispatch" / "topics" / "_depends.lock")
-
-
-@contextmanager
-def file_lock(path):
-    key = (os.getpid(), str(path))
-    lock = _TOPIC_LOCKS.setdefault(key, {"mutex": threading.RLock(), "depth": 0})
-    with lock["mutex"]:
-        if not lock["depth"]:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            stream = path.open("a")
-            try:
-                fcntl.flock(stream, fcntl.LOCK_EX)
-            except BaseException:
-                stream.close()
-                raise
-            lock["stream"] = stream
-        lock["depth"] += 1
-        try:
-            yield
-        finally:
-            lock["depth"] -= 1
-            if not lock["depth"]:
-                stream = lock.pop("stream")
-                try:
-                    fcntl.flock(stream, fcntl.LOCK_UN)
-                finally:
-                    stream.close()
+    return STORE.depends_lock(repo)
 
 
 def load_topic(repo, tid):
-    with topic_lock(repo, tid):
-        data = read_json(topic_dir(repo, tid) / "topic.json", {})
-        if not data:
-            fail(f"topic not found: {tid}", failure="TOPIC_NOT_FOUND", code=3)
-        return data
+    topic_dir(repo, tid)
+    data = STORE.read_topic(repo, tid)
+    if not data:
+        fail(f"topic not found: {tid}", failure="TOPIC_NOT_FOUND", code=3)
+    return data
 
 
 def save_topic(repo, tid, data):
-    with topic_lock(repo, tid):
-        folder = topic_dir(repo, tid)
-        folder.mkdir(parents=True, exist_ok=True)
-        write_json(folder / "topic.json", data)
+    topic_dir(repo, tid)
+    STORE.write_topic(repo, tid, data)
 
 
 def load_backlog(repo, tid):
     with topic_lock(repo, tid):
         load_topic(repo, tid)
-        return read_json(topic_dir(repo, tid) / "backlog.json", {"next_item": 1, "items": []})
+        return STORE.read_backlog(repo, tid)
 
 
 def save_backlog(repo, tid, data):
-    with topic_lock(repo, tid):
-        write_json(topic_dir(repo, tid) / "backlog.json", data)
+    topic_dir(repo, tid)
+    STORE.write_backlog(repo, tid, data)
 
 
 def topic_repo(a):
@@ -3429,8 +3401,9 @@ def set_topic_owner(data, new_owner: dict, why: str) -> None:
     data.pop("release", None)
 
 
-def new_topic_data(tid, title, owner):
-    return {"id": tid, "title": title, "created_at": time.time(), "archived": None, "paused_at": None,
+def new_topic_data(tid, title, owner, purpose=None, done_when=None):
+    return {"id": tid, "title": title, "purpose": purpose, "done_when": done_when,
+            "created_at": time.time(), "archived": None, "paused_at": None,
             "paused_runs": [], "deleting": None, "owner": owner, "next_task": 1, "tasks": {}}
 
 
@@ -3611,13 +3584,14 @@ def task_detail(task, imported=None):
     return "\n\n".join(parts)
 
 
-def add_topic_task(data, title, kind, detail="", depends_on=None, from_backlog=None, parent_task=None, context=None):
+def add_topic_task(data, title, kind, detail="", depends_on=None, from_backlog=None, parent_task=None, context=None,
+                   work_repo=None):
     tid = f"k{data['next_task']}"
     data["next_task"] += 1
     data["tasks"][tid] = {
         "title": title, "kind": kind, "detail": detail, "context": context or [], "depends_on": depends_on or [],
-        "from_backlog": from_backlog, "parent_task": parent_task, "run": None, "agent": None,
-        "request": None, "consumed_request": None, "summary_line": None, "artifact": None,
+        "from_backlog": from_backlog, "parent_task": parent_task, "work_repo": work_repo, "run": None, "agent": None,
+        "request": None, "consumed_request": None, "summary_line": None, "artifacts": [],
         "created_at": time.time(), "started_at": None, "finished_at": None, "end_event": None,
     }
     return tid
@@ -3789,7 +3763,7 @@ def cmd_topic_init(a):
         with topic_lock(repo, tid):
             if (topic_dir(repo, tid) / "topic.json").exists():
                 continue
-            save_topic(repo, tid, new_topic_data(tid, a.title, owner))
+            save_topic(repo, tid, new_topic_data(tid, a.title, owner, a.purpose, a.done_when))
             save_backlog(repo, tid, {"next_item": 1, "items": []})
             break
     out(topic=tid)
@@ -3856,14 +3830,13 @@ def topic_portable_data(repo, data, backlog):
         status = ("abandoned" if task.get("abandoned_at") is not None else
                   "done" if task.get("finished_at") is not None else
                   "running" if task.get("run") or task.get("started_at") is not None else "draft")
-        artifact = task.get("artifact")
         tasks.append({
             "id": tid, "title": task.get("title", ""), "kind": task["kind"],
             "detail": task.get("detail") or "", "depends_on": dependencies, "status": status,
             **{key: task.get(key) for key in ("summary_line", "summary_done", "summary_open",
                                              "started_at", "finished_at", "abandoned_at")},
-            "artifact_names": [artifact.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]]
-            if isinstance(artifact, str) and artifact else [],
+            "artifact_names": [path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+                               for path in task.get("artifacts") or [] if isinstance(path, str) and path],
         })
         # Only the binding locates asks; run controls, metadata, transcripts and artifacts stay unread.
         name = task.get("run")
@@ -3887,7 +3860,8 @@ def topic_portable_data(repo, data, backlog):
         if path.is_relative_to((topic_dir(repo, data["id"]) / "notes").resolve()) and path.is_file():
             notes_md = path.read_text(encoding="utf-8")
     return topic_portable_redact({
-        "version": 1, "title": data.get("title", ""), "exported_at": time.time(),
+        "version": 1, "title": data.get("title", ""), "purpose": data.get("purpose"),
+        "done_when": data.get("done_when"), "exported_at": time.time(),
         "excluded": list(TOPIC_PORTABLE_EXCLUDED), "tasks": tasks, "asks": asks,
         "backlog": [{key: item.get(key, "") for key in ("text", "status")} for item in backlog["items"]],
         "notes_md": notes_md,
@@ -3900,7 +3874,11 @@ def topic_portable_markdown(data):
                       lambda match: match[1] + "\\" + match[2], text)
         return "\n".join("> " + line for line in text.splitlines())
 
-    lines = [TOPIC_PORTABLE_NOTICE, "", f"# {clean_line(data['title'])}", "", "## Tasks"]
+    lines = [TOPIC_PORTABLE_NOTICE, "", f"# {clean_line(data['title'])}"]
+    for key, label in (("purpose", "目的"), ("done_when", "完成标准")):
+        if data.get(key):
+            lines.extend(["", f"{label}：", prose(str(data[key]))])
+    lines.extend(["", "## Tasks"])
     for task in data["tasks"]:
         lines.extend(["", f"### {task['id']} {clean_line(task['title'])}", "",
                       f"职责：{task['kind']}；状态：{task['status']}",
@@ -4022,7 +4000,9 @@ def cmd_topic_import(a):
             if folder.exists():
                 continue
             data = new_topic_data(tid, payload["title"],
-                                  dict.fromkeys(("terminal", "agent", "session", "space", "cwd")))
+                                  dict.fromkeys(("terminal", "agent", "session", "space", "cwd")),
+                                  *(payload.get(key) if isinstance(payload.get(key), str) else None
+                                    for key in ("purpose", "done_when")))
             remap = {}
             for task in payload["tasks"]:
                 if task["status"] == "draft":
@@ -4053,6 +4033,17 @@ def cmd_topic_import(a):
     out(topic=tid)
 
 
+def work_repo_arg(home, value):
+    """--work-repo: the repository a Task works in when it is not the Topic's own. Empty or the Topic's own
+    repository means the Topic's own (None)."""
+    if not value:
+        return None
+    path = Path(value).expanduser().resolve()
+    if not (path / ".git").exists():
+        fail(f"not a git repository: {path}", failure="BAD_REPO", code=2)
+    return None if path == Path(home).resolve() else str(path)
+
+
 def cmd_topic_task(a):
     repo = topic_repo(a)
     # Dependency edits in different Topics validate against each other's files; serializing them keeps
@@ -4070,7 +4061,8 @@ def cmd_topic_task(a):
             if a.from_backlog:
                 topic_items(load_backlog(repo, a.topic), [a.from_backlog])
             tid = add_topic_task(data, a.title, a.kind, a.detail, topic_ids(a.depends), a.from_backlog,
-                                 context=task_context(getattr(a, "context", None) or []))
+                                 context=task_context(getattr(a, "context", None) or []),
+                                 work_repo=work_repo_arg(repo, getattr(a, "work_repo", None)))
         else:
             tid = a.task
             task = topic_task(data, tid, draft=True)
@@ -4087,6 +4079,11 @@ def cmd_topic_task(a):
                     if field in ("kind", "detail") and value != task.get(key):
                         task["request"] = None
                     task[key] = value
+                if getattr(a, "work_repo", None) is not None:
+                    work_repo = work_repo_arg(repo, a.work_repo)
+                    if work_repo != task.get("work_repo"):
+                        task["request"] = None
+                    task["work_repo"] = work_repo
                 if getattr(a, "context", None) or getattr(a, "clear_context", False):
                     context = task_context(a.context or [])
                     if context != task.get("context", []):
@@ -4313,6 +4310,8 @@ def bind_topic_run(repo, topic_id, task_id, data, run, request_id, agent, kind):
         data["tasks"][tid].get("started_at") if data["tasks"][tid].get("started_at") is not None else math.inf))
     imported = data.get("imported") if task_id == first_task else None
     out(topic=topic_id, task=task_id, detail=json.dumps(task_detail(task, imported), ensure_ascii=False), **owner_result)
+    if task.get("work_repo"):
+        out(work_repo=task["work_repo"])
     return owner_changed
 
 
@@ -4359,7 +4358,8 @@ def cmd_topic_start(a):
                 with topic_lock(repo, topic_id):
                     data = load_topic(repo, topic_id)
                     topic_writable(data, active=True)
-                    task_id = add_topic_task(data, a.title or run.name, kind, parent_task=parent_task or None)
+                    task_id = add_topic_task(data, a.title or run.name, kind, parent_task=parent_task or None,
+                                             work_repo=data["tasks"].get(parent_task, {}).get("work_repo"))
                     changed = bind_topic_run(repo, topic_id, task_id, data, run, a.request, agent, a.kind)
             else:
                 owner = topic_owner()
@@ -4394,9 +4394,12 @@ def cmd_topic_list(a):
                       if unfinished else "\t可接手")
         shown += 1
         print(f"TOPIC {data['id']}\t{data.get('title', '')}{suffix}")
+        for key, label in (("purpose", "目的"), ("done_when", "完成标准")):
+            print(f"  {label}：{clean_line(data.get(key)) if data.get(key) else '未写'}")
         for tid, task in data.get("tasks", {}).items():
             line = f"  {tid}\t{task.get('kind')}\t{task.get('run') or '-'}\t{task.get('title', '')}"
-            print(line + (f"\t{task['summary_line']}" if task.get("summary_line") else ""))
+            print(line + (f"\t{task['summary_line']}" if task.get("summary_line") else "")
+                  + (f"\t仓库：{task['work_repo']}" if task.get("work_repo") else ""))
     out(topics=shown)
 
 
@@ -4759,7 +4762,7 @@ def outbox_add(repo, S, events):
 
 TOPIC_WRITER_COMMANDS = {
     "task-add", "task-edit", "task-rm", "backlog-add", "backlog-edit", "backlog-rm",
-    "request", "abandon", "pause", "resume", "stop", "archive", "unarchive",
+    "request", "abandon", "pause", "resume", "stop", "archive", "unarchive", "edit",
 }
 APPROVAL_OPS = (
     "task-add", "task-edit", "task-rm", "backlog-add", "backlog-edit", "backlog-rm",
@@ -5272,7 +5275,7 @@ def cmd_topic_peers(a):
             else:
                 status = "draft"
             fields = (tid, task.get("kind"), status, task.get("title"),
-                      task.get("summary_line"), task.get("artifact"))
+                      task.get("summary_line"), "、".join(task.get("artifacts") or []))
             print("  " + "\t".join(clean_line(field) for field in fields))
         shown += 1
     out(topics=shown)
@@ -5752,9 +5755,9 @@ def queue_task_notices(repo, topic, data, tid, kind, reason=None):
         text += "已删除，依赖已不存在，可以继续派发。"
     if kind != "finished" and task.get("summary_line"):
         text += f"\n结论：{clean_line(task['summary_line'])}"
-    refs = [task["artifact"]] if task.get("artifact") else []
+    refs = list(task.get("artifacts") or [])
     if refs:
-        text += f"\n产物：{clean_line(task['artifact'])}"
+        text += "\n产物：" + "、".join(map(clean_line, refs))
     events = []
     for path in sorted((Path(repo) / ".cc-dispatch" / "topics").glob("*/topic.json")):
         target = path.parent.name
@@ -5828,6 +5831,10 @@ def cmd_topic_finish(a):
         if terminal and terminal != run_message_controller(run):
             fail("only the run controller can finish this task", failure="NOT_OWNER", code=3)
         now = time.time()
+        artifacts = list(dict.fromkeys(str(Path(path).expanduser().resolve()) for path in a.artifact))
+        missing = [path for path in artifacts if not Path(path).exists()]
+        if missing:
+            fail("artifact not found: " + ", ".join(missing), failure="ARTIFACT_MISSING", code=2)
         summary = topic_dir(repo, topic_id) / "summary.md"
         entry = f"## {task_id} {task['title']}（{task['kind']}）\n{a.line}\n"
         previous = summary.read_text() if summary.exists() else ""
@@ -5835,9 +5842,9 @@ def cmd_topic_finish(a):
             with summary.open("a") as stream:
                 stream.write(entry + (f"已完成：\n{a.done.strip()}\n" if a.done else "")
                              + (f"遗留待决：\n{a.open.strip()}\n" if a.open else "")
-                             + (f"产物：{a.artifact}\n" if a.artifact else "") + "\n")
+                             + ("产物：" + "、".join(artifacts) + "\n" if artifacts else "") + "\n")
         task.update(summary_line=a.line, summary_done=a.done or None, summary_open=a.open or None,
-                    artifact=a.artifact, finished_at=now)
+                    artifacts=artifacts, next=next_kinds(task["kind"]), finished_at=now)
         task_end_event(repo, topic_id, data, task_id, "finished")
         save_topic(repo, topic_id, data)
         state_path = run / "state.json"
@@ -5846,6 +5853,73 @@ def cmd_topic_finish(a):
         write_json(state_path, state)
     nudge(repo)
     out(finished=task_id)
+    for step in task["next"]:
+        out(next=f"{step['kind']}\t{step['why']}")
+
+
+def next_kinds(kind):
+    """The kinds the dispatch table suggests after a finished Task of `kind`, limited to kinds a Task can have."""
+    cfg = config_lib()
+    try:
+        table = cfg.load()
+    except cfg.TableError:
+        return []
+    return [step for step in table["tasks"].get(kind, {}).get("next", []) if step["kind"] in TOPIC_KINDS]
+
+
+def cmd_topic_edit(a):
+    repo = topic_repo(a)
+    changes = {key: value for key, value in (("title", a.title), ("purpose", a.purpose),
+                                             ("done_when", a.done_when)) if value is not None}
+    if not changes:
+        a.topic_parser.error("give --title, --purpose or --done-when")
+    if "title" in changes and not changes["title"].strip():
+        a.topic_parser.error("--title cannot be empty")
+    with topic_lock(repo, a.topic):
+        data = load_topic(repo, a.topic)
+        topic_writable(data)
+        data.update({key: value.strip() or None for key, value in changes.items()})
+        save_topic(repo, a.topic, data)
+    nudge(repo)
+    out(updated=a.topic)
+
+
+def cmd_topic_inputs(a):
+    """Copies the artifacts of the Tasks this run's Task depends on into <run>/inputs/<topic>-<task>/ and
+    prints each upstream Task's conclusion with the copied paths."""
+    run = Path(a.run).resolve()
+    repo = repo_of_run(run)
+    bound = topic_binding(repo, run)
+    if not bound:
+        fail("run has no topic", failure="NO_TOPIC", code=3)
+    topic_id, task_id = bound
+    task = topic_task(load_topic(repo, topic_id), task_id)
+    shown = 0
+    for ref in task.get("depends_on", []):
+        target = parse_ref(topic_id, ref, strict=False)
+        if not target:
+            continue
+        upstream = read_json(topic_dir(repo, target[0]) / "topic.json", {}).get("tasks", {}).get(target[1])
+        if not upstream or upstream.get("finished_at") is None:
+            out(input_pending=f"{target[0]}:{target[1]}")
+            continue
+        folder = run / "inputs" / f"{target[0]}-{target[1]}"
+        copied = []
+        for source in map(Path, upstream.get("artifacts") or []):
+            if not source.exists():
+                out(input_missing=str(source))
+                continue
+            folder.mkdir(parents=True, exist_ok=True)
+            dest = folder / source.name
+            if source.is_dir():
+                shutil.copytree(source, dest, dirs_exist_ok=True)
+            else:
+                shutil.copy2(source, dest)
+            copied.append(str(dest))
+        print(f"INPUT={target[0]}:{target[1]}\t{upstream.get('kind')}\t{clean_line(upstream.get('title'))}"
+              f"\t{clean_line(upstream.get('summary_line'))}\t{','.join(copied) or '-'}")
+        shown += 1
+    out(inputs=shown)
 
 
 def cmd_topic_abandon(a):
@@ -6706,6 +6780,7 @@ def cmd_topic(a):
                 "approval-decide": cmd_topic_approval_decide,
                 "approval-withdraw": cmd_topic_approval_withdraw,
                 "refined": cmd_topic_refined, "deliver": cmd_topic_deliver,
+                "edit": cmd_topic_edit, "inputs": cmd_topic_inputs,
                 "pause": cmd_topic_pause, "resume": cmd_topic_resume, "stop": cmd_topic_stop,
                 "archive": cmd_topic_archive, "unarchive": cmd_topic_unarchive, "delete": cmd_topic_delete}
     handler = (cmd_topic_task if a.topic_cmd.startswith("task-") else
@@ -6728,7 +6803,7 @@ def register_topic_parser(sub):
                  "request", "deliver", "start", "finish", "abandon", "list", "refined", "pause", "resume", "stop",
                  "archive", "unarchive", "delete", "peers", "follow", "msg", "msg-withdraw", "inbox", "msg-ack",
                  "msg-reject", "approval-request", "approval-decide", "approval-withdraw", "takeover", "notes",
-                 "export", "import"):
+                 "export", "import", "edit", "inputs"):
         c = commands.add_parser(name)
         c.set_defaults(topic_parser=c)
         c.add_argument("--repo", default=argparse.SUPPRESS)
@@ -6737,11 +6812,14 @@ def register_topic_parser(sub):
             identity.add_argument("--run")
             identity.add_argument("--topic")
             c.add_argument("--as-user", action="store_true")
-        elif name not in ("init", "deliver", "start", "finish", "list", "import"):
+        elif name not in ("init", "deliver", "start", "finish", "list", "import", "inputs"):
             c.add_argument("--topic", required=True)
-        if name == "init":
-            c.add_argument("--title", required=True)
-            c.add_argument("--owner")
+        if name in ("init", "edit"):
+            c.add_argument("--title", required=name == "init")
+            c.add_argument("--purpose", help="what the Topic is for")
+            c.add_argument("--done-when", help="when the Topic counts as done")
+            if name == "init":
+                c.add_argument("--owner")
         elif name == "export":
             c.add_argument("--out", required=True)
         elif name == "delete":
@@ -6764,6 +6842,8 @@ def register_topic_parser(sub):
                 deps.add_argument("--add-depends")
                 deps.add_argument("--remove-depends")
             c.add_argument("--blocks")
+            c.add_argument("--work-repo", help="the repository this Task works in, when not the Topic's own; "
+                                               "empty on task-edit means the Topic's own")
             if name == "task-add":
                 c.add_argument("--from-backlog")
         elif name == "task-rm":
@@ -6788,12 +6868,15 @@ def register_topic_parser(sub):
             for flag in ("--topic", "--task", "--request", "--parent", "--title"):
                 c.add_argument(flag)
             c.add_argument("--kind", choices=TOPIC_KINDS)
+        elif name == "inputs":
+            c.add_argument("--run", required=True)
         elif name == "finish":
             c.add_argument("--run", required=True)
             c.add_argument("--line", required=True)
             c.add_argument("--done", help="what was completed, a few lines")
             c.add_argument("--open", help="what is left or waits on a decision; leave out when nothing is")
-            c.add_argument("--artifact")
+            c.add_argument("--artifact", action="append", default=[],
+                           help="a file the Task produced; repeat for each")
         elif name == "abandon":
             c.add_argument("--task", required=True)
             c.add_argument("--reason", required=True)
