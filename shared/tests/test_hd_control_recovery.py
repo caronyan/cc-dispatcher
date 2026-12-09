@@ -147,6 +147,7 @@ class TopicWriterSerialization(RunFixture):
 
 
 class TakeoverPresence(RunFixture):
+    workers = 50  # these tests pile up more working helpers than the global limit
     UNKNOWN = (
         (3, "", "connection failed"),
         (0, "{broken", ""),

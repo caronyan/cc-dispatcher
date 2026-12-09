@@ -16,10 +16,19 @@ from test_hd_dispatch import Env, module
 
 
 class RunFixture(unittest.TestCase):
+    # Tests that keep more helpers at work than the global limit (limits.workers) set this higher.
+    workers = None
+
     def setUp(self):
         self.w = Env()
         self.addCleanup(shutil.rmtree, self.w.root)
-        env = mock.patch.dict(os.environ, self.w.env())
+        extra = {}
+        if self.workers:
+            table = json.loads((Path(__file__).parents[2] / "config" / "dispatch.json").read_text())
+            table["limits"]["workers"] = self.workers
+            (self.w.root / "dispatch.json").write_text(json.dumps(table, ensure_ascii=False))
+            extra["CC_HD_TABLE"] = str(self.w.root / "dispatch.json")
+        env = mock.patch.dict(os.environ, self.w.env(**extra))
         env.start()
         self.addCleanup(env.stop)
         self.hd = module()

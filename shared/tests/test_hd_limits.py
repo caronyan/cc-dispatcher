@@ -7,6 +7,7 @@ from test_hd_run_control import RunFixture
 
 
 class DispatchLimits(RunFixture):
+    workers = 50  # these tests pile up more working helpers than the global limit
     def setUp(self):
         super().setUp()
         self.prompt = self.w.root / "follow-up.md"

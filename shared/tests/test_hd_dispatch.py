@@ -47,7 +47,8 @@ class Env:
                  CC_HD_HOME=str(self.home), HC_TERMINAL_ID="t1", CODEX_HOME=str(self.root / "nocodex"),
                  HOME=str(self.root / "user"), CLAUDE_CONFIG_DIR=str(self.root / "claude"),
                  CC_HD_RETRY_DELAYS="0", CC_HD_NET="up",
-                 CC_HD_QUOTA_JSON=str(self.root / "no-quota.json"))
+                 CC_HD_QUOTA_JSON=str(self.root / "no-quota.json"),
+                 CC_DISPATCH_REPOS=str(self.root / "registry" / "repos"))
         e.update(extra)
         return e
 
