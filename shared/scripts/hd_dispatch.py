@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Dispatch Codex helpers through herdr-core (hc) and collect their JSON reports.
+"""Dispatch helpers (Codex, Claude Code, Antigravity) through herdr-core (hc) and collect their JSON reports.
 
 usage:
   hd_dispatch.py probe
-  hd_dispatch.py run      --run DIR --call ID --mode read|write|net --effort medium|high
-                          --dir DIR --prompt FILE --schema FILE [--title WORDS]
-                          [--agent auto|codex|claude|agy] [--model NAME] [--fallback codex|none] [--card ID]
+  hd_dispatch.py run      --run DIR --call ID --mode read|write|net --role ROLE
+                          --dir DIR --prompt FILE --schema FILE [--title WORDS] [--card ID]
+                          [--agent codex|claude|agy] [--model NAME] [--effort E] [--fallback AGENT|skip|ask]
   hd_dispatch.py send     --run DIR --call ID --prompt FILE
   hd_dispatch.py wait     --run DIR [--timeout SECONDS] [--stall SECONDS]
   hd_dispatch.py collect  --run DIR [--call ID]
@@ -40,16 +40,17 @@ hd_handoff.py). collect freezes a helper whose conversation is full (context_lim
 handover freezes (unless frozen this round) and starts --to (AGENTS) as the call's next round in the same
 folder, report and schema, its task file pointing at the package. Labels add cc.agent=<agent>.
 
-run starts the helper as --agent; auto (the default) picks by the run's kind (DEFAULT_AGENT): Antigravity
-for a research run, Codex for every other. agy runs on --model, else $CC_HD_AGY_MODEL, else
-gemini-4-neon-<effort>; Codex and Claude Code on their own default model. Before an agy start run checks it
-can: agy on PATH, the model among `agy models` (cached an hour), no Gemini window of its quota (magpie) used
-up. If not, with --fallback codex (the default) it starts Codex instead and adds FALLBACK=agy→codex why=<why>;
-with --fallback none it fails AGENT_UNAVAILABLE (FAILURE=agent_unavailable, exit 3). run outputs AGENT= and,
-for agy, MODEL=. Later, when an agy helper with --fallback codex stops on quota, auth, model_unavailable or by
-exiting without a good report, collect / wait hand the call over to Codex (handover --why fallback:<failure>)
-and print FALLBACK=<call> agy→codex why= round= name=: the call goes on, keep waiting. FALLBACK_FAILED=<call>
-when that handover could not start.
+run looks --role up for the run's kind in the dispatch table (config/dispatch.json, hd_config.py): the agent,
+its model and effort (the role's, else the agent's default) and its fallback. --agent, --model, --effort and
+--fallback override it, only when the user named one; --agent alone (no --role) is that agent on its
+defaults. Before an agy start run checks it can: agy on PATH, the model among `agy models` (cached an hour),
+no Gemini window of its quota (magpie) used up. If not, the fallback decides: another agent starts instead
+on its defaults (FALLBACK=<from>→<to> why=<why>); skip fails ROLE_SKIPPED (FAILURE=role_skipped, exit 3: go
+on without the role); ask fails AGENT_UNAVAILABLE (FAILURE=agent_unavailable, exit 3: ask the user). run
+outputs AGENT=, MODEL=, EFFORT=. Later, when a helper whose fallback is another agent stops on quota, auth,
+model_unavailable or by exiting without a good report, collect / wait hand the call over to it (handover
+--why fallback:<failure>) and print FALLBACK=<call> <from>→<to> why= round= name=: the call goes on, keep
+waiting. FALLBACK_FAILED=<call> when that handover could not start.
 
 handoff is the dispatcher's own: it hands the run to the next main agent. It needs <run>/handoff-notes.md
 (the dispatcher's account: the user's request, what is done and decided, what is under way, what next),
@@ -68,7 +69,7 @@ From then on run, send, wait and collect from any other terminal refuse with RUN
 A call is lost when its terminal vanished while open (cleanup, stop and freeze close it on purpose) before
 a good report for its round: collect / wait report FAILURE=lost and record meta.lost. recover reopens the lost
 calls, idle: in their own session when it is found (Codex: its newest thread in a Codex home's sqlite, resumed
-in that home with its template's flags; Claude Code: --resume), else (or with --fresh) a new session told to
+in that home with its starting flags; Claude Code: --resume), else (or with --fresh) a new session told to
 read its task file, look at its folder and wait. The run is paused with them held, so resume tells them to
 carry on. Output RECOVERED= FRESH= FAILED=. When the main agent's terminal is gone too, the run is handed off
 (why recover; prev = the paused state) and MAIN=gone HANDOFF= PROMPT= RESUME_MAIN= (how to reopen its own
@@ -829,7 +830,7 @@ def helper_usage(meta: dict):
 
 def run_kind(run: Path) -> str:
     kind = run.name.split("-", 1)[0]
-    return kind if kind in ("research", "review", "fix", "test", "probe", "retro") else "dev"
+    return kind if kind in ("research", "design", "review", "fix", "test", "report", "probe", "retro") else "dev"
 
 
 def relabel(meta: dict, **labels):
@@ -877,12 +878,16 @@ TRUST_RE = re.compile(r"Trust this (folder|workspace)|Do you trust", re.I)
 
 
 def trust(name: str, tries: int = 4):
-    """Confirm a folder trust question on a just-started helper's screen, if one comes up within a few seconds."""
+    """Confirm a folder trust question on a just-started helper's screen, if one comes up within a few seconds;
+    done as soon as it is working on its prompt."""
     for _ in range(tries):
-        time.sleep(1.5)
         if TRUST_RE.search(hc("read", name, "--lines", "0").stdout or ""):
             hc("keys", name, "enter")
             return
+        st = (hc_json("get", name) or {}).get("status")
+        if (st.get("state") if isinstance(st, dict) else st) == "working":
+            return
+        time.sleep(1.5)
 
 
 def deliver(name: str, msg: str) -> bool:
@@ -1005,30 +1010,53 @@ AGENTS = {
     "claude": {"label": "Claude Code", "isolation": "weak"},
     "agy": {"label": "Antigravity", "isolation": "weak"},
 }
-# Antigravity's own folder (conversations/<id>.db). Its model: the call's (run --model), else $CC_HD_AGY_MODEL,
-# else agy's own default. A call that run sends to agy by default gets AGY_DEFAULT_MODEL at its effort.
+# Antigravity's own folder (conversations/<id>.db).
 AGY_HOME = Path(os.environ.get("CC_HD_AGY_HOME") or Path.home() / ".gemini" / "antigravity-cli")
-AGY_DEFAULT_MODEL = "gemini-4-neon-{effort}"
-# Which agent run starts when it is not told (--agent auto): by the run's kind (run_kind); anything else is Codex.
-DEFAULT_AGENT = {"research": "agy"}
-FALLBACK_ON = ("quota", "auth", "model_unavailable", "exited")  # an agy helper that stopped on these goes to Codex
-TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
+# A helper that stopped on these without a good report goes to its role's fallback agent (dispatch table).
+FALLBACK_ON = ("quota", "auth", "model_unavailable", "exited")
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+RULES = Path(__file__).resolve().parent.parent / "helper-rules.md"
 
 
-def role_text(mode: str, effort: str) -> str:
-    """The helper's standing rules: the body of its cc-hd template (shared/templates)."""
-    f = TEMPLATES / f"cc-hd-{mode}-{effort}.md"
+def role_text(mode: str = "", effort: str = "") -> str:
+    """The helper's standing rules (shared/helper-rules.md), the same for every mode and effort."""
     try:
-        return f.read_text().split("\n---\n", 1)[1].strip()
-    except (OSError, IndexError):
+        return RULES.read_text().strip()
+    except OSError:
         return ""
+
+
+def config_lib():
+    """hd_config.py beside this script (registered in sys.modules: its dataclass needs it)."""
+    import importlib.util
+    if "hd_config" in sys.modules:
+        return sys.modules["hd_config"]
+    spec = importlib.util.spec_from_file_location("hd_config", Path(__file__).with_name("hd_config.py"))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["hd_config"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def codex_argv(meta: dict) -> list:
+    """Codex as a helper, on the call's model and effort: workspace-write sandbox (read mode: its own folder
+    under CC_HD_HOME), never asking, web search on; net mode also lets the terminal reach the network."""
+    argv = ["codex", "--no-daemon", "-s", "workspace-write", "-a", "never"]
+    if meta.get("model"):
+        argv += ["-m", meta["model"]]
+    argv += ["-c", f"model_reasoning_effort={meta['effort']}", "-c", "web_search=live"]
+    if meta["mode"] == "net":
+        argv += ["-c", "sandbox_workspace_write.network_access=true"]
+    return argv
 
 
 def claude_argv(meta: dict, session: str, msg: str) -> list:
     argv = ["claude", "--session-id", session, "--effort", meta["effort"], "--dangerously-skip-permissions"]
+    if meta.get("model"):
+        argv += ["--model", meta["model"]]
     if meta["mode"] == "read":  # the folder it may read; its own tools for writing are off
         argv += ["--add-dir", meta["dir"], "--disallowedTools", "Edit", "Write", "MultiEdit", "NotebookEdit"]
-    rules = role_text(meta["mode"], meta["effort"])
+    rules = role_text()
     if rules:
         argv += ["--append-system-prompt", rules]
     return argv + ["--", msg]
@@ -1038,12 +1066,12 @@ def agy_argv(meta: dict, msg: str) -> list:
     """Antigravity as a helper: no sandbox and no system-prompt flag, so its standing rules lead its first
     message (-i: that prompt, then the session stays open for send)."""
     argv = ["agy", "--dangerously-skip-permissions", "--effort", meta["effort"]]
-    model = meta.get("model") or os.environ.get("CC_HD_AGY_MODEL")
+    model = agy_model(meta.get("model"), meta["effort"])
     if model:
         argv += ["--model", model]
     if meta["mode"] == "read":  # the folder it may read
         argv += ["--add-dir", meta["dir"]]
-    rules = role_text(meta["mode"], meta["effort"])
+    rules = role_text()
     return argv + ["-i", f"{rules}\n\n---\n\n{msg}" if rules and msg else msg]
 
 
@@ -1085,13 +1113,11 @@ def codex_thread(meta: dict):
     return (best[0], best[1]) if best else (None, None)
 
 
-def template_argv(mode: str, effort: str) -> list:
-    """The command line of the helper's cc-hd template (shared/templates), split."""
-    import shlex
-    for line in (TEMPLATES / f"cc-hd-{mode}-{effort}.md").read_text().splitlines():
-        if line.startswith("command:"):
-            return shlex.split(line[len("command:"):].strip())
-    return ["codex"]
+def agy_model(model, effort: str):
+    """agy names a model with its effort (<family>-medium); the table names the family alone."""
+    if not model or re.search(r"-(low|medium|high|xhigh|max)$", model):
+        return model
+    return f"{model}-{effort}"
 
 
 def resume_argv(meta: dict):
@@ -1112,7 +1138,7 @@ def resume_argv(meta: dict):
     tid, home = codex_thread(meta)
     if not tid:
         return None, None
-    words = template_argv(meta["mode"], meta["effort"])
+    words = codex_argv(meta)
     return ["env", f"CODEX_HOME={home}", words[0], "resume", *words[1:], tid], tid
 
 
@@ -1149,9 +1175,10 @@ def start(run: Path, meta: dict, agent: str, msg: str) -> bool:
     elif agent == "agy":  # its conversation id is known only once it starts (agy_conversation)
         meta["agent_session"] = None
         r = hc(*head, "--", *agy_argv(meta, msg))
-    else:
+    else:  # the rules and the message are its command-line prompt
         meta["agent_session"] = None
-        r = hc(*head, f"cc-hd-{meta['mode']}-{meta['effort']}", msg)
+        rules = role_text()
+        r = hc(*head, "--", *codex_argv(meta), f"{rules}\n\n---\n\n{msg}" if rules else msg)
     try:
         launched = json.loads(r.stdout)
     except json.JSONDecodeError:
@@ -1162,10 +1189,8 @@ def start(run: Path, meta: dict, agent: str, msg: str) -> bool:
     save(run, meta)
     if agent == "claude":  # the message is its command-line prompt
         return True
-    if agent == "agy":  # the same; a folder trust question in front of it is confirmed
-        trust(meta["name"])
-        return True
-    return bool((launched.get("first_message") or {}).get("sent")) or deliver(meta["name"], msg)
+    trust(meta["name"])  # Codex and agy: the same; a folder trust question in front of it is confirmed
+    return True
 
 
 def agy_models():
@@ -1187,6 +1212,38 @@ def agy_models():
     except OSError:
         pass
     return models
+
+
+def pick(run: Path, a):
+    """Who takes a run call: its role's row in the dispatch table (--role), else the named --agent on its
+    defaults; --agent, --model and --effort override the table only when the user named them."""
+    cfg = config_lib()
+    try:
+        if a.role:
+            c = cfg.route(run_kind(run), a.role)
+        elif a.agent:
+            c = cfg.defaults(a.agent)
+        else:
+            fail(f"MISSING_ROLE: give --role, one of {', '.join(cfg.roles(run_kind(run)))} for a "
+                 f"{run_kind(run)} run (config/dispatch.json picks the agent, model and effort)")
+        if a.agent and a.agent != c.agent:
+            d = cfg.defaults(a.agent)
+            c = cfg.Choice(a.agent, d.model, d.effort, "ask")
+    except cfg.TableError as e:
+        fail(f"BAD_TABLE: {e}")
+    if a.model:
+        c.model = a.model
+    if a.effort:
+        c.effort = a.effort
+    if a.fallback:
+        c.fallback = a.fallback
+    return c
+
+
+def agent_ready(agent: str, model, effort: str) -> str | None:
+    """None when `agent` can take a call; only agy is checked before it starts (agy_ready). Codex and
+    Claude stopping on quota, sign-in or model are caught at collect and go to their fallback then."""
+    return agy_ready(agy_model(model, effort)) if agent == "agy" else None
 
 
 def agy_ready(model: str) -> str | None:
@@ -1313,17 +1370,20 @@ def cmd_run(a):
     activate_run(run)
     need_env()
     tag = run_tag(run)
-    agent = DEFAULT_AGENT.get(run_kind(run), "codex") if a.agent == "auto" else a.agent
-    model = None  # Codex and Claude helpers run on their own default model
-    if agent == "agy":
-        model = a.model or os.environ.get("CC_HD_AGY_MODEL") or AGY_DEFAULT_MODEL.format(effort=a.effort)
+    choice = pick(run, a)
+    agent, model, effort, fallback = choice.agent, choice.model, choice.effort, choice.fallback
     fell_back = None
-    if agent == "agy":
-        why = agy_ready(model)
-        if why and a.fallback == "none":
-            fail(f"AGENT_UNAVAILABLE: agy cannot take {a.call} on {model} ({why})", "agent_unavailable", 3)
-        if why:
-            fell_back, agent, model = why, "codex", None  # Codex on its own default model
+    why = agent_ready(agent, model, effort)
+    if why:
+        if fallback == "skip":
+            fail(f"ROLE_SKIPPED: {agent} cannot take {a.call} on {model} ({why}); the table skips the role "
+                 f"{a.role}: go on without it", "role_skipped", 3)
+        if fallback not in AGENTS:
+            fail(f"AGENT_UNAVAILABLE: {agent} cannot take {a.call} on {model} ({why}); ask the user which "
+                 f"agent to use, then run again with --agent", "agent_unavailable", 3)
+        d = config_lib().defaults(fallback)
+        fell_back = {"from": agent, "to": fallback, "why": why, "at": int(time.time())}
+        agent, model, effort, fallback = fallback, d.model, d.effort, "ask"
     if run_kind(run) == "dev":
         metas = [load(run, call) for call in calls(run)]
         if a.mode == "read" and card is not None and a.call != card:
@@ -1338,16 +1398,16 @@ def cmd_run(a):
     report_dir.mkdir(parents=True, exist_ok=True)
     name = display_name(run, a.call, a.title)
     meta = {
-        "call": a.call, "name": name, "mode": a.mode, "effort": a.effort,
+        "call": a.call, "name": name, "mode": a.mode, "effort": effort, "role": a.role,
         "dir": str(Path(a.dir).resolve()), "workdir": str(report_dir if a.mode == "read" else Path(a.dir).resolve()),
         "report": str(report_dir / "report.json"), "schema": str(Path(a.schema).resolve()),
         "agent_dir": str(agent_dir), "round": 1, "acked": None, "started_at": int(time.time()),
         "hd": str(Path(__file__).resolve()),  # the panel runs pause/resume/stop with it
         "agent": agent, "open": True,  # open: its terminal should be there (closed by cleanup/stop/freeze)
-        "model": model, "fallback": a.fallback if agent == "agy" else None,
+        "model": model, "fallback": fallback,
     }
     if fell_back:
-        meta["fell_back"] = {"from": "agy", "to": "codex", "why": fell_back, "at": int(time.time())}
+        meta["fell_back"] = fell_back
     if a.mode != "read":  # where its work started, for a handoff's "since" diff
         meta["base"] = (subprocess.run(["git", "-C", meta["dir"], "rev-parse", "HEAD"], capture_output=True,
                                        text=True).stdout.strip() or None)
@@ -1362,13 +1422,13 @@ def cmd_run(a):
     Path(meta["report"]).unlink(missing_ok=True)
     task = compose(meta, Path(a.prompt).read_text(), 1)
     sent = launch(run, meta, agent, task)
-    event(meta, "dispatch", mode=a.mode, effort=a.effort, dir=meta["dir"], name=name, title=a.title,
-          task=str(task), sent=bool(sent), agent=agent, model=model, fell_back=fell_back)
-    out(call=a.call, name=name, address=meta["address"], report=meta["report"], agent=agent)
-    if model:
-        out(model=model)
+    event(meta, "dispatch", mode=a.mode, effort=effort, dir=meta["dir"], name=name, title=a.title,
+          task=str(task), sent=bool(sent), agent=agent, model=model, role=a.role,
+          fell_back=fell_back and fell_back["why"])
+    out(call=a.call, name=name, address=meta["address"], report=meta["report"], agent=agent, model=model,
+        effort=effort)
     if fell_back:
-        out(fallback=f"agy→codex why={fell_back}")
+        out(fallback=f"{fell_back['from']}→{fell_back['to']} why={fell_back['why']}")
     out(first_message="sent" if sent else "failed")
     if not sent:
         print("----- screen -----")
@@ -1550,30 +1610,31 @@ def collect_one(run: Path, meta: dict, o: dict):
             elif meta["failure"] == "context_limit" and meta.get("open", True):
                 # Its session cannot go on: keep what it did while the terminal and logs are there.
                 out(handoff=freeze(run, meta, 0, "context_limit"))
-            elif (meta.get("agent") == "agy" and meta.get("fallback") == "codex" and meta["failure"] in FALLBACK_ON
-                  and meta["report_check"] != "ok"):
+            elif (meta.get("fallback") in AGENTS and meta.get("fallback") != meta.get("agent")
+                  and meta["failure"] in FALLBACK_ON and meta["report_check"] != "ok"):
                 fall_back(run, meta)
 
 
 def fall_back(run: Path, meta: dict):
-    """An agy helper that stopped on its quota, its sign-in, its model or by exiting, without a good report:
-    hand the call over to Codex on its default model (handover: freeze, then the next round), and say so."""
+    """A helper that stopped on its quota, its sign-in, its model or by exiting, without a good report: hand
+    the call over to its role's fallback agent on that agent's defaults (handover: freeze, then the next
+    round), and say so."""
     import argparse as ap
     import contextlib
     import io
-    why = meta["failure"]
+    why, frm, to = meta["failure"], meta.get("agent") or "codex", meta["fallback"]
     buf = io.StringIO()
     try:
         with contextlib.redirect_stdout(buf):
-            cmd_handover(ap.Namespace(run=str(run), call=meta["call"], to="codex", effort=None, ask=0,
+            cmd_handover(ap.Namespace(run=str(run), call=meta["call"], to=to, effort=None, ask=0,
                                       why=f"fallback:{why}", note=None, notify=False))
         code = 0
     except SystemExit as e:
         code = e.code
     kv = dict(l.split("=", 1) for l in buf.getvalue().splitlines() if "=" in l and l.split("=", 1)[0].isupper())
     if code == 0 and kv.get("FIRST_MESSAGE") == "sent":
-        print(f"FALLBACK={meta['call']} agy→codex why={why} round={kv.get('ROUND')} name={kv.get('NAME')}"
-              " (Codex carries on with the same task and report: keep waiting)")
+        print(f"FALLBACK={meta['call']} {frm}→{to} why={why} round={kv.get('ROUND')} name={kv.get('NAME')}"
+              f" ({AGENTS[to]['label']} carries on with the same task and report: keep waiting)")
     else:
         print(f"FALLBACK_FAILED={meta['call']} why={why}")
         print(tail(buf.getvalue(), 6))
@@ -2109,6 +2170,12 @@ def handover_launch(run: Path, a, pkg: Path, old: str):
     rep = Path(meta["report"])
     if rep.exists():
         rep.rename(rep.with_name(f"report.r{k}.json"))
+    if a.to != (meta.get("agent") or "codex"):  # a new agent runs on its own defaults, with no fallback after it
+        try:
+            d = config_lib().defaults(a.to)
+        except config_lib().TableError as e:
+            fail(f"BAD_TABLE: {e}")
+        meta.update(model=d.model, effort=d.effort, fallback="ask")
     if a.effort:
         meta["effort"] = a.effort
     prompt = (Path(pkg) / "prompt.md").read_text()
@@ -8586,7 +8653,8 @@ def cmd_probe(_):
     prompt = run / "probe.md"
     prompt.write_text('这是一次可用性探测。不读其他文件、不运行其他命令，只把 {"status": "ok"} 写进回报文件。\n')
     ns = argparse.Namespace(run=str(run), call="probe", mode="read", effort="medium", dir=str(run), title=None,
-                            prompt=str(prompt), schema=str(schema), agent="codex", model=None, fallback="none")
+                            prompt=str(prompt), schema=str(schema), agent="codex", model=None, fallback="ask",
+                            role=None, card=None)
     import contextlib
     import io
     buf = io.StringIO()
@@ -8663,14 +8731,16 @@ def main():
     for flag in ("--run", "--call", "--dir", "--prompt", "--schema"):
         r.add_argument(flag, required=True)
     r.add_argument("--mode", required=True, choices=["read", "write", "net"])
-    r.add_argument("--effort", default="high", choices=["medium", "high"])
+    r.add_argument("--role", help="the role in config/dispatch.json for this run's kind: picks the agent, "
+                                  "its model and effort, and the fallback")
+    r.add_argument("--effort", choices=EFFORTS, help="only when the user named one (default: the table's)")
     r.add_argument("--title", help="a short Chinese title for the task, shown on its row in the panel")
     r.add_argument("--card", help="owning card in state.tasks (default: infer from the call name)")
-    r.add_argument("--agent", default="auto", choices=["auto", *AGENTS],
-                   help="auto: agy for a research run, Codex for every other kind")
-    r.add_argument("--model", help="agy's model (default $CC_HD_AGY_MODEL, else gemini-4-neon-<effort>)")
-    r.add_argument("--fallback", default="codex", choices=["codex", "none"],
-                   help="when agy cannot take the call or stops on its quota, sign-in or model: Codex, or fail")
+    r.add_argument("--agent", choices=list(AGENTS), help="only when the user named one (default: the table's)")
+    r.add_argument("--model", help="only when the user named one (default: the table's)")
+    r.add_argument("--fallback", choices=[*AGENTS, "skip", "ask"],
+                   help="when the agent cannot take the call or stops on its quota, sign-in or model "
+                        "(default: the table's)")
     s = sub.add_parser("send")
     for flag in ("--run", "--call", "--prompt"):
         s.add_argument(flag, required=True)
@@ -8701,7 +8771,7 @@ def main():
     ho.add_argument("--run", required=True)
     ho.add_argument("--call", required=True)
     ho.add_argument("--to", default="codex", choices=list(AGENTS), help="the agent that carries on (a new session)")
-    ho.add_argument("--effort", choices=["medium", "high"], help="default: the call's")
+    ho.add_argument("--effort", choices=EFFORTS, help="default: the new agent's in the table")
     ho.add_argument("--ask", type=int, default=180, help="seconds a live helper gets to write a progress note")
     ho.add_argument("--why", default="manual")
     ho.add_argument("--note", help="a line for the receiver from the dispatcher")

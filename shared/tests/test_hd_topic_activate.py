@@ -46,7 +46,7 @@ class TopicActivation(unittest.TestCase):
     def invoke(self, action, code=0):
         args = [action, "--run", self.w.run_dir]
         if action == "run":
-            args += ["--call", "new", "--mode", "write", "--dir", self.w.repo,
+            args += ["--call", "new", "--mode", "write", "--agent", "codex", "--dir", self.w.repo,
                      "--prompt", self.prompt, "--schema", self.w.schema]
         elif action == "send":
             args += ["--call", "a", "--prompt", self.prompt]

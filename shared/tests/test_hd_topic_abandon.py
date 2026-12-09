@@ -117,7 +117,7 @@ class TopicAbandon(unittest.TestCase):
         self.abandon()
         p = self.w.root / "again.md"
         p.write_text("more")
-        r = self.w.hd("run", "--run", str(self.w.run_dir), "--call", "b", "--mode", "write", "--effort", "high",
+        r = self.w.hd("run", "--run", str(self.w.run_dir), "--call", "b", "--mode", "write", "--agent", "codex",
                       "--dir", str(self.w.repo), "--prompt", str(p), "--schema", str(self.w.schema))
         self.assertEqual((r.returncode, self.w.kv(r).get("FAILURE")), (3, "TASK_ABANDONED"))
         self.assertIsNotNone(self.data()["tasks"][self.task]["abandoned_at"])

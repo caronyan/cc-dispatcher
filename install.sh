@@ -1,6 +1,7 @@
 #!/bin/sh
-# Register the cc-herdr-dispatch skills with Claude Code (and Codex) and the Codex templates with herdr-core.
-# Only creates symlinks named cc-herdr-dispatch-* and cc-hd-*.md; anything else at those paths is left alone.
+# Register the cc-herdr-dispatch skills with Claude Code (and Codex).
+# Only creates symlinks named cc-herdr-dispatch-*; anything else at those paths is left alone. Removes the
+# cc-hd-*.md herdr-core template links earlier versions made (helpers now start from config/dispatch.json).
 # With the Herdr app installed, also adds the cc-dispatch panel: the mod is copied (Herdr does not load a
 # mod's icons through a symlink) and marked with .cc-dispatcher so a rerun may refresh it; the layout is linked.
 set -eu
@@ -8,7 +9,7 @@ ROOT=$(cd "$(dirname "$0")" && pwd)
 SKILLS="${CLAUDE_SKILLS_DIR:-$HOME/.claude/skills}"
 TEMPLATES="${HC_TEMPLATES_DIR:-$HOME/.config/herdr-core/templates}"
 HERDR_APP="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
-mkdir -p "$SKILLS" "$TEMPLATES"
+mkdir -p "$SKILLS"
 
 link() { # src dst
   if [ -e "$2" ] && [ ! -L "$2" ]; then echo "SKIP $2 (exists and is not a symlink)"; return; fi
@@ -37,8 +38,9 @@ if [ -n "${AGY_SKILLS_DIR:-}" ] || [ -d "$HOME/.gemini" ] || command -v agy >/de
     link "${d%/}" "$AGY_SKILLS/$(basename "$d")"
   done
 fi
-for f in "$ROOT"/shared/templates/cc-hd-*.md; do
-  link "$f" "$TEMPLATES/$(basename "$f")"
+for f in "$TEMPLATES"/cc-hd-*.md; do
+  [ -L "$f" ] || continue
+  case "$(readlink "$f")" in "$ROOT"/shared/templates/*) rm "$f" && echo "UNLINK $f" ;; esac
 done
 
 # Claude Code as a main agent: a PostToolUse hook that has it ask the user whether to hand its run off once its account's

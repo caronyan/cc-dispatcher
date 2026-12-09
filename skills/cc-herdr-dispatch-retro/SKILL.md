@@ -48,7 +48,7 @@ python3 $RETRO digest --root "$ROOT" [--run <运行目录> ...] [--days N] --out
 按 [references/reviewer.md](references/reviewer.md) 写 `$RD/review-prompt.md`，派出：
 
 ```bash
-python3 $HD run --run $RD --call review --mode read --effort high \
+python3 $HD run --run $RD --call review --mode read --role reviewer \
   --dir "$CCD" --schema "$SKILL_DIR/references/retro.schema.json" --prompt $RD/review-prompt.md \
   --title "retro"
 ```

@@ -1,0 +1,30 @@
+name: checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  python:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - run: pip install mypy
+      - name: type check (recorded debt may only shrink)
+        run: python shared/tests/mypy_debt.py
+      - name: guard tests
+        run: python -B -m unittest shared.tests.test_guards
+      - name: unit tests
+        working-directory: shared/tests
+        run: env -u HC_TERMINAL_ID CLAUDE_CODE_SESSION_ID=fixture-session python -B -m unittest discover -p 'test_*.py'
+  panel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node --test herdr/tests/*.test.mjs

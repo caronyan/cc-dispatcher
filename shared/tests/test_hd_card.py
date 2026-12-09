@@ -48,7 +48,7 @@ class CardCommands(unittest.TestCase):
                 ("T2-check-r1", (), "T2"), ("T12-x", (), "T12"), ("survey", (), None),
                 ("diagnose", ("--card", "T2"), "T2"), ("T2-explicit", ("--card", "T1"), "T1")):
             with self.subTest(call=call):
-                self.invoke("run", "--run", run, "--call", call, "--mode", "read",
+                self.invoke("run", "--run", run, "--call", call, "--mode", "read", "--agent", "codex",
                             "--dir", self.w.repo, "--prompt", self.w.schema, "--schema", self.w.schema,
                             *flags, terminal="t1")
                 meta = self.meta(run, call)
@@ -65,7 +65,7 @@ class CardCommands(unittest.TestCase):
         run = self.run_folder(finished=1, tasks={"T2": {"status": "accepting"}})
         state = (run / "state.json").read_bytes()
         with mock.patch.object(self.hd, "launch", side_effect=AssertionError("validate card first")):
-            output = self.invoke("run", "--run", run, "--call", "unknown", "--card", "T9",
+            output = self.invoke("run", "--run", run, "--call", "unknown", "--card", "T9", "--agent", "codex",
                                  "--mode", "read", "--dir", self.w.repo, "--prompt", self.w.schema,
                                  "--schema", self.w.schema, code=2, terminal="t1")
         self.assertIn("FAILURE=UNKNOWN_CARD", output)

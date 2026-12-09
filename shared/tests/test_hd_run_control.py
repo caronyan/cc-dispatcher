@@ -158,7 +158,7 @@ class CallContainment(RunFixture):
     def run_args(self, call):
         prompt = self.w.root / "prompt.md"
         prompt.write_text("Do the task.")
-        return ("run", "--run", str(self.w.run_dir), "--call", call, "--mode", "read",
+        return ("run", "--run", str(self.w.run_dir), "--call", call, "--mode", "read", "--agent", "codex",
                 "--dir", str(self.w.repo), "--prompt", str(prompt), "--schema", str(self.w.schema))
 
     def test_invalid_call_names_are_rejected_before_terminal_or_file_changes(self):

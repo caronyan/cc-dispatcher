@@ -1,6 +1,6 @@
 ---
 name: cc-herdr-dispatch-review
-description: "herdr 内的方案/代码审查：Claude 与 Codex 子 agent（旁路加一个 Gemini 4 Neon）交叉审查，再由子 agent 找反例并用测试复现，Claude 分诊补强。只在 herdr 终端里（HC_TERMINAL_ID 有值），且用户点名用 cc-herdr-dispatch-review、面板投递请求，或主 agent 按 herdr.md「提议后调用」提议审查并得到用户确认时调用；未经用户确认不要调用"
+description: "herdr 内的方案/代码审查：Claude 与 Codex 子 agent（旁路再加一个不同模型的审查者）交叉审查，再由子 agent 找反例并用测试复现，Claude 分诊补强。只在 herdr 终端里（HC_TERMINAL_ID 有值），且用户点名用 cc-herdr-dispatch-review、面板投递请求，或主 agent 按 herdr.md「提议后调用」提议审查并得到用户确认时调用；未经用户确认不要调用"
 user-invocable: true
 argument-hint: "[方案文件路径 | diff/分支/PR | 审查主题] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--no-fix]"
 ---
@@ -49,18 +49,17 @@ agents/            hd_dispatch.py 的调用记录（reviewer、reviewer-gemini�
 
 1. **先派 Codex 审查者**（只读）：
    ```bash
-   python3 $HD run --run $RD --call reviewer --mode read --effort high \
+   python3 $HD run --run $RD --call reviewer --mode read --role reviewer \
      --dir "$ROOT" --schema "$SKILL_DIR/references/review.schema.json" --prompt $RD/reviewer-prompt.md
    ```
    reviewer-prompt：严格的技术审查者，从正确性、可行性、完整性、边界条件、安全、性能、架构、可维护性、过度设计这些角度审查 `<target>`；每条意见要有位置、证据和建议。代码模式下告诉它审查 `git diff <base>..$SNAP`。告诉它先读 target 列出的文件，只为核实具体问题才扩大阅读范围，不遍历仓库，不跑全量测试。
-   改动不到约 300 行（或方案不到约 3 页）时用 `--effort medium`。
-   **同时派 Gemini 旁路审查者**：同一份 reviewer-prompt、同一个 schema、同样的 effort，交给 Antigravity 的 Gemini 4 Neon，与 Codex 审查者背对背：
+   **同时派 Gemini 旁路审查者**：同一份 reviewer-prompt、同一个 schema，换一个模型（派发表里 review 的 `side-reviewer` 角色），与 Codex 审查者背对背：
    ```bash
-   python3 $HD run --run $RD --call reviewer-gemini --agent agy --fallback none --mode read --effort high \
+   python3 $HD run --run $RD --call reviewer-gemini --mode read --role side-reviewer \
      --dir "$ROOT" --schema "$SKILL_DIR/references/review.schema.json" --prompt $RD/reviewer-prompt.md \
      --title "Gemini 复核"
    ```
-   它是旁路，不顶替 Codex：`--fallback none` 让它在 agy 不可用（输出 `AGENT_UNAVAILABLE`，原因在同一行）时不派，运行中途失败时也不换成 Codex。不可用或失败时不重试、不改派，在 `state.json.gemini` 记 `unavailable` 和原因，继续只用 Codex 和你的两方结论，报告里注明。两个都派出后启动 `wait`，它们的 `NAME` 都写进 `state.json`。
+   它是旁路，不顶替 Codex：派发表给这个角色的替补是 `skip`，agy 不可用时不派（输出 `ROLE_SKIPPED`，原因在同一行），运行中途失败时也不换人。不可用或失败时不重试、不改派，在 `state.json.gemini` 记 `unavailable` 和原因，继续只用 Codex 和你的两方结论，报告里注明。两个都派出后启动 `wait`，它们的 `NAME` 都写进 `state.json`。
 2. **在子 agent 运行期间，你独立完成审查**，写入 `claude-review.md`，使用同样的字段（位置/问题/证据/建议/严重度）。写完之前不读两个审查者的回报（`wait` 报回了也先放着），这是背对背的意义所在。你审的是全局：需求是否达成、架构与模块边界、契约和跨模块影响、方案层面的遗漏；逐行细节由审查者覆盖。代码模式下先看 `git diff --stat`，改动超过约 300 行时只细读核心路径上的文件。
 3. **合并**：你、Codex 审查者、Gemini 旁路审查者（有回报时）的结论逐条对齐、去重（同一位置同一问题算一条，记下哪几方提出），写入 `cross.md`，每条标来源（Claude / Codex / Gemini）。你只审了全局，审查者的逐行意见没有你的对应项是正常的，按"单方提出"核实：
    - **共识**（两方或三方都提出）：高置信，直接进入待修复清单。
@@ -75,16 +74,16 @@ agents/            hd_dispatch.py 的调用记录（reviewer、reviewer-gemini�
 
 按 [references/counterexample.md](references/counterexample.md) 构造首轮提示，把 `cross.md` 中已确认的问题放进 `<known-issues>`，避免重复报告。
 
-- **方案模式**：`--mode read --dir "$ROOT" --effort high`，子 agent 可以读代码，验证方案与现状是否相符。
+- **方案模式**：`--mode read --role stress --dir "$ROOT"`，子 agent 可以读代码，验证方案与现状是否相符。
 - **代码模式**：为快照建一次性 worktree，让子 agent 在里面写复现测试并运行：
   ```bash
   git -C "$ROOT" worktree add --detach "$(dirname $ROOT)/.cc-dispatch-wt/$(basename $ROOT)/review-$RUN-r<k>" $SNAP
   ```
-  使用 `--mode write --effort high`，`--dir` 指向该 worktree：复现测试只在本地运行，终端不联网。测试需要的依赖由你提前装好或软链过去。
+  使用 `--mode write --role stress`，`--dir` 指向该 worktree：复现测试只在本地运行，终端不联网。测试需要的依赖由你提前装好或软链过去。
 
 两种模式下，子 agent 都能用网页搜索查依赖版本的已知问题和框架的已知陷阱。
 
-schema 用 `$SKILL_DIR/references/counterexample.schema.json`，调用名 `stress-r<k>`。代码模式下对象涉及请求入口、权限、文件或 URL 处理时，同时派出只读的**校验点盘点**（调用名 `checks-r<k>`，提示见 counterexample.md），访问控制这一维度由它负责，不放进反例测试。派出后启动 `wait`。
+schema 用 `$SKILL_DIR/references/counterexample.schema.json`，调用名 `stress-r<k>`。代码模式下对象涉及请求入口、权限、文件或 URL 处理时，同时派出只读的**校验点盘点**（调用名 `checks-r<k>`，`--role stress`，提示见 counterexample.md），访问控制这一维度由它负责，不放进反例测试。派出后启动 `wait`。
 
 ### 3. 分诊
 

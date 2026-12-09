@@ -1,0 +1,111 @@
+"""Guards over the dispatch table and the skill texts: the table is sound, every role a skill dispatches exists
+for its kind, files the skills point at exist, and models and efforts live only in config/dispatch.json."""
+import importlib.util
+import json
+import re
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location("hd_config", ROOT / "shared" / "scripts" / "hd_config.py")
+cfg = importlib.util.module_from_spec(spec)
+sys.modules["hd_config"] = cfg
+spec.loader.exec_module(cfg)
+
+SKILLS = sorted((ROOT / "skills").glob("cc-herdr-dispatch-*"))
+SHARED_TEXTS = [ROOT / "shared" / "herdr.md", ROOT / "shared" / "survey.md"]
+# shared texts used by these kinds' skills: the roles they dispatch must exist for each
+SHARED_USERS = {"survey.md": ("dev", "fix")}
+ROLE_RE = re.compile(r"--role\s+([a-z][a-z-]*)")
+MODEL_RE = re.compile(r"--effort\s+(low|medium|high|xhigh|max)|gemini-\d|Gemini \d|gpt-\d|claude-(opus|sonnet|haiku|fable)",
+                      re.I)
+
+
+def texts(skill: Path):
+    return [p for p in skill.rglob("*.md") if not p.is_symlink() and "shared" not in p.relative_to(skill).parts]
+
+
+class Table(unittest.TestCase):
+    def test_the_table_is_sound(self):
+        table = json.loads((ROOT / "config" / "dispatch.json").read_text())
+        self.assertEqual(cfg.problems(table), [])
+
+    def test_a_malformed_table_names_what_to_fix(self):
+        table = json.loads((ROOT / "config" / "dispatch.json").read_text())
+        table["limits"]["workers"] = 0
+        table["tasks"]["dev"]["gate"] = "maybe"
+        table["tasks"]["review"]["roles"]["reviewer"]["fallback"] = "codex"  # itself
+        del table["tasks"]["report"]
+        bad = "\n".join(cfg.problems(table))
+        for field in ("limits.workers", "tasks.dev.gate", "tasks.review.roles.reviewer.fallback", "tasks must have"):
+            self.assertIn(field, bad)
+
+    def test_a_role_takes_the_agent_defaults_unless_it_names_its_own(self):
+        table = json.loads((ROOT / "config" / "dispatch.json").read_text())
+        table["tasks"]["dev"]["roles"]["implementer"]["effort"] = "high"
+        c = cfg.route("dev", "implementer", table)
+        self.assertEqual((c.agent, c.model, c.effort), ("codex", table["agents"]["codex"]["model"], "high"))
+        with self.assertRaises(cfg.TableError):
+            cfg.route("dev", "nobody", table)
+
+
+class Skills(unittest.TestCase):
+    def test_every_role_a_skill_dispatches_is_in_the_table_for_its_kind(self):
+        table = cfg.load()
+        missing = []
+        for skill in SKILLS:
+            kind = skill.name.removeprefix("cc-herdr-dispatch-")
+            for p in texts(skill):
+                for role in ROLE_RE.findall(p.read_text()):
+                    if role not in table["tasks"].get(kind, {}).get("roles", {}):
+                        missing.append(f"{p.relative_to(ROOT)}: {kind} has no role {role}")
+        for p in SHARED_TEXTS:
+            for role in ROLE_RE.findall(p.read_text()):
+                for kind in SHARED_USERS.get(p.name, ()):
+                    if role not in table["tasks"][kind]["roles"]:
+                        missing.append(f"{p.relative_to(ROOT)}: {kind} has no role {role}")
+        self.assertEqual(missing, [], "add the role to config/dispatch.json or use one it has")
+
+    def test_every_dispatch_names_a_role(self):
+        bare = []
+        for p in [*(t for s in SKILLS for t in texts(s)), *SHARED_TEXTS]:
+            for m in re.finditer(r"\$HD run\b[^`]*?(?=\n\S|\n\n|```)", p.read_text(), re.S):
+                if "--role" not in m.group(0) and "<角色>" not in m.group(0):
+                    bare.append(f"{p.relative_to(ROOT)}: {m.group(0)[:60]}")
+        self.assertEqual(bare, [], "every `$HD run` in a skill gives --role (the table picks agent, model, effort)")
+
+    def test_no_model_or_effort_is_written_into_skill_texts(self):
+        found = []
+        for p in [*(t for s in SKILLS for t in texts(s)), *SHARED_TEXTS]:
+            for n, line in enumerate(p.read_text().splitlines(), 1):
+                if MODEL_RE.search(line):
+                    found.append(f"{p.relative_to(ROOT)}:{n}: {line.strip()[:80]}")
+        self.assertEqual(found, [], "models and efforts belong in config/dispatch.json only")
+
+    def test_no_model_is_written_into_the_scripts(self):
+        found = []
+        for p in sorted((ROOT / "shared" / "scripts").glob("*.py")):
+            for n, line in enumerate(p.read_text().splitlines(), 1):
+                if re.search(r"gpt-\d|gemini-\d+-[a-z]+|claude-(opus|sonnet|haiku|fable)-\d", line):
+                    found.append(f"{p.name}:{n}")
+        self.assertEqual(found, [], "models belong in config/dispatch.json only")
+
+    def test_files_the_skills_point_at_exist(self):
+        broken = []
+        for skill in SKILLS:
+            for p in texts(skill):
+                body = p.read_text()
+                for target in re.findall(r"\]\(([^)#\s]+)\)", body):
+                    if "://" in target:
+                        continue
+                    if not (p.parent / target).exists() and not (skill / target).exists():
+                        broken.append(f"{p.relative_to(ROOT)} → {target}")
+                for target in re.findall(r"\$SKILL_DIR/([\w./-]+\.\w+)", body):
+                    if not (skill / target).exists():
+                        broken.append(f"{p.relative_to(ROOT)} → $SKILL_DIR/{target}")
+        self.assertEqual(broken, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
