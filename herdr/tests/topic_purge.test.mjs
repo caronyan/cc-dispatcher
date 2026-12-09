@@ -211,7 +211,7 @@ test("archived list exposes delete all only for its own archived items, grouped 
 test("preview shows resources, unmerged branches, retained main sessions and blocked reasons", async () => {
   const h = harness(), panel = h.panel();
   h.respond(({ args }) => args[2] === "plan" ? { code: 0, stdout: JSON.stringify(plan({
-    runs: [{ repo: "/one", run: "dev-one", topic: "A" }], worktrees: ["/wt/task"],
+    runs: [{ repo: "/one", run: "dev-one", topic: "A" }], worktrees: ["/wt/task"], folders: ["/wt/one"],
     branches: [{ repo: "/one", branch: "cc/unmerged", merged: false }, { repo: "/one", branch: "cc/merged", merged: true }],
     sessions: { delete: [{ agent: "codex", id: "helper-id", role: "helper", files: ["/sessions/h"] },
       { agent: "claude", id: "main-id", role: "main", files: [] }],
@@ -219,7 +219,7 @@ test("preview shows resources, unmerged branches, retained main sessions and blo
     blocked: ["HELPERS_AT_WORK：a 还在工作"],
   })) } : null);
   const d = await openSingle(h, panel, panel.topics[0]), root = d.root(), text = texts(root).join("\n");
-  for (const word of ["归档 A", "1 个 Topic、1 个运行、1 个 worktree", "/wt/task", "cc/unmerged", "cc/merged",
+  for (const word of ["归档 A", "1 个 Topic、1 个运行、1 个 worktree", "/wt/task", "工作文件夹（整个删除）：/wt/one", "cc/unmerged", "cc/merged",
     "子 agent 1 个、主 agent 1 个", "shared-main", "也在未归档 Topic", "HELPERS_AT_WORK"]) assert.ok(text.includes(word), word);
   assert.equal(byId(root, "purge-unmerged-0").attrs.border_color, "#ff0000");
   assert.equal(byId(root, "go").attrs.on_click, undefined);
@@ -348,6 +348,19 @@ for (const [name, stdout, expected] of [
     assert.equal(argsOf(h, "run").length, 1);
   });
 }
+
+test("skipped leftovers are listed apart from failures and do not count as a failure", async () => {
+  const h = harness(), panel = h.panel();
+  const d = await openSingle(h, panel, panel.topics[0]);
+  h.respond(({ args }) => args[2] === "run" ? { code: 0, stdout:
+    "DELETED_TOPICS=1\nDELETED_RUNS=1\nWORKTREES=2\nBRANCHES=1\nSESSIONS=0\nSKIPPED=BRANCH\tcc/x/held\t还被这次删除之外的工作区 /wt/other 用着，已保留" } : null);
+  click(d.root(), "go", h.cx); await h.drain();
+  const text = texts(d.root()).join("\n");
+  assert.match(text, /成功 5 项/);
+  assert.match(text, /已跳过 1 项/);
+  assert.match(text, /BRANCH · cc\/x\/held · 还被/);
+  assert.match(text, /失败 0 项/);
+});
 
 test("historical runs use the same dialog with an absolute --run selector", async () => {
   const run = { id: "old", dir: "/two/.cc-dispatch/review-old", calls: [], archived: 1000 };
