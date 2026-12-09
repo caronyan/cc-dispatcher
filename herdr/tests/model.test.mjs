@@ -834,6 +834,7 @@ test("prettyReport and taskPath", () => {
 
 import { runMains, mainKey } from "../cc-dispatch/mods/cc-dispatch/model.js";
 import { jsonMarkdown, reportMarkdown, diffMarkdown, MARKDOWN_LIMIT } from "../cc-dispatch/mods/cc-dispatch/model.js";
+import { queuedByRun, QUEUE_SEP } from "../cc-dispatch/mods/cc-dispatch/model.js";
 
 test("jsonMarkdown: fields become sections, item lists numbered sub-sections, logs code blocks", () => {
   const md = jsonMarkdown(JSON.stringify({
@@ -1454,4 +1455,25 @@ test("x/y count labels in the panel never wrap", () => {
     assert.ok(l.includes("whitespace_nowrap()"), `x/y 计数要加 whitespace_nowrap()：${l.trim()}`);
     assert.ok(!/div\(\)\.w\(\d+\)/.test(l), `x/y 计数不要用固定宽度 w(N)，改用 min_w(N)：${l.trim()}`);
   }
+});
+
+test("queuedByRun gives each run its queued calls and their place across all runs", () => {
+  const rows = [
+    { run: "/r/.cc-dispatch/dev-a/", call: "T2", title: "第二张卡" },
+    { run: "/r/.cc-dispatch/dev-b", call: "R1" },
+    { bad: true },
+    { run: "/r/.cc-dispatch/dev-a", call: "T3", title: "第三张卡" },
+  ];
+  assert.deepEqual(queuedByRun(rows), {
+    "/r/.cc-dispatch/dev-a": [{ call: "T2", title: "第二张卡", position: 1 }, { call: "T3", title: "第三张卡", position: 3 }],
+    "/r/.cc-dispatch/dev-b": [{ call: "R1", title: "", position: 2 }],
+  });
+  assert.deepEqual(queuedByRun(null), {});
+});
+
+test("the queue section closing the list output is read and does not spill into the last state file", () => {
+  const text = `\n${STATE_SEP}/r/.cc-dispatch/dev-a/state.json\n{"tasks":{}}\n${QUEUE_SEP}/h/.cc-dispatch/queue.json\n[{"run":"/r/.cc-dispatch/dev-a","call":"T1"}]\n`;
+  assert.deepEqual(parseStates(text), { "/r/.cc-dispatch/dev-a": { tasks: {} } });
+  assert.deepEqual(queuedByRun(text), { "/r/.cc-dispatch/dev-a": [{ call: "T1", title: "", position: 1 }] });
+  assert.deepEqual(queuedByRun(`\n${STATE_SEP}/x/state.json\n{}`), {});
 });

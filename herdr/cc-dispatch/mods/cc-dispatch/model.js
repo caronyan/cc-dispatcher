@@ -23,6 +23,8 @@ export const BACKLOG_SEP = "@@cc-dispatch-backlog ";
 export const APPROVALS_SEP = "@@cc-dispatch-approvals ";
 export const STATE_SEP = "@@cc-dispatch-state ";
 export const MESSAGE_SUMMARY_SEP = "@@cc-dispatch-message-summary ";
+// The global queue (queue.json beside the repository registry), last of all: see queuedByRun.
+export const QUEUE_SEP = "@@cc-dispatch-queue ";
 
 // The shell script the loader runs: every run's control.json, each introduced by a CONTROL_SEP line
 // with its path, then every meta.json under the given run-parent folders, each introduced by a SEP line.
@@ -91,6 +93,9 @@ export const LIST_SCRIPT = [
   '    cat "$f"',
   '  done',
   'done',
+  'q="$(dirname "${CC_DISPATCH_REPOS:-$HOME/.cc-dispatch/repos}")/queue.json"',
+  `if [ -f "$q" ]; then printf '\\n${QUEUE_SEP}%s\\n' "$q"; cat "$q"; fi`,
+  'exit 0',
 ].join("\n");
 
 // Paths that exist, one per line, from the arguments.
@@ -105,7 +110,7 @@ const objectJSON = (v) => v && typeof v === "object" && !Array.isArray(v);
 // so marker text inside a file cannot cut or forge a section.
 const beforeSections = (text, separators) => {
   const all = `\n${String(text ?? "")}`;
-  const ends = separators.map((s) => all.indexOf(`\n${s}`)).filter((i) => i >= 0);
+  const ends = [...separators, QUEUE_SEP].map((s) => all.indexOf(`\n${s}`)).filter((i) => i >= 0);
   return ends.length ? all.slice(0, Math.min(...ends)) : all;
 };
 const sectionsOf = (text, sep) => text.split(`\n${sep}`).slice(1);
@@ -341,7 +346,7 @@ export function parseStates(text) {
 export function parseMessageSummaries(text) {
   // Each section starts a line; JSON never holds a raw newline, so "\n<marker>" only matches real sections.
   // Plain string search: the panel's runtime stalls on a pattern split of the whole ~1MB dump.
-  const out = [], marker = `\n${MESSAGE_SUMMARY_SEP}`, all = `\n${String(text ?? "")}`, start = all.indexOf(marker);
+  const out = [], marker = `\n${MESSAGE_SUMMARY_SEP}`, all = beforeSections(text, []), start = all.indexOf(marker);
   if (start < 0) return out;
   for (const chunk of all.slice(start).split(marker).slice(1)) {
     const nl = chunk.indexOf("\n"), path = chunk.slice(0, nl).trim();
@@ -349,6 +354,22 @@ export function parseMessageSummaries(text) {
     const summary = nl >= 0 ? parseJSON(chunk.slice(nl + 1)) : null;
     if (match && objectJSON(summary)) out.push({ repo: cleanPath(match[1] || "/"), topic: match[2], summary });
   }
+  return out;
+}
+
+/**
+ * The global queue (queue.json beside the repository registry, written by hd_dispatch.py run when every
+ * place is taken; LIST_SCRIPT's output or the parsed rows) → { <run dir>: [{ call, title, position }] }, position counting from 1 across all runs.
+ */
+export function queuedByRun(rows) {
+  if (typeof rows === "string") {
+    const at = `\n${String(rows)}`.indexOf(`\n${QUEUE_SEP}`);
+    const chunk = at < 0 ? "" : `\n${String(rows)}`.slice(at + 1 + QUEUE_SEP.length);
+    rows = parseJSON(chunk.slice(chunk.indexOf("\n") + 1));
+  }
+  const out = {};
+  (Array.isArray(rows) ? rows : []).filter((r) => objectJSON(r) && typeof r.run === "string" && typeof r.call === "string")
+    .forEach((r, i) => (out[cleanPath(r.run)] ??= []).push({ call: r.call, title: typeof r.title === "string" ? r.title : "", position: i + 1 }));
   return out;
 }
 
