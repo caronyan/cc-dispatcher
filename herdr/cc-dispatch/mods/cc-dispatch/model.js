@@ -472,7 +472,8 @@ export function buildCall(meta, runDir, terminals) {
     workdir: meta.workdir ?? "",
     reportPath: meta.report ?? "",
     schema: meta.schema ?? "",
-    agentDir: meta.agent_dir ?? `${runDir}/agents/${meta.call}`,
+    // The folder its meta.json was read from (meta.agent_dir may name it another way, or where the repository was).
+    agentDir: `${runDir}/agents/${meta.call}`,
     startedAt: Number(meta.started_at || 0) * 1000,
     // hd_dispatch.py's path, for the panel's pause / resume / stop (runs from before that have none).
     hd: meta.hd ?? null,
@@ -543,11 +544,13 @@ export function runParent(calls, terminals) {
   return (byNewest.find((c) => live.has(c.parent)) ?? byNewest[0])?.parent ?? null;
 }
 
-/** A Task handed over (handoffs): its first executor and the current one, as short keys; null when never handed over. */
+/** A Task handed over (handoffs): its first executor and the current one, as short keys (null: not recognised
+ * when it took over); null when never handed over. */
 export function taskHandoff(task) {
   const list = task?.handoffs ?? [];
   if (!list.length) return null;
-  return { from: mainKey(list[0].from), to: mainKey(task.agent ?? list[list.length - 1].to), times: list.length };
+  const key = (name) => (name ? mainKey(name) : null);
+  return { from: key(list[0].from), to: key(task.agent ?? list[list.length - 1].to), times: list.length };
 }
 
 /** A main agent's program as a short key: claude-code → claude, …/codex → codex; not recorded → claude (runs from before it was). */

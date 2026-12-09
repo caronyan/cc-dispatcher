@@ -406,15 +406,26 @@ def meta_path(run: Path, call: str) -> Path:
     return path
 
 
-def validate_meta(run: Path, call: str, meta: dict):
-    directory = meta_path(run, call).parent.resolve()
+def meta_belongs(directory: Path, call: str, meta) -> bool:
+    """Whether meta.json in `directory` (<run>/agents/<call>) is that call's own. Its agent_dir names the
+    same folder even when written another way: other letter case on a case-insensitive disk, a path through
+    a link, or the repository moved since (then the old path is gone and its last parts still match)."""
+    if not (isinstance(meta, dict) and meta.get("call") == call and isinstance(meta.get("agent_dir"), str)):
+        return False
     try:
-        matches = (isinstance(meta, dict) and meta.get("call") == call
-                   and isinstance(meta.get("agent_dir"), str)
-                   and Path(meta["agent_dir"]).resolve() == directory)
+        directory = Path(directory).resolve()
+        stored = Path(meta["agent_dir"])
+        if stored.resolve() == directory:
+            return True
+        if stored.exists():
+            return directory.exists() and os.path.samefile(stored, directory)
+        return stored.parts[-3:] == directory.parts[-3:]
     except (OSError, RuntimeError, ValueError):
-        matches = False
-    if not matches:
+        return False
+
+
+def validate_meta(run: Path, call: str, meta: dict):
+    if not meta_belongs(meta_path(run, call).parent, call, meta):
         fail(f"INVALID_CALL: {call!r} metadata belongs to another call or directory")
 
 
@@ -424,6 +435,7 @@ def load(run: Path, call: str) -> dict:
         fail(f"UNKNOWN_CALL: {call} (no {p})")
     meta = json.loads(p.read_text())
     validate_meta(run, call, meta)
+    meta["agent_dir"] = str(p.parent)  # the folder as this run names it; saved on the next write
     return meta
 
 
@@ -921,13 +933,23 @@ def main_session(agent):
     return next((os.environ[e] for e in envs if os.environ.get(e)), None)
 
 
+def own_agent() -> str | None:
+    """The main agent this script runs under, from the session variable only that agent sets for its
+    commands; None when none or several are set. dispatcher() asks it when herdr's view of the terminal
+    names no main agent: while the agent runs a command, the foreground may be that command's shell or a
+    launcher such as node, and herdr may not recognise the agent."""
+    found = [key for key, v in MAIN_AGENTS.items() if os.environ.get(v["session_env"])]
+    return found[0] if len(found) == 1 else None
+
+
 def dispatcher():
     """The main agent that dispatches: its terminal, its herdr space, its program and its own session id
     (Claude Code's session, whose transcript the panel reads for background tasks; Codex's thread; …)."""
     me = os.environ.get("HC_TERMINAL_ID")
     g = hc_json("get", me) if me else None
     g = g if isinstance(g, dict) else {}
-    agent = agent_on(g)
+    seen = agent_on(g)
+    agent = main_key(seen) or (own_agent() if me else None) or seen
     return {
         "parent": me,
         "space": (g.get("labels") or {}).get("herdr.space"),
@@ -6141,10 +6163,7 @@ def topic_busy_owners(repo) -> set[str]:
                                     for name in calls(run):
                                         meta_file = meta_path(run, name)
                                         meta = read_json_strict(meta_file, {})
-                                        if (meta.get("call") != name
-                                                or not isinstance(meta.get("agent_dir"), str)
-                                                or Path(meta["agent_dir"]).resolve()
-                                                != meta_file.parent.resolve()):
+                                        if not meta_belongs(meta_file.parent, name, meta):
                                             raise FileUnreadable(f"{meta_file} is damaged; repair or move "
                                                                  "it aside before retrying", damaged=True)
                                 controller = run_message_controller(run, c)

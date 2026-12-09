@@ -1436,6 +1436,8 @@ test("a handed-over Task shows its first executor, an arrow and the current one"
   assert.equal(taskHandoff({ agent: "claude", handoffs: [] }), null);
   assert.deepEqual(taskHandoff({ agent: "codex", handoffs: [{ from: "claude", to: "codex" }] }), { from: "claude", to: "codex", times: 1 });
   assert.deepEqual(taskHandoff({ agent: "agy", handoffs: [{ from: "claude", to: "codex" }, { from: "codex", to: "agy" }] }), { from: "claude", to: "agy", times: 2 });
+  // An executor not recognised when it took over stays unknown, not Claude.
+  assert.deepEqual(taskHandoff({ agent: null, handoffs: [{ from: "claude", to: null }, { from: null, to: null }] }), { from: "claude", to: null, times: 2 });
   const src = readFileSync(new URL("../cc-dispatch/mods/cc-dispatch/main.js", import.meta.url), "utf8");
   assert.match(src, /const executor = handoff \? this\.renderHandoffExecutor\(/);
 });

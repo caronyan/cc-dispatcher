@@ -1174,12 +1174,13 @@ export default class Dispatch extends View {
 
   // A Task handed over: its first executor, an arrow, then the current one; the tooltip says who to whom.
   renderHandoffExecutor(t, key, h) {
-    const name = (k) => agentLabel(k) ?? k;
+    const name = (k) => (k ? agentLabel(k) ?? k : "未识别的 agent");
+    const glyph = (k) => this.renderExecutor(t, k) ?? div().text_size(S().label).text_color(t.muted).child("?");
     return h_flex().id(`handoff-${key}`).flex_none().gap(3).items_center()
       .tooltip(`由 ${name(h.from)} 交接给 ${name(h.to)}${h.times > 1 ? `（共交接 ${h.times} 次）` : ""}`)
-      .child(div().opacity(0.5).child(this.renderExecutor(t, h.from)))
+      .child(div().opacity(0.5).child(glyph(h.from)))
       .child(div().text_size(S().label).text_color(t.muted).child("→"))
-      .child(this.renderExecutor(t, h.to));
+      .child(glyph(h.to));
   }
 
   renderTask(t, topic, task, assigned = {}) {

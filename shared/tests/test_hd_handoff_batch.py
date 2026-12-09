@@ -807,6 +807,19 @@ class HandoffBatch(unittest.TestCase):
         self.assertEqual(data["tasks"]["k1"]["handoffs"][-1]["from"], "claude")
         self.assertEqual(data["tasks"]["k1"]["handoffs"][-1]["to"], "codex")
 
+    def test_a_codex_taker_herdr_does_not_recognise_is_recorded_as_codex(self):
+        # While Codex runs the command its terminal's foreground is a shell, and herdr names no app.
+        self.w.patch("next", argv=["/bin/zsh"], app=None)
+        self.topic("A")
+        self.make_run("dev-one", "A")
+        output = self.invoke("release", "--repo", self.w.repo, "--topic", "A", terminal="")
+        with mock.patch.dict(os.environ, CODEX_THREAD_ID="thread-2", CLAUDE_CODE_SESSION_ID="",
+                             ANTIGRAVITY_CONVERSATION_ID=""):
+            self.take(Path(self.value(output, "BATCH")))
+        task = self.data("A")["tasks"]["k1"]
+        self.assertEqual((task["agent"], task["session"]), ("codex", "thread-2"))
+        self.assertEqual(task["handoffs"][-1], {**task["handoffs"][-1], "from": "claude", "to": "codex"})
+
     def test_cancelling_a_panel_release_does_not_claim_the_running_run_was_adopted(self):
         self.topic("A")
         run = self.make_run("dev-one", "A")

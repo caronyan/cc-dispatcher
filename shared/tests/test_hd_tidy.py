@@ -61,6 +61,30 @@ class TidyCommands(unittest.TestCase):
         self.assertIn("TIDIED_CALLS=a", output)
         self.assertNotIn("FAILED=", output)
 
+    def test_a_folder_written_another_way_or_since_moved_still_tidies(self):
+        run = self.run_folder(title="Task")
+        moved = str(self.w.root / "old-place" / "repo" / ".cc-dispatch" / run.name / "agents" / "a")
+        variants = {"moved": moved}
+        upper = str(run / "agents" / "a").upper()
+        if Path(upper).exists():  # a case-insensitive disk (macOS by default)
+            variants["case"] = upper
+        for how, written in variants.items():
+            with self.subTest(how=how):
+                meta = self.helper(run)
+                self.write(Path(meta["agent_dir"]) / "meta.json", {**meta, "agent_dir": written})
+                output = self.execute(run)
+                self.assertIn("TIDIED_CALLS=a", output)
+                self.assertEqual(self.meta(run)["agent_dir"], str(run / "agents" / "a"))
+                self.assertTrue((run / "agents" / "a" / "report-r1.json").is_file())
+
+    def test_metadata_naming_another_existing_call_folder_is_refused(self):
+        run = self.run_folder(title="Task")
+        meta = self.helper(run)
+        other = self.helper(run, "b")
+        self.write(Path(meta["agent_dir"]) / "meta.json", {**meta, "agent_dir": other["agent_dir"]})
+        with self.assertRaises(SystemExit):
+            self.hd.load(run, "a")
+
     def test_qualification_order_covers_all_keep_and_tidy_kinds(self):
         run = self.run_folder(archived=False, title="Task")
         tasks = {}
