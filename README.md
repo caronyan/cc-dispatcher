@@ -115,6 +115,8 @@ python3 shared/scripts/hd_dispatch.py tidy run --run <RD> --plan <PLAN>
 
 `--card` 必须是 `state.json.tasks` 的键；未传时按调用名 `T<n>` / `T<n>-…` 推断，多个匹配取最长编号。`card merged` 可重复执行，`TIDY_PARTIAL=1` 时处理 `FAILED=` 后重试。`tidy plan` 只读，不查找或列出原生会话；`PLAN_CHANGED` 时重新预览，核对后使用新的计划。部分失败可重新预览后重试剩余项。`cleanup` 仍只关闭并移除终端，保留会话、worktree 和临时文件；整理保留会话、运行记录与回报，删除已归档 Topic 则会删除这些记录和会话。
 
+跨全部仓库的兜底清理：`sweep plan` 只读列出没有进行中运行在用的 `.cc-dispatch-wt` 工作区和 `/tmp/cc-dispatch` 临时文件夹（`SAFE=` 可直接删，`ASK=` 有未提交改动、没进主分支的提交或不是 git 工作区，要用户定），以及已结束但还有子 agent 没整理的运行（`TIDY_RUN=`）；用户确认后 `sweep run --plan <PLAN> [--also <ASK 路径>]` 只删 SAFE 项和点名的 ASK 项。
+
 ## 删除已归档 Topic
 
 列表底部“已归档 N 个”旁在 N 大于 0 时显示“全部删除”，用于清理面板归档列表里的全部 Topic，包含没有 `topic.json` 的历史运行。单个 Topic 的“删除”和“全部删除”共用同一套预览、确认与删除实现。用户确认后删除这些 Topic 的全部内容：
@@ -185,7 +187,8 @@ herdr 或机器重启、终端被误关时，没正常结束的子 agent 在面�
 - `tasks.<类型>.roles`：每类运行里各角色派给哪个 agent，可单独写 `model`、`effort`；`fallback` 是不可用时的替补：另一个 agent、`skip`（跳过这个角色）或 `ask`（问用户）。
 - skill 里派发只写 `run --role <角色>`；用户点名时才加 `--agent`/`--model`/`--effort` 覆盖这一次。
 - 派 agy 前检查 agy 是否装了、`agy models` 里有没有该模型（缓存 1 小时）、magpie 读到的 Gemini 额度窗口是否用完；不行就按替补处理，输出 `FALLBACK=<原>→<替补> why=…`、`ROLE_SKIPPED` 或 `AGENT_UNAVAILABLE`。运行中途因额度、登录、模型不可用停下或退出、又没交合格回报的子 agent，替补是另一个 agent 时 `wait`/`collect` 自动移交给它接着做（同一任务和回报，下一轮）。
-- `owner`（每类 Task 的主 agent）目前只能是 `claude`；`gate`、`next`、`limits.workers` 由后续的 Topic 流程使用。
+- `limits.workers`：所有仓库、所有 Topic 合计同时工作的子 agent 上限（8）。满了时 `run` 排队并输出 `QUEUED=`、`POSITION=`，轮到时 `wait` 输出 `WAIT=slot`、`SLOT=<调用名>`；队列在 `~/.cc-dispatch/queue.json`，面板在该 Task 下显示“排队第 N 位”。
+- `owner`（每类 Task 的主 agent）目前只能是 `claude`；`gate`、`next` 由后续的 Topic 流程使用。
 
 agy 子 agent 没有 Codex 的沙箱（弱隔离），只读调用只靠任务文件的规则约束。
 

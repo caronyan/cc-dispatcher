@@ -1293,6 +1293,10 @@ export default class Dispatch extends View {
         box.child(rows);
       }
       box.children(loose.map((c) => this.renderCall(t, c, true, inset)));
+      box.children((r.queued ?? []).map((q) => h_flex().id(`queued-${r.dir}|${q.call}`).min_h(30).pl(inset).pr(10).gap(7).items_center()
+        .child(div().flex_none().text_size(S().body).child(q.call))
+        .child(div().flex_1().min_w(0).truncate().tooltip(q.title).text_size(S().small).text_color(t.muted).child(q.title))
+        .child(div().flex_none().text_size(S().label).text_color(t.ansi3).child(`排队第 ${q.position} 位`))));
       if (looseDone.length) box.child(this.renderCallFold(t, groupKey(null), `已完成 ${looseDone.length} 个`, looseDone, true, inset));
       const away = cardView({ ...stats, cards }, groups.map((group) => group.card)).undispatched;
       if (away.length) box.child(v_flex().pl(inset).pr(10).py(6).gap(4)
@@ -2328,9 +2332,10 @@ export default class Dispatch extends View {
     const live = topics.filter((topic) => this.topicActive(topic) && !topic.pausedAt).length;
     const calls = new Map(topics.flatMap((topic) => topic.runs.flatMap((r) => r.calls.map((c) => [c.key, c]))));
     const helpers = [...calls.values()].filter((c) => c.state === "live" && c.status === "working").length;
+    const queued = topics.reduce((n, topic) => n + topic.runs.reduce((n, r) => n + (r.queued?.length ?? 0), 0), 0);
     const waiting = topics.reduce((n, topic) => n + (topic.approvals?.open.length ?? 0)
       + topic.runs.reduce((n, r) => n + this.itemsOf(r).filter((x) => !x.answer).length, 0), 0);
-    const text = `${topics.length} 个 Topic · ${live} 个进行中 · ${helpers} 个 agent 在干活 · ${waiting} 项等你${topics.some((topic) => topic.approvals?.readFailed) ? " · 修改申请读取失败，计数不完整" : ""}`;
+    const text = `${topics.length} 个 Topic · ${live} 个进行中 · ${helpers} 个 agent 在干活${queued ? ` · ${queued} 个排队` : ""} · ${waiting} 项等你${topics.some((topic) => topic.approvals?.readFailed) ? " · 修改申请读取失败，计数不完整" : ""}`;
     return h_flex().h(34).flex_none().px(14).items_center().border_t(1).border_color(t.border)
       .text_size(S().label).text_color(t.muted)
       .child(div().flex_1().min_w(0).truncate().tooltip(text).child(text))

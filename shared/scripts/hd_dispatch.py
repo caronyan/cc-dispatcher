@@ -884,7 +884,7 @@ def compose(meta: dict, prompt: str, round_no: int) -> Path:
     if meta["mode"] == "read":
         head.append(f"工作目录：{meta['dir']}（只读：先 cd 到这里再读代码、跑只读命令；这里的文件不要修改）")
     else:
-        head.append(f"工作目录：{meta['dir']}（你的改动只落在这里）")
+        head.append(f"工作目录：{meta['dir']}（你的改动只落在这里；不要 git commit，改动留在工作目录里，由主 agent 验收后处理）")
     head.append(f"回报文件：{meta['report']}（覆盖写入；JSON 必须符合 schema：{meta['schema']}）")
     task = Path(meta["agent_dir"]) / f"task-{round_no}.md"
     task.write_text("\n".join(head) + "\n\n" + prompt.rstrip() + "\n")
@@ -892,15 +892,28 @@ def compose(meta: dict, prompt: str, round_no: int) -> Path:
 
 
 TRUST_RE = re.compile(r"Trust this (folder|workspace)|Do you trust", re.I)
+# One-time notices drawn over the prompt until Escape dismisses them (agy: "... esc to dismiss").
+DISMISS_RE = re.compile(r"esc to dismiss", re.I)
+
+
+def clear_prompts(name: str, screen: str) -> bool:
+    """Answer a folder trust question (its first option trusts) or dismiss a one-time notice; True when it did."""
+    if TRUST_RE.search(screen or ""):
+        hc("keys", name, "enter")
+        return True
+    if DISMISS_RE.search(screen or ""):
+        hc("keys", name, "esc")
+        return True
+    return False
 
 
 def trust(name: str, tries: int = 4):
-    """Confirm a folder trust question on a just-started helper's screen, if one comes up within a few seconds;
-    done as soon as it is working on its prompt."""
+    """Clear a folder trust question or one-time notice on a just-started helper's screen, if one comes up within
+    a few seconds; done as soon as it is working on its prompt."""
     for _ in range(tries):
-        if TRUST_RE.search(hc("read", name, "--lines", "0").stdout or ""):
-            hc("keys", name, "enter")
-            return
+        if clear_prompts(name, hc("read", name, "--lines", "0").stdout or ""):
+            time.sleep(1.5)  # let the screen redraw before looking for the next one
+            continue
         st = (hc_json("get", name) or {}).get("status")
         if (st.get("state") if isinstance(st, dict) else st) == "working":
             return
@@ -908,11 +921,10 @@ def trust(name: str, tries: int = 4):
 
 
 def deliver(name: str, msg: str) -> bool:
-    """Get a helper that has not taken its first message ready, then send it. Trust dialogs are confirmed."""
+    """Get a helper that has not taken its first message ready, then send it. Trust questions and one-time
+    notices are cleared (clear_prompts)."""
     for _ in range(3):
-        screen = hc("read", name, "--lines", "0").stdout
-        if TRUST_RE.search(screen or ""):
-            hc("keys", name, "enter")
+        if clear_prompts(name, hc("read", name, "--lines", "0").stdout or ""):
             time.sleep(2)
         hc("wait", name, "--timeout", "60")
         r = hc_json("send", name, msg)
@@ -1346,6 +1358,80 @@ def grants(run: Path, ask_id: str) -> int:
     return sum(a["id"] == ask_id and a.get("choice") == "allow" for a in answers(run))
 
 
+# ---- the global limit: helpers at work across every repository, and the queue for a free place -------
+
+QUEUE = REPOS.parent / "queue.json"
+OFFER_TTL = 900  # a place offered to a queued call (wait printed WAIT=slot) is kept this long
+
+
+def queue_lock():
+    return file_lock(REPOS.parent / ".queue.lock")
+
+
+def working_helpers() -> list:
+    """'<run>/<call>' of every helper at work in a repository of REPOS: not tidied or closed, its terminal live
+    and not done or idle (the same count as dev's per-run limit)."""
+    repos = [Path(line) for line in REPOS.read_text().splitlines() if line.strip()] if REPOS.exists() else []
+    found = []
+    for repo in dict.fromkeys(repos):
+        for path in sorted((repo / ".cc-dispatch").glob("*/agents/*/meta.json")):
+            meta = read_json(path, {})
+            if not isinstance(meta, dict) or "name" not in meta or is_tidied(meta) or meta.get("open") is False:
+                continue
+            o = observe(meta)
+            if o["state"] == "live" and o["status"] not in ("done", "idle"):
+                found.append(f"{path.parents[2]}/{meta.get('call')}")
+    return found
+
+
+def queue_rows() -> list:
+    """The queue in order, without the calls of runs that are gone or no longer running and places offered
+    too long ago. Read under queue_lock."""
+    rows, now = read_json(QUEUE, []), time.time()
+    return [r for r in rows if isinstance(r, dict) and Path(r.get("run", "")).is_dir()
+            and not (Path(r["run"]) / "archived").exists()
+            and control(Path(r["run"]))["state"] in ("running", "paused")
+            and now - (r.get("offered") or now) < OFFER_TTL]
+
+
+def take_place(run: Path, call: str, title):
+    """Called under queue_lock, held through the launch so that it counts. Returns when the call may start;
+    otherwise queues it (once) and refuses with its position: calls queued earlier start first."""
+    limit = config_lib().limit()
+    rows = queue_rows()
+    key = (str(run), call)
+    ahead = next((i for i, r in enumerate(rows) if (r["run"], r["call"]) == key), len(rows))
+    used = len(working_helpers())
+    if used + ahead < limit:
+        if ahead < len(rows):
+            rows.pop(ahead)
+        write_json(QUEUE, rows)
+        return
+    if ahead == len(rows):
+        rows.append({"run": str(run), "call": call, "title": title, "kind": run_kind(run), "at": int(time.time())})
+    write_json(QUEUE, rows)
+    out(queued=call, position=ahead + 1, working=used, limit=limit)
+    fail(f"所有 Topic 合计同时工作的子 agent 已到上限 {limit}，{call} 排在第 {ahead + 1} 位；照常结束这一轮，"
+         "wait 输出 WAIT=slot SLOT=<调用名> 时重新运行同一条 run 命令", failure="QUEUED", code=3)
+
+
+def queue_slot(run: Path):
+    """The first of this run's queued calls once a place is free for it, else None; marks the place offered."""
+    with queue_lock():
+        rows = queue_rows()
+        mine = [i for i, r in enumerate(rows) if r["run"] == str(run)]
+        if not mine or len(working_helpers()) + mine[0] >= config_lib().limit():
+            return None
+        rows[mine[0]].setdefault("offered", int(time.time()))
+        write_json(QUEUE, rows)
+        return rows[mine[0]]["call"]
+
+
+def queued_here(run: Path) -> bool:
+    with queue_lock():
+        return any(r["run"] == str(run) for r in queue_rows())
+
+
 def refuse_at_limit(run: Path, kind: str, used: int, card=None):
     """Check and record a dev allowance while the caller holds run_topic_guard."""
     ask_id = f"limit:{card or 'run'}:{kind}"
@@ -1410,47 +1496,49 @@ def cmd_run(a):
         used = sum(1 for m in metas if not is_tidied(m) and (o := observe(m))["state"] == "live"
                    and o["status"] not in ("done", "idle"))
         refuse_at_limit(run, "parallel", used)
-    agent_dir.mkdir(parents=True, exist_ok=True)
-    report_dir = HOME / tag / a.call
-    report_dir.mkdir(parents=True, exist_ok=True)
-    name = display_name(run, a.call, a.title)
-    meta = {
-        "call": a.call, "name": name, "mode": a.mode, "effort": effort, "role": a.role,
-        "dir": str(Path(a.dir).resolve()), "workdir": str(report_dir if a.mode == "read" else Path(a.dir).resolve()),
-        "report": str(report_dir / "report.json"), "schema": str(Path(a.schema).resolve()),
-        "agent_dir": str(agent_dir), "round": 1, "acked": None, "started_at": int(time.time()),
-        "hd": str(Path(__file__).resolve()),  # the panel runs pause/resume/stop with it
-        "agent": agent, "open": True,  # open: its terminal should be there (closed by cleanup/stop/freeze)
-        "model": model, "fallback": fallback,
-    }
-    if fell_back:
-        meta["fell_back"] = fell_back
-    if a.mode != "read":  # where its work started, for a handoff's "since" diff
-        meta["base"] = (subprocess.run(["git", "-C", meta["dir"], "rev-parse", "HEAD"], capture_output=True,
-                                       text=True).stdout.strip() or None)
-    meta["title"] = a.title
-    meta.update(dispatcher())
-    state = read_json(run / "state.json", {})
-    if card is not None:
-        meta["card"] = card
-    for key in ("topic", "task"):
-        if key in state:
-            meta[key] = state[key]
-    Path(meta["report"]).unlink(missing_ok=True)
-    task = compose(meta, Path(a.prompt).read_text(), 1)
-    sent = launch(run, meta, agent, task)
-    event(meta, "dispatch", mode=a.mode, effort=effort, dir=meta["dir"], name=name, title=a.title,
-          task=str(task), sent=bool(sent), agent=agent, model=model, role=a.role,
-          fell_back=fell_back and fell_back["why"])
-    out(call=a.call, name=name, address=meta["address"], report=meta["report"], agent=agent, model=model,
-        effort=effort)
-    if fell_back:
-        out(fallback=f"{fell_back['from']}→{fell_back['to']} why={fell_back['why']}")
-    out(first_message="sent" if sent else "failed")
-    if not sent:
-        print("----- screen -----")
-        print(tail(hc("read", name, "--lines", "0").stdout, 20))
-    out(failure="none" if sent else "other")
+    with queue_lock():
+        take_place(run, a.call, a.title)
+        agent_dir.mkdir(parents=True, exist_ok=True)
+        report_dir = HOME / tag / a.call
+        report_dir.mkdir(parents=True, exist_ok=True)
+        name = display_name(run, a.call, a.title)
+        meta = {
+            "call": a.call, "name": name, "mode": a.mode, "effort": effort, "role": a.role,
+            "dir": str(Path(a.dir).resolve()), "workdir": str(report_dir if a.mode == "read" else Path(a.dir).resolve()),
+            "report": str(report_dir / "report.json"), "schema": str(Path(a.schema).resolve()),
+            "agent_dir": str(agent_dir), "round": 1, "acked": None, "started_at": int(time.time()),
+            "hd": str(Path(__file__).resolve()),  # the panel runs pause/resume/stop with it
+            "agent": agent, "open": True,  # open: its terminal should be there (closed by cleanup/stop/freeze)
+            "model": model, "fallback": fallback,
+        }
+        if fell_back:
+            meta["fell_back"] = fell_back
+        if a.mode != "read":  # where its work started, for a handoff's "since" diff
+            meta["base"] = (subprocess.run(["git", "-C", meta["dir"], "rev-parse", "HEAD"], capture_output=True,
+                                           text=True).stdout.strip() or None)
+        meta["title"] = a.title
+        meta.update(dispatcher())
+        state = read_json(run / "state.json", {})
+        if card is not None:
+            meta["card"] = card
+        for key in ("topic", "task"):
+            if key in state:
+                meta[key] = state[key]
+        Path(meta["report"]).unlink(missing_ok=True)
+        task = compose(meta, Path(a.prompt).read_text(), 1)
+        sent = launch(run, meta, agent, task)
+        event(meta, "dispatch", mode=a.mode, effort=effort, dir=meta["dir"], name=name, title=a.title,
+              task=str(task), sent=bool(sent), agent=agent, model=model, role=a.role,
+              fell_back=fell_back and fell_back["why"])
+        out(call=a.call, name=name, address=meta["address"], report=meta["report"], agent=agent, model=model,
+            effort=effort)
+        if fell_back:
+            out(fallback=f"{fell_back['from']}→{fell_back['to']} why={fell_back['why']}")
+        out(first_message="sent" if sent else "failed")
+        if not sent:
+            print("----- screen -----")
+            print(tail(hc("read", name, "--lines", "0").stdout, 20))
+        out(failure="none" if sent else "other")
 
 
 @run_topic_held
@@ -1563,6 +1651,15 @@ def grandchildren(meta: dict) -> list:
     return found
 
 
+def helper_commits(meta: dict) -> int:
+    """How many commits a writing helper made in its folder since it started (helpers do not commit)."""
+    if meta.get("mode") == "read" or not meta.get("base") or not Path(meta.get("dir", "")).is_dir():
+        return 0
+    r = subprocess.run(["git", "-C", meta["dir"], "rev-list", "--count", f"{meta['base']}..HEAD"],
+                       capture_output=True, text=True)
+    return int(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip().isdigit() else 0
+
+
 def collect_one(run: Path, meta: dict, o: dict):
     if is_tidied(meta):
         return
@@ -1588,6 +1685,9 @@ def collect_one(run: Path, meta: dict, o: dict):
               f"TURN={o['turn']} ROUND={meta['round']}")
         print(f"REPORT={meta['report']}")
         print(line)
+        made = helper_commits(meta)
+        if made:
+            out(committed=f"{made} base={meta['base']}")
         backup_report(meta)
         if failure and is_lost(meta, o):
             meta["failure"] = "lost"
@@ -1859,6 +1959,10 @@ def cmd_wait(a):
         if state != "running":  # paused or stopping: report nothing, retry nothing, keep waiting
             time.sleep(max(1, min(10, deadline - time.time())))
             continue
+        slot = queue_slot(run)
+        if slot:
+            out(wait="slot", slot=slot)
+            return
         news, working, retrying = pending(run)
         if news:
             for meta, o in news:
@@ -1886,7 +1990,7 @@ def cmd_wait(a):
                     print(tail(hc("read", meta["name"], "--lines", "0").stdout, 8))
                     out(working=",".join(m["call"] for m, _ in working), retrying=retrying_line(retrying), **net_kv())
                     return
-        if not working:
+        if not working and not queued_here(run):
             out(wait="nothing_running")
             return
         if now >= deadline:
@@ -8381,6 +8485,164 @@ def execute_purge(a):
     return counts
 
 
+# ---- sweep: what no live run accounts for, across every repository --------------------------------------
+
+TAG_RE = re.compile(r"^h[0-9a-f]{6}$")
+
+
+def registered_repos() -> list:
+    lines = REPOS.read_text().splitlines() if REPOS.exists() else []
+    return [r for r in dict.fromkeys(Path(line) for line in lines if line.strip()) if r.is_dir()]
+
+
+def run_active(run: Path) -> bool:
+    """Not archived, not finished, not stopped: its worktrees and temp folders are still its own."""
+    return (run.is_dir() and not (run / "archived").exists()
+            and not read_json(run / "state.json", {}).get("finished") and control(run)["state"] != "stopped")
+
+
+def run_of_worktree(name: str, runs: list):
+    """The run a top-level folder under .cc-dispatch-wt/<repo>/ belongs to, by the skills' naming
+    (<RUN>, <kind>-<RUN>, test-<RUN>, review-<RUN>-r<k>, research-<RUN>-spike), else None."""
+    for run in runs:
+        for n in {run.name, run.name.split("-", 1)[-1]}:
+            if n and (name == n or name.startswith(n + "-") or name.endswith("-" + n) or f"-{n}-" in name):
+                return run
+    return None
+
+
+def git_out(*args) -> str:
+    r = subprocess.run(["git", *map(str, args)], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def worktree_entries(repo: Path) -> list:
+    """[(path, branch or None)] of the repository's linked worktrees (not the main one)."""
+    rows: list = []
+    cur: dict = {}
+    for line in git_out("-C", repo, "worktree", "list", "--porcelain").splitlines() + [""]:
+        if not line:
+            if cur.get("worktree"):
+                rows.append((Path(cur["worktree"]).resolve(), (cur.get("branch") or "").removeprefix("refs/heads/") or None))
+            cur = {}
+            continue
+        key, _, value = line.partition(" ")
+        cur[key] = value
+    return rows[1:]
+
+
+def build_sweep_plan() -> dict:
+    items, tidy_runs, tags, helper_dirs = [], [], set(), set()
+    repos = registered_repos()
+    for repo in repos:
+        runs = [d for d in sorted((repo / ".cc-dispatch").glob("*"))
+                if d.is_dir() and not d.name.startswith(".") and d.name not in ("topics", "messages", "handoffs")]
+        for run in runs:
+            tag = run / "agents" / "tag"
+            if tag.is_file():
+                tags.add(tag.read_text().strip())
+            untidied = 0
+            for path in (run / "agents").glob("*/meta.json"):
+                meta = read_json(path, {})
+                if isinstance(meta, dict) and not is_tidied(meta):
+                    helper_dirs.add(str(Path(meta.get("dir", "/")).resolve()))
+                    untidied += 1
+            if untidied and not run_active(run):
+                tidy_runs.append({"run": str(run), "untidied": untidied})
+        root = (repo.parent / ".cc-dispatch-wt" / repo.name).resolve()
+        if not root.is_dir():
+            continue
+        trees = [(path, branch) for path, branch in worktree_entries(repo) if path.is_relative_to(root)]
+        for top in sorted(d for d in root.iterdir() if d.is_dir()):
+            owner = run_of_worktree(top.name, runs)
+            if owner is not None and run_active(owner):
+                continue
+            inside = [(path, branch) for path, branch in trees if path == top or path.is_relative_to(top)]
+            if any(str(path) in helper_dirs for path, _ in inside):
+                continue
+            why = f"运行 {owner.name} 已结束" if owner is not None else "找不到所属运行"
+            if not inside:
+                items.append({"kind": "folder", "target": str(top), "repo": str(repo), "branch": None,
+                              "safe": False, "why": why + "；不是 git 工作区的残留文件夹"})
+                continue
+            for path, branch in inside:
+                dirty = bool(git_out("-C", path, "status", "--porcelain"))
+                head = git_out("-C", path, "rev-parse", "HEAD")
+                merged = bool(head) and subprocess.run(
+                    ["git", "-C", str(repo), "merge-base", "--is-ancestor", head, "HEAD"], capture_output=True).returncode == 0
+                notes = [n for n, bad in (("有未提交的改动", dirty), ("有没进主分支的提交", not merged)) if bad]
+                items.append({"kind": "worktree", "target": str(path), "repo": str(repo),
+                              "branch": branch if branch and branch.startswith("cc/") else None,
+                              "safe": not notes, "why": "；".join([why, *notes])})
+    if HOME.is_dir():
+        for d in sorted(HOME.iterdir()):
+            if d.is_dir() and TAG_RE.match(d.name) and d.name not in tags:
+                items.append({"kind": "temp", "target": str(d), "repo": None, "branch": None, "safe": True,
+                              "why": "没有运行用到这个临时文件夹"})
+    plan = hashlib.sha256(json.dumps(items, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+    return {"plan": plan, "items": items, "tidy": tidy_runs}
+
+
+def sweep_remove(item) -> str | None:
+    """Delete one sweep item; returns the error, or None."""
+    target = Path(item["target"])
+    if item["kind"] == "worktree":
+        r = subprocess.run(["git", "-C", item["repo"], "worktree", "remove", "--force", str(target)],
+                           capture_output=True, text=True)
+        if r.returncode and target.exists():
+            return (r.stderr or r.stdout).strip() or "git worktree remove failed"
+        if item["branch"]:
+            subprocess.run(["git", "-C", item["repo"], "branch", "-D", item["branch"]], capture_output=True)
+        return None
+    try:
+        shutil.rmtree(target)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        return str(e)
+    return None
+
+
+def cmd_sweep(a):
+    if a.sweep_cmd == "plan":
+        with queue_lock():
+            queued = len(queue_rows())
+        out(working=len(working_helpers()), limit=config_lib().limit(), queued=queued)
+        plan = build_sweep_plan()
+        if a.json:
+            print(json.dumps(plan, ensure_ascii=False, indent=2))
+            return
+        out(plan=plan["plan"], safe=sum(i["safe"] for i in plan["items"]),
+            ask=sum(not i["safe"] for i in plan["items"]), tidy_runs=len(plan["tidy"]))
+        for i in plan["items"]:
+            print(f"{'SAFE' if i['safe'] else 'ASK'}={i['kind']}\t{i['target']}\t{i['why']}")
+        for t in plan["tidy"]:
+            print(f"TIDY_RUN={t['run']}\t{t['untidied']} 个子 agent 还没整理")
+        return
+    plan = build_sweep_plan()
+    if plan["plan"] != a.plan:
+        out(plan=plan["plan"])
+        fail("清理清单已变化，请重新运行 sweep plan 并重新确认", failure="PLAN_CHANGED", code=3)
+    also = {str(Path(t).resolve()) for t in a.also}
+    unknown = also - {i["target"] for i in plan["items"] if not i["safe"]}
+    if unknown:
+        fail(f"--also 只能是清单里标 ASK 的项：{', '.join(sorted(unknown))}", failure="NOT_IN_PLAN", code=2)
+    removed = failed = 0
+    for i in plan["items"]:
+        if not i["safe"] and i["target"] not in also:
+            continue
+        error = sweep_remove(i)
+        if error:
+            failed += 1
+            print(f"FAILED={i['kind']}\t{i['target']}\t{clean_line(error)}")
+        else:
+            removed += 1
+            print(f"REMOVED={i['kind']}\t{i['target']}" + (f"\tbranch={i['branch']}" if i["branch"] else ""))
+    for repo in {i["repo"] for i in plan["items"] if i["repo"]}:
+        subprocess.run(["git", "-C", repo, "worktree", "prune"], capture_output=True)
+    out(removed=removed, failed=failed)
+
+
 def cmd_purge(a):
     if a.purge_cmd == "request":
         return cmd_purge_request(a)
@@ -8905,6 +9167,13 @@ def main():
             command.add_argument("--close")
             command.add_argument("--state", choices=("done", "cancelled"))
             command.add_argument("--result")
+    sw = sub.add_parser("sweep", help="list, then remove, worktrees and temp folders no live run accounts for")
+    sweep_commands = sw.add_subparsers(dest="sweep_cmd", required=True)
+    command = sweep_commands.add_parser("plan")
+    command.add_argument("--json", action="store_true")
+    command = sweep_commands.add_parser("run")
+    command.add_argument("--plan", required=True, help="PLAN= of the sweep plan the user confirmed")
+    command.add_argument("--also", action="append", default=[], help="an ASK item the user agreed to delete")
     rt = sub.add_parser("retire")
     rt.add_argument("--run", required=True)
     rt.add_argument("--keep", action="store_true", help="do not archive it")
@@ -8951,7 +9220,7 @@ def main():
         if not a.all and a.notes:
             p.error("--notes is for handoff --all")
     try:
-        {"owner-input": cmd_owner_input, "topic": cmd_topic, "purge": cmd_purge, "tidy": cmd_tidy, "card": cmd_card, "recover": cmd_recover, "adopt": cmd_adopt, "takeover": cmd_takeover, "release": cmd_release, "runs": cmd_runs, "delete": cmd_delete, "retire": cmd_retire, "ask": cmd_ask, "handoff": cmd_handoff, "handover": cmd_handover, "probe": cmd_probe, "snapshot": cmd_snapshot, "run": cmd_run, "send": cmd_send, "wait": cmd_wait, "collect": cmd_collect,
+        {"owner-input": cmd_owner_input, "topic": cmd_topic, "purge": cmd_purge, "tidy": cmd_tidy, "sweep": cmd_sweep, "card": cmd_card, "recover": cmd_recover, "adopt": cmd_adopt, "takeover": cmd_takeover, "release": cmd_release, "runs": cmd_runs, "delete": cmd_delete, "retire": cmd_retire, "ask": cmd_ask, "handoff": cmd_handoff, "handover": cmd_handover, "probe": cmd_probe, "snapshot": cmd_snapshot, "run": cmd_run, "send": cmd_send, "wait": cmd_wait, "collect": cmd_collect,
          "status": cmd_status, "diagnose": cmd_diagnose, "cleanup": cmd_cleanup, "freeze": cmd_freeze,
          "pause": cmd_pause, "resume": cmd_resume, "stop": cmd_stop}[a.cmd](a)
     except FileUnreadable as e:
