@@ -81,7 +81,7 @@ const purgeSources = (entry) => [
   ...entry.plan.topics.map((topic) => ({ repo: topic.repo, id: topic.id })),
   ...entry.plan.runs.map((run) => runTopic({ repo: run.repo, dir: purgeRunDir(run) })),
 ];
-const PURGE_COUNTS = { DELETED_TOPICS: "Topic", DELETED_RUNS: "运行", WORKTREES: "worktree", BRANCHES: "分支", SESSIONS: "session" };
+const PURGE_COUNTS = { DELETED_TOPICS: "Topic", DELETED_RUNS: "运行", WORKTREES: "worktree", BRANCHES: "分支", SESSIONS: "session", SPACES: "空间", TABS: "标签页" };
 const purgeResult = (r) => {
   const counts = Object.fromEntries(Object.keys(PURGE_COUNTS).map((key) => [key, Number(outputValue(r.out, key)) || 0]));
   const failures = (r.out ?? "").split("\n").filter((line) => line.startsWith("FAILED=")).map((line) => line.slice(7).replace(/\t/g, " · "));
@@ -1907,6 +1907,11 @@ export default class Dispatch extends View {
         .children(plan.runs.map((run) => note(t, `运行：${purgeRunDir(run)}`)))
         .children(plan.worktrees.map((path) => note(t, `worktree：${path}`)))
         .children((plan.folders ?? []).map((path) => note(t, `运行的工作文件夹（整个删除）：${path}`)))
+        .children((plan.spaces ?? []).map((space) => note(t, `关闭空间：${space.name}（${space.tabs.length} 个标签页）`)))
+        .children((plan.tabs ?? []).map((tab) => note(t, `关闭标签页：${tab.where}`)))
+        .when((plan.kept_windows ?? []).length > 0, (el) => el
+          .child(note(t, `保留的空间和标签页（${plan.kept_windows.length} 个）`, t.foreground))
+          .children(plan.kept_windows.map((item) => note(t, `${item.where}：${item.reason}`, t.ansi3))))
         .child(note(t, `分支 ${plan.branches.length} 个`, t.foreground))
         .when(unmerged.length > 0, (el) => el.child(v_flex().id(`purge-unmerged-${index}`).flex_none().p(8).gap(5).rounded(6)
           .border_1().border_color(t.ansi1).bg(tint(t.ansi1, "14"))

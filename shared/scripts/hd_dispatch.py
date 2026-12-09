@@ -8127,6 +8127,101 @@ def purge_membership(data, runs, topics):
 PURGE_REF_LIMIT = 4 << 20
 
 
+def herdr_app(*args):
+    return subprocess.run(["herdr-app", *args], capture_output=True, text=True, timeout=30)
+
+
+def purge_layout():
+    """This window's spaces with their tabs and terminals, or None when the app cannot be read."""
+    try:
+        result = herdr_app("ls")
+        data = json.loads(result.stdout) if result.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    spaces = data.get("spaces") if isinstance(data, dict) else None
+    return spaces if isinstance(spaces, list) else None
+
+
+def purge_windows(inventory, outside_terminals, outside_spaces, shared):
+    """Tabs whose every terminal belongs to this deletion, and spaces whose every tab is such a tab. A tab
+    stays when another terminal shares it, a terminal is still referenced outside the deletion, works, runs
+    this command, sits in a worktree the deletion keeps, or its session also served other work; a space stays
+    when anything outside the deletion records it."""
+    candidates = {}
+    for key, session in inventory["sessions"].items():
+        for terminal in session["terminals"]:
+            candidates.setdefault(terminal, {"sources": set(), "sessions": set()})
+            candidates[terminal]["sources"].update(session["sources"])
+            candidates[terminal]["sessions"].add(key)
+    for source, row in inventory["runs"].items():
+        for meta in row["metas"]:
+            for terminal in {meta.get("address"), meta.get("name")} - {None}:
+                candidates.setdefault(terminal, {"sources": set(), "sessions": set()})["sources"].add(source)
+    tabs, spaces, kept = [], [], []
+    if not candidates:
+        return tabs, spaces, kept, candidates
+    layout = purge_layout()
+    if layout is None:
+        kept.append({"where": "全部", "reason": "读不到窗口里的空间和标签页"})
+        return tabs, spaces, kept, candidates
+    removed = [Path(path) for path in [*inventory["worktrees"], *inventory["folders"]]]
+    removed += [row["path"] for row in inventory["runs"].values()]
+    me = os.environ.get("HC_TERMINAL_ID")
+
+    def keep_reason(tab):
+        terminals = [item.get("terminal") for item in tab.get("terminals") or []]
+        if not terminals or not all(terminals):
+            return "标签页里有不是终端的内容"
+        others = [terminal for terminal in terminals if terminal not in candidates]
+        if others:
+            return f"标签页里还有别的终端 {'、'.join(others)}"
+        for terminal in terminals:
+            if terminal == me:
+                return f"终端 {terminal} 正在执行这次删除"
+            if terminal in outside_terminals:
+                return f"终端 {terminal} 还被{outside_terminals[terminal]} 用着"
+            for key in sorted(candidates[terminal]["sessions"]):
+                if key in shared:
+                    return f"终端 {terminal} 的会话也在 {shared[key]} 上工作过"
+            info = purge_terminal(terminal)
+            if not isinstance(info, dict) or info.get("state") not in ("live", "finished", "gone"):
+                return f"无法确认终端 {terminal} 的状态"
+            if info.get("state") == "live":
+                if (info.get("status") or {}).get("state") in ("working", "blocked"):
+                    return f"终端 {terminal} 还在工作"
+                cwd = Path(info.get("cwd") or (info.get("foreground") or {}).get("cwd") or "/")
+                if ".cc-dispatch-wt" in cwd.parts and not any(cwd == path or path in cwd.parents for path in removed):
+                    return f"终端 {terminal} 在这次不删的工作区里：{cwd}"
+        return None
+
+    for space in layout:
+        if space.get("machine"):
+            continue
+        mine, closing = [], []
+        for tab in space.get("tabs") or []:
+            terminals = [item.get("terminal") for item in tab.get("terminals") or []]
+            if not any(terminal in candidates for terminal in terminals):
+                continue
+            where = f"{space.get('name')} / {tab.get('name')}"
+            reason = keep_reason(tab)
+            if reason:
+                kept.append({"where": where, "reason": reason})
+                continue
+            closing.append({"id": tab["id"], "space": space["id"], "where": where,
+                            "terminals": sorted(terminals)})
+            mine.append(tab)
+        whole = closing and len(closing) == len(space.get("tabs") or [])
+        if whole and space["id"] in outside_spaces:
+            kept.append({"where": space.get("name"), "reason": f"空间还被{outside_spaces[space['id']]} 用着"})
+            whole = False
+        if whole:
+            spaces.append({"id": space["id"], "name": space.get("name"), "tabs": [tab["where"] for tab in closing],
+                           "terminals": sorted(t for tab in closing for t in tab["terminals"])})
+        else:
+            tabs.extend(closing)
+    return tabs, spaces, kept, candidates
+
+
 def purge_in_use(inventory, selected_runs):
     """Paths and branches the deletion would remove that a run outside it still names: in its state.json or
     any top-level file of its folder (runner scripts, notes). A later run may work in an archived run's
@@ -8164,10 +8259,10 @@ def _build_purge_plan(a, native_env, native_paths):
     repos, explicit_runs = purge_scope(a)
     tids = set(getattr(a, "topic", []) or [])
     plan = {"repos": list(map(str, repos)), "topics": [], "runs": [], "worktrees": [], "folders": [], "branches": [],
-            "sessions": {"delete": [], "keep": []}, "temp": [], "batches": {"delete": [], "trim": []},
+            "tabs": [], "spaces": [], "kept_windows": [], "sessions": {"delete": [], "keep": []}, "temp": [], "batches": {"delete": [], "trim": []},
             "blocked": []}
     inventory = {"topics": {}, "runs": {}, "sessions": {}, "worktrees": {}, "folders": {}, "branches": {}, "temp": {},
-                 "batches": {}, "stops": {}, "repos": repos}
+                 "windows": {}, "batches": {}, "stops": {}, "repos": repos}
     selected_topics, selected_runs, found_topics = set(), {}, set()
     bindings = {}
     for repo in repos:
@@ -8292,15 +8387,20 @@ def _build_purge_plan(a, native_env, native_paths):
         except (OSError, ValueError) as error:
             plan["blocked"].append(f"{name}: {clean_line(error)}")
 
-    shared, uncertain = {}, []
+    shared, uncertain, outside_terminals, outside_spaces = {}, [], {}, {}
     for repo in purge_known_repos(repos):
         for path in sorted((repo / ".cc-dispatch" / "topics").glob("*/topic.json")):
             if (repo, path.parent.name) in selected_topics:
                 continue
             try:
                 data = read_json_strict(path, {})
+                label = f"Topic「{data.get('title') or path.parent.name}」"
                 for ref in purge_main_refs(path.parent, data):
                     shared[(main_key(ref.get("agent")), ref.get("session"))] = data.get("title") or path.parent.name
+                    if ref.get("terminal"):
+                        outside_terminals[ref["terminal"]] = label
+                    if ref.get("space"):
+                        outside_spaces[ref["space"]] = label
             except (OSError, ValueError):
                 uncertain.append(str(path))
         for run in sorted((repo / ".cc-dispatch").glob("*/")):
@@ -8310,6 +8410,13 @@ def _build_purge_plan(a, native_env, native_paths):
             try:
                 for ref in purge_main_refs(run):
                     shared[(main_key(ref.get("agent")), ref.get("session"))] = run.name
+                    if ref.get("terminal"):
+                        outside_terminals[ref["terminal"]] = f"运行 {run.name}"
+                for meta in purge_metas(run):
+                    for terminal in {meta.get("address"), meta.get("name")} - {None}:
+                        outside_terminals[terminal] = f"运行 {run.name}"
+                    if meta.get("space") and not (run / "archived").exists():
+                        outside_spaces[meta["space"]] = f"运行 {run.name}"
             except (OSError, ValueError):
                 uncertain.append(str(run))
         runs = {name for root, name in selected_runs if root == repo}
@@ -8330,10 +8437,19 @@ def _build_purge_plan(a, native_env, native_paths):
             if not whole:
                 frm = data.get("from") or {}
                 shared[(main_key(frm.get("agent")), frm.get("session"))] = path.parent.name
+                if frm.get("terminal"):
+                    outside_terminals[frm["terminal"]] = f"交接 {path.parent.name}"
+                if frm.get("space"):
+                    outside_spaces[frm["space"]] = f"交接 {path.parent.name}"
         stops = read_json_strict(old_stops_path(repo), [])
         remaining = [record for record in stops if not all(purge_membership(record, runs, topics))]
         if remaining != stops:
             inventory["stops"][repo] = remaining
+    tabs, spaces, kept_windows, candidates = purge_windows(inventory, outside_terminals, outside_spaces, shared)
+    closing = {t for item in [*tabs, *spaces] for t in item["terminals"]}
+    plan["tabs"], plan["spaces"], plan["kept_windows"] = tabs, spaces, kept_windows
+    inventory["windows"] = {item["id"]: set().union(*(candidates[t]["sources"] for t in item["terminals"]))
+                            for item in [*tabs, *spaces]}
     for key, session in sorted(inventory["sessions"].items()):
         reason = None
         if session["role"] == "main":
@@ -8342,7 +8458,7 @@ def _build_purge_plan(a, native_env, native_paths):
             elif uncertain:
                 reason = "无法确认其他 Topic 或运行的会话"
             else:
-                for terminal in sorted(session["terminals"]):
+                for terminal in sorted(set(session["terminals"]) - closing):
                     info = purge_terminal(terminal)
                     presence = main_presence(info)
                     if presence != "absent":
@@ -8402,7 +8518,7 @@ def execute_purge(a):
     check(plan)
     failures, failed_sources = [], set()
     counts = dict(topics=0, runs=len(plan["runs"]), deleted_runs=0, worktrees=0, branches=0, sessions=0,
-                  helpers=sum(len(row["metas"]) for row in inv["runs"].values()), closed=0,
+                  helpers=sum(len(row["metas"]) for row in inv["runs"].values()), closed=0, spaces=0, tabs=0,
                   reports=0, snapshots=0)
 
     skips = []
@@ -8486,6 +8602,21 @@ def execute_purge(a):
                     terminal = meta.get("address") or meta.get("name")
                     if terminal:
                         close(terminal, [source])
+            for kind, items in (("space", plan["spaces"]), ("tab", plan["tabs"])):
+                for item in items:
+                    sources = inv["windows"][item["id"]]
+
+                    def close_window():
+                        result = herdr_app("do", f"{kind}.close", json.dumps({"id": item["id"], "confirmed": True}))
+                        layout = purge_layout()
+                        ids = {space["id"] for space in layout or []} if kind == "space" else {
+                            tab["id"] for space in layout or [] for tab in space.get("tabs") or []}
+                        if layout is None or item["id"] in ids:
+                            raise OSError(clean_line(result.stderr or result.stdout) or f"{kind} is still open")
+                    if attempt(kind.upper(), item.get("name") or item["where"], sources, close_window):
+                        counts[f"{kind}s"] += 1
+                        for terminal in item["terminals"]:
+                            close(terminal, sources)
             protected_targets = {
                 Path(row["state"]["target"]["path"]).resolve() for row in inv["runs"].values()
                 if isinstance(row["state"].get("target"), dict) and row["state"]["target"].get("path")}
@@ -8646,7 +8777,8 @@ def execute_purge(a):
                                        purge_retry_manifest(inv["sessions"], source))
                         attempt("RETRY_STATE", tid, [source], restore_topic)
     out(deleted_topics=counts["topics"], deleted_runs=counts["deleted_runs"], worktrees=counts["worktrees"],
-        branches=counts["branches"], sessions=counts["sessions"], kept_sessions=len(plan["sessions"]["keep"]))
+        branches=counts["branches"], sessions=counts["sessions"], kept_sessions=len(plan["sessions"]["keep"]),
+        spaces=counts["spaces"], tabs=counts["tabs"])
     for category, path, reason in skips:
         print(f"SKIPPED={category}\t{path}\t{reason}")
     for category, path, reason in failures:
@@ -8827,7 +8959,8 @@ def cmd_purge(a):
     else:
         out(plan=plan["plan"], topics=len(plan["topics"]), runs=len(plan["runs"]),
             worktrees=len(plan["worktrees"]), branches=len(plan["branches"]),
-            sessions=len(plan["sessions"]["delete"]), kept_sessions=len(plan["sessions"]["keep"]))
+            sessions=len(plan["sessions"]["delete"]), kept_sessions=len(plan["sessions"]["keep"]),
+            spaces=len(plan["spaces"]), tabs=len(plan["tabs"]))
         for reason in plan["blocked"]:
             out(blocked=reason)
 
