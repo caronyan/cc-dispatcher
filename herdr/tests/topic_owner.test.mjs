@@ -45,6 +45,7 @@ const byId = (root, id) => elements(root).find((element) => element.attrs.id ===
 const texts = (root) => typeof root === "string" ? [root] : root?.nodes.flatMap(texts) ?? [];
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
+let spaceList = [{ id: "space-a", active: true }];
 function harness(initial = {}) {
   let props = initial, terms = [], chosen = "/tmp/讨论-topic.md", reply = () => ({ ok: true, out: "" });
   let releaseReply = () => ({ ok: true, out: `BATCH=${batch}\nPROMPT=${promptFile}\nRUNS=2\nTOPICS=1` });
@@ -65,7 +66,7 @@ function harness(initial = {}) {
     Textarea: { new: node }, TextView: { markdown: node },
     TextareaState: { new: (p) => ({ text: p.value ?? "", value() { return this.text; }, on() {} }) },
     Popover: { new: () => node() }, ScrollHandle: { new: () => ({}) }, settings: () => ({}), theme: () => colors,
-    blockProps: () => props, agents: () => terms, terminals: () => terms, spaces: () => [{ id: "space-a", active: true }],
+    blockProps: () => props, agents: () => terms, terminals: () => terms, spaces: () => spaceList,
     knownAgents: async () => programs, checking: () => false, layout: () => null,
     exec: async (_program, args, options) => {
       if (args.includes("owner-input")) {
@@ -769,6 +770,23 @@ test("the title bar Topic list groups by space, this space first, newest activit
   const words = texts(byId(panel.render(h.cx), "topic-list")).filter((w) => !/前$|^刚刚$/.test(w));
   assert.deepEqual(words.filter((w) => !w.includes("当前空间")),
     ["新的", "旧的", "x", "别处新", "别处旧", "y", "另一处"]);
+});
+
+test("a Topic without an owner groups under the space its runs came from, not a space opened on its folder", () => {
+  spaceList = [{ id: "space-a", active: true, name: "here" }, { id: "space-run", name: "flushing", folder: "/elsewhere" },
+    { id: "space-folder", name: "archive", folder: "/x" }];
+  try {
+    const h = harness(), panel = h.panel();
+    panel.context = () => panel.ctx;
+    panel.renderTopics = node; panel.renderFooter = node;
+    const run = { dir: "/x/.cc-dispatch/test-one", repo: "/x", space: "space-run", calls: [] };
+    const lone = { ...topicOf({}, { title: "历史运行" }), id: "run:test-one", updatedAt: 10, owner: null,
+      implicit: true, dir: null, runs: [run] };
+    panel.topics = [lone]; panel.runs = [run];
+    panel.spaceSplit = { mine: [], others: [] }; panel.topicOrder = [];
+    const words = texts(byId(panel.render(h.cx), "topic-list"));
+    assert.ok(words.includes("flushing") && !words.includes("archive"), words.join(" "));
+  } finally { spaceList = [{ id: "space-a", active: true }]; }
 });
 
 test("Topic wording uses 负责人 and retains 主 agent for run-level handover", async () => {
