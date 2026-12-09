@@ -2,7 +2,7 @@
 
 仓库：<https://github.com/caronyan/cc-dispatcher>
 
-在 [herdr](https://herdr.dev/) 里，让 Claude Code 把调研、审查、实现、修复、测试派给子 agent（默认 Codex，调研默认 Antigravity 的 Gemini 4 Neon）执行、收回报并验收的一组 Claude Code skill。
+在 [herdr](https://herdr.dev/) 里，让 Claude Code 把调研、审查、实现、修复、测试派给子 agent（Codex、Antigravity、Claude Code，按 `config/dispatch.json` 派发表分配）执行、收回报并验收的一组 Claude Code skill。
 
 子 agent 由 herdr-core（`hc`）托管：它们以 Claude Code 的子终端出现在 herdr 侧栏，状态（干活 / 完成 / 出错 / 等人）由 herdr 跟踪，出错和等人时 herdr 把通知送进 Claude 的对话。Claude 只负责拆分、派发、看状态、验收，不做用量计量。
 
@@ -30,7 +30,9 @@ shared/scripts/hd_check.py   按 schema 检查回报 JSON
 shared/scripts/hd_handoff.py 交接包：子 agent 移交（handover）和主 agent 交接（handoff / adopt）用的材料
 shared/scripts/hd_usage.py   主 agent 的账号额度：优先从 magpie 读，面板运行卡片上显示，超过阈值时提示主 agent 先问你要不要交接
 shared/scripts/hd_retro.py   复盘材料：digest（运行记录 + 用户原话）/ mark（记为已复盘）
-shared/templates/cc-hd-*.md  herdr-core 模板：{read,write,net} × {medium,high}
+shared/scripts/hd_config.py  读取并校验派发表 config/dispatch.json
+shared/helper-rules.md       子 agent 的通用守则，随第一条消息发给它
+config/dispatch.json         派发表：每类 Task 的负责人、开工前是否先问、各角色派给谁和替补、建议的下一步；子 agent 的默认模型和档位；全局并发上限
 herdr/cc-dispatch/           Herdr 面板（mod + layout）：Topic → Task、待细化条目、派发请求、运行明细与历史，见其 README / RECIPE
 herdr/tests/                 面板逻辑的 node 测试：node --test herdr/tests/*.test.mjs
 skills/cc-herdr-dispatch-*/  各 skill 的 SKILL.md 与 references（提示模板、回报 schema）
@@ -105,7 +107,7 @@ Task 标题行的“整理”按钮在有未整理、终端不在工作的调用
 
 ```bash
 python3 shared/scripts/hd_dispatch.py run --run <RD> --call T<n> --card T<n> \
-  --mode write --effort high --dir <WT> --schema <SCHEMA> --prompt <PROMPT>
+  --mode write --role implementer --dir <WT> --schema <SCHEMA> --prompt <PROMPT>
 python3 shared/scripts/hd_dispatch.py card merged --run <RD> --card T<n>
 python3 shared/scripts/hd_dispatch.py tidy plan --run <RD> [--json]
 python3 shared/scripts/hd_dispatch.py tidy run --run <RD> --plan <PLAN>
@@ -175,13 +177,15 @@ herdr 或机器重启、终端被误关时，没正常结束的子 agent 在面�
 - 新旧主 agent 是什么程序都可以（Claude Code、Codex、Antigravity 等）。主 agent 程序登记在 `hd_dispatch.py` 的 `MAIN_AGENTS` 里（会话变量、续上原会话的命令）；没登记的程序照样能接手，只是不给续上原会话的命令。
 - 主 agent 给出最终结论时用 `topic finish` 同步 Task 结论、产物与 `state.json.finished`，这样的运行不再出现在 `runs` 和面板的接手提示里。接手一个 Task 时，若 Topic 负责人仍是前任，且它没有其他未完成 Task，负责人同步改为接手者；还有其他未完成 Task 时输出 `OWNER_KEPT=<tid,...>`，当前 Task 已接手，建议在面板“换负责人”把 Topic 和原负责人在其中的未完成 Task 一起交出。
 
-## 子 agent 默认是谁
+## 子 agent 派给谁
 
-按 skill 场景选默认子 agent（`hd_dispatch.py run --agent auto`，按运行目录类型；SKILL.md 里不用写）：
+由派发表 `config/dispatch.json` 决定，每次派发都重新读它，改完即生效：
 
-- **research**：Antigravity（`agy`），模型 `gemini-4-neon-<effort>`（`--model` 或 `CC_HD_AGY_MODEL` 可改）。派出前检查 agy 是否装了、`agy models` 里有没有该模型（缓存 1 小时）、magpie 读到的 Gemini 额度窗口是否用完；不行就直接派 Codex（全局默认模型），输出 `FALLBACK=agy→codex why=…`。运行中途因额度、登录、模型不可用停下或退出、又没交合格回报的 agy 子 agent，`wait`/`collect` 自动移交给 Codex 接着做（同一任务和回报，下一轮）。
-- **review**：Codex 审查者照旧，另派一个 Gemini 4 Neon 旁路审查者（`--agent agy --fallback none`，不可用就跳过、不换人），主 agent 合并三方意见、裁决分歧，需要确认的问用户。
-- **dev、fix、test、retro** 等：Codex，不变。
+- `agents`：每个子 agent 的默认模型和推理档位（Codex 用 `-m` 和 `model_reasoning_effort` 启动，Claude Code 用 `--model`、`--effort`，Antigravity 用 `--model <模型>-<档位>`）。
+- `tasks.<类型>.roles`：每类运行里各角色派给哪个 agent，可单独写 `model`、`effort`；`fallback` 是不可用时的替补：另一个 agent、`skip`（跳过这个角色）或 `ask`（问用户）。
+- skill 里派发只写 `run --role <角色>`；用户点名时才加 `--agent`/`--model`/`--effort` 覆盖这一次。
+- 派 agy 前检查 agy 是否装了、`agy models` 里有没有该模型（缓存 1 小时）、magpie 读到的 Gemini 额度窗口是否用完；不行就按替补处理，输出 `FALLBACK=<原>→<替补> why=…`、`ROLE_SKIPPED` 或 `AGENT_UNAVAILABLE`。运行中途因额度、登录、模型不可用停下或退出、又没交合格回报的子 agent，替补是另一个 agent 时 `wait`/`collect` 自动移交给它接着做（同一任务和回报，下一轮）。
+- `owner`（每类 Task 的主 agent）目前只能是 `claude`；`gate`、`next`、`limits.workers` 由后续的 Topic 流程使用。
 
 agy 子 agent 没有 Codex 的沙箱（弱隔离），只读调用只靠任务文件的规则约束。
 
@@ -221,24 +225,25 @@ cd ~/cc-dispatcher
 echo 'source ~/cc-dispatcher/shared/herdr-shell.zsh' >> ~/.zshrc
 ```
 
-4. 新开一个 Claude Code 会话，检查：`hc templates` 应列出 6 个 `cc-hd-*` 模板；装了 Herdr app 时打开 `herdr-cc-dispatch` layout，右侧有 cc-dispatch 面板。
+4. 新开一个 Claude Code 会话，检查：装了 Herdr app 时打开 `herdr-cc-dispatch` layout，右侧有 cc-dispatch 面板。
 
-更新：`git pull && ./install.sh`。skill 和模板是软链接，pull 后即生效；面板 mod 是复制的，要重跑 `install.sh` 才会刷新。
+更新：`git pull && ./install.sh`。skill 是软链接，pull 后即生效；面板 mod 是复制的，要重跑 `install.sh` 才会刷新。
 
 `install.sh` 做的事：
 
-它建两类软链接：
+它建这些软链接：
 
 - `~/.claude/skills/cc-herdr-dispatch-*` → `skills/` 下对应目录
 - `~/.codex/skills/cc-herdr-dispatch-*`（以及 `~/.codex-api/skills/`，存在时）→ 同上，让 Codex 也能作主 agent 加载这组 skill。Codex 作主 agent 要能运行 `hc`、建 worktree、写 `/tmp/cc-dispatch`，需用 `codex --sandbox danger-full-access` 启动；工具上的差异见 `shared/herdr.md` 的"不是 Claude Code 时"
-- `~/.gemini/config/skills/cc-herdr-dispatch-*`（存在 `~/.gemini` 或装了 `agy` 时；`AGY_SKILLS_DIR` 可改）→ 同上，让 Antigravity（`agy`）作主 agent。子 agent 也可移交给 agy（`handover --to agy`，弱隔离，任务和规则从命令行 `-i` 传入；`CC_HD_AGY_MODEL` 改默认模型）
-- `~/.config/herdr-core/templates/cc-hd-*.md` → `shared/templates/` 下对应文件
+- `~/.gemini/config/skills/cc-herdr-dispatch-*`（存在 `~/.gemini` 或装了 `agy` 时；`AGY_SKILLS_DIR` 可改）→ 同上，让 Antigravity（`agy`）作主 agent。子 agent 也可移交给 agy（`handover --to agy`，弱隔离，任务和规则从命令行 `-i` 传入；模型见派发表）
+
+早先版本在 `~/.config/herdr-core/templates/` 下建的 `cc-hd-*.md` 模板链接会被移除。
 
 装了 Herdr app（`~/.config/herdr-app`）时，还会复制 `herdr/cc-dispatch/mods/cc-dispatch` 到 `mods/`（Herdr 不跟随软链接加载 mod 图标；复制品带 `.cc-dispatcher` 标记，重跑会刷新），并链接 `herdr-cc-dispatch` layout。
 
 还会在 `~/.claude/settings.json` 里加上用量检查（先备份为 `settings.json.bak-cc-dispatch-<时间>`）：一个 PostToolUse hook，Claude Code 作主 agent 时额度过阈值就让它先问你要不要交接（只针对某个模型的窗口，如 `7d Fable`，只在用那个模型时算）。不再加状态栏；早先版本加过的会被拿掉，原来的状态栏命令（及 `refreshInterval`）原样恢复。上下文占用不显示，也不触发交接。不想要时安装前设 `CC_HD_NO_USAGE_HOOK=1`，或之后运行 `python3 shared/scripts/hd_usage.py settings --remove`。
 
-已存在的同名普通文件不覆盖。新开一个 Claude Code 会话后生效；`hc templates` 应列出 6 个 `cc-hd-*` 模板。
+已存在的同名普通文件不覆盖。新开一个 Claude Code 会话后生效。
 
 子 agent 状态由 herdr 管理，herdr 里不需要 Claude Code 的进度类 mod。在 `~/.zshrc` 里加一行：
 
@@ -268,4 +273,4 @@ cd shared/tests && env -u HC_TERMINAL_ID CLAUDE_CODE_SESSION_ID=fixture-session 
 
 `shared/scripts/hd_usage.py` 是装进 `~/.claude/settings.json` 的全局 hook，本机每个 Claude Code 会话的每次工具调用都会运行它，改它之后务必先跑 `shared/tests/test_hd_usage.py`。改了面板要重跑 `./install.sh`。
 
-卸载：`python3 shared/scripts/hd_usage.py settings --remove`，删除上面两类软链接，以及 `~/.config/herdr-app/mods/cc-dispatch`、`layouts/herdr-cc-dispatch.*`。
+卸载：`python3 shared/scripts/hd_usage.py settings --remove`，删除上面这些软链接，以及 `~/.config/herdr-app/mods/cc-dispatch`、`layouts/herdr-cc-dispatch.*`。

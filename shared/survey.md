@@ -16,10 +16,10 @@ Codex 不可用时由你自己摸底，不进入降级流程。
 
 ## 派发
 
-按下面的提示写成 `$RD/survey-prompt.md`，按 shared/herdr.md 的"派发与回报"派出并等待。范围窄的用 `--effort medium`，否则 `high`：
+按下面的提示写成 `$RD/survey-prompt.md`，按 shared/herdr.md 的"派发与回报"派出并等待：
 
 ```bash
-python3 $HD run --run $RD --call survey --mode read --effort medium \
+python3 $HD run --run $RD --call survey --mode read --role surveyor \
   --dir "$ROOT" --schema "$SKILL_DIR/shared/survey.schema.json" --prompt $RD/survey-prompt.md
 ```
 

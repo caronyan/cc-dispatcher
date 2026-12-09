@@ -383,7 +383,7 @@ class HandoffBatch(unittest.TestCase):
                 self.assertEqual(self.hd.control(run)["owner"], "t2")
                 denied = self.invoke("send", "--run", run, "--call", "a", "--prompt", self.notes, code=3)
                 self.assertIn("RUN_CONTROL=adopted", denied)
-                denied = self.invoke("run", "--run", run, "--call", "a", "--mode", "write", "--effort", "high",
+                denied = self.invoke("run", "--run", run, "--call", "a", "--mode", "write", "--agent", "codex",
                                      "--dir", self.w.repo, "--prompt", self.notes, "--schema", self.w.schema, code=3)
                 self.assertIn("RUN_CONTROL=adopted", denied)
 

@@ -65,7 +65,7 @@ with open(sys.argv[1], "a") as stream:
         prompt = self.w.root / "reproduce.md"
         prompt.write_text("Reproduce the assigned invariant.")
         argv = [str(HD), "run", "--run", str(self.w.run_dir), "--call", "a",
-                "--mode", "write", "--dir", str(self.w.repo),
+                "--mode", "write", "--agent", "codex", "--dir", str(self.w.repo),
                 "--prompt", str(prompt), "--schema", str(self.w.schema)]
         with mock.patch.object(self.hd, "launch", side_effect=verify_before_launch):
             with mock.patch.object(sys, "argv", argv):

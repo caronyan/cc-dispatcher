@@ -53,7 +53,7 @@ agents/        hd_dispatch.py 的调用记录，调用名即分片 id（unit、i
 - **局部**：把改动文件（`git -C "$TARGET" diff --stat <base>..$SNAP`）映射到测试：同模块的测试、引用了改动模块的测试、测试框架自带的关联模式（`vitest related`、`jest --findRelatedTests`、`pytest <目录>`、`go test ./<包>/...`），再加上父运行各卡的验收命令。
 - 改动的行为没有测试覆盖、而调用方要求补测（或缺口明显）时，加一个 **write 分片**（补测模式）。
 
-**拆分片**（1–3 个，并行）：按套件或包切，每片的命令能独立运行。e2e、需要外部服务的单独成片。两片会争用同一资源（同一个测试库、固定端口、全局缓存目录）时合成一片或串行。范围小（一两条命令、几分钟内跑完）就只用一片，用 `--effort medium`。
+**拆分片**（1–3 个，并行）：按套件或包切，每片的命令能独立运行。e2e、需要外部服务的单独成片。两片会争用同一资源（同一个测试库、固定端口、全局缓存目录）时合成一片或串行。范围小（一两条命令、几分钟内跑完）就只用一片。
 
 **环境准备**由你来做：依赖（`node_modules`、`.venv` 等）在分片 worktree 里装好或从 `$TARGET` 软链过去；数据库、容器、浏览器这类外部服务先启动好，并在计划里写明地址。沙箱内连不上的服务，那一片标为由你代劳。
 
@@ -65,7 +65,7 @@ agents/        hd_dispatch.py 的调用记录，调用名即分片 id（unit、i
 
 ```bash
 git -C "$ROOT" worktree add --detach "$WT_ROOT/<分片>" $SNAP
-python3 $HD run --run $RD --call <分片> --mode write --effort high \
+python3 $HD run --run $RD --call <分片> --mode write --role tester \
   --dir "$WT_ROOT/<分片>" --schema "$SKILL_DIR/references/test-report.schema.json" --prompt $RD/<分片>-prompt.md
 ```
 

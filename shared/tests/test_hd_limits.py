@@ -17,9 +17,9 @@ class DispatchLimits(RunFixture):
 
     def run_args(self, call, mode="read", card=None):
         return dict(run=str(self.w.run_dir), call=call, mode=mode, card=card,
-                    effort="high", dir=str(self.w.repo), prompt=str(self.prompt),
+                    effort=None, dir=str(self.w.repo), prompt=str(self.prompt),
                     schema=str(self.w.schema), title=None, agent="codex", model=None,
-                    fallback="codex")
+                    fallback=None, role=None)
 
     def dispatch(self, call, mode="read", status="done", card=None):
         self.direct("run", **self.run_args(call, mode, card))

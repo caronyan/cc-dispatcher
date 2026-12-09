@@ -78,7 +78,7 @@ class TopicControlOrdering(unittest.TestCase):
         ):
             self.invoke(
                 "run", "--run", self.world.run_dir,
-                "--call", "helper", "--mode", "write",
+                "--call", "helper", "--mode", "write", "--agent", "codex",
                 "--dir", self.world.repo, "--schema", self.world.schema,
                 "--prompt", prompt,
             )
@@ -193,7 +193,7 @@ class RunControlOrdering(unittest.TestCase):
             with mock.patch.object(hd, "launch", side_effect=launch_after_control), \
                     mock.patch.object(hd, "hc_json", side_effect=send_after_control):
                 if action == "run":
-                    invoke("run", "--run", world.run_dir, "--call", "a", "--mode", "write",
+                    invoke("run", "--run", world.run_dir, "--call", "a", "--mode", "write", "--agent", "codex",
                            "--dir", world.repo, "--schema", world.schema, "--prompt", prompt)
                 elif action == "retry":
                     self.assertTrue(hd.retry_step(world.run_dir, meta, observed, key))

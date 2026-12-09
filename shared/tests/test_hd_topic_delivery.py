@@ -102,7 +102,7 @@ class TopicDelivery(unittest.TestCase):
         prompt = self.w.root / "prompt.md"
         prompt.write_text("Work")
         result = self.w.hd("run", "--run", str(run), "--call", "helper", "--mode", "write",
-                           "--effort", "high", "--dir", str(self.w.repo), "--prompt", str(prompt),
+                           "--agent", "codex", "--dir", str(self.w.repo), "--prompt", str(prompt),
                            "--schema", str(self.w.schema), HC_TERMINAL_ID=terminal)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

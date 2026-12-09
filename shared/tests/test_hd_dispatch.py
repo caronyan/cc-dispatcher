@@ -74,8 +74,9 @@ class Env:
     def dispatch(self, call="a", mode="write", prompt="do it"):
         p = self.root / f"prompt-{call}.md"
         p.write_text(prompt)
-        r = self.hd("run", "--run", str(self.run_dir), "--call", call, "--mode", mode, "--effort", "high",
-                    "--dir", str(self.repo), "--prompt", str(p), "--schema", str(self.schema))
+        r = self.hd("run", "--run", str(self.run_dir), "--call", call, "--mode", mode,
+                    *(("--role", "checker" if mode == "read" else "implementer") if self.run_dir.name.startswith("dev-")
+                      else ("--agent", "codex")), "--dir", str(self.repo), "--prompt", str(p), "--schema", str(self.schema))
         assert r.returncode == 0, r.stdout + r.stderr
         return self.meta(call)
 
@@ -356,8 +357,8 @@ class Handover(unittest.TestCase):
         self.assertIn("先跑测试", task)
         self.assertIn(f"回报文件：{m['report']}", task)
         t = w.hc_state()["terminals"][meta["name"]]
-        self.assertEqual((t["argv"], t["labels"]["cc.agent"], t["labels"]["cc.round"], t["cwd"]),
-                         (["cc-hd-write-high"], "codex", "2", str(w.repo)))
+        self.assertEqual((t["argv"][:1], t["labels"]["cc.agent"], t["labels"]["cc.round"], t["cwd"]),
+                         (["codex"], "codex", "2", str(w.repo)))
         self.assertEqual(w.events()[-1]["ev"], "handover")
         # the new terminal is simply working: wait reports nothing until it settles
         self.assertIn("WAIT=timeout", w.hd("wait", "--run", str(w.run_dir), "--timeout", "1").stdout)
@@ -433,7 +434,7 @@ class Handover(unittest.TestCase):
 class DefaultAgent(unittest.TestCase):
     """run picks the helper by the run's kind: agy (Gemini 4 Neon) for research, Codex otherwise."""
 
-    def agy(self, w, models="gemini-4-neon-low\ngemini-4-neon-high\ngemini-4-neon-xhigh\n"):
+    def agy(self, w, models="gemini-4-neon-low\ngemini-4-neon-medium\ngemini-4-neon-high\n"):
         f = w.bin / "agy"
         f.write_text(f"#!/bin/sh\nif [ \"$1\" = models ]; then printf '%s' '{models}'; fi\nexit 0\n")
         f.chmod(0o755)
@@ -443,8 +444,8 @@ class DefaultAgent(unittest.TestCase):
         rd.mkdir(parents=True, exist_ok=True)
         p = w.root / f"prompt-{call}.md"
         p.write_text("look it up")
-        r = w.hd("run", "--run", str(rd), "--call", call, "--mode", "read", "--effort", "high", "--dir", str(w.repo),
-                 "--prompt", str(p), "--schema", str(w.schema), *extra, CC_HD_AGY_HOME=str(w.root / "noagy"), **env)
+        r = w.hd("run", "--run", str(rd), "--call", call, "--mode", "read", "--dir", str(w.repo),
+                 "--prompt", str(p), "--schema", str(w.schema), *(extra or ("--role", "investigator")), CC_HD_AGY_HOME=str(w.root / "noagy"), **env)
         return rd, r
 
     def argv(self, w):
@@ -456,12 +457,37 @@ class DefaultAgent(unittest.TestCase):
         self.agy(w)
         rd, r = self.research(w)
         kv = w.kv(r)
-        self.assertEqual((kv.get("AGENT"), kv.get("MODEL"), kv.get("FALLBACK")), ("agy", "gemini-4-neon-high", None),
-                         r.stdout + r.stderr)
+        self.assertEqual((kv.get("AGENT"), kv.get("MODEL"), kv.get("EFFORT"), kv.get("FALLBACK")),
+                         ("agy", "gemini-4-neon", "medium", None), r.stdout + r.stderr)
         argv = self.argv(w)
-        self.assertEqual(argv[argv.index("--model") + 1], "gemini-4-neon-high")
+        self.assertEqual(argv[argv.index("--model") + 1], "gemini-4-neon-medium")
         meta = json.loads((rd / "agents" / "web" / "meta.json").read_text())
-        self.assertEqual((meta["agent"], meta["model"], meta["fallback"]), ("agy", "gemini-4-neon-high", "codex"))
+        self.assertEqual((meta["agent"], meta["model"], meta["fallback"], meta["role"]),
+                         ("agy", "gemini-4-neon", "codex", "investigator"))
+
+    def test_the_user_named_model_and_effort_override_the_table(self):
+        w = Env()
+        self.agy(w)
+        _, r = self.research(w, "web", "--role", "investigator", "--effort", "high")
+        argv = self.argv(w)
+        self.assertEqual(argv[argv.index("--model") + 1], "gemini-4-neon-high", r.stdout + r.stderr)
+        _, r = self.research(w, "web2", "--role", "investigator", "--agent", "codex", "--model", "gpt-x")
+        argv = self.argv(w)
+        self.assertEqual((w.kv(r).get("AGENT"), argv[argv.index("-m") + 1]), ("codex", "gpt-x"), r.stdout)
+        self.assertIn("model_reasoning_effort=xhigh", argv)  # Codex's default effort, not agy's
+
+    def test_a_run_without_a_role_names_the_roles_of_its_kind(self):
+        w = Env()
+        _, r = self.research(w, "web", "--title", "无角色")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("MISSING_ROLE", r.stdout + r.stderr)
+        self.assertIn("investigator", r.stdout + r.stderr)
+
+    def test_an_unknown_role_is_refused(self):
+        w = Env()
+        _, r = self.research(w, "web", "--role", "implementer")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("BAD_TABLE", r.stdout + r.stderr)
 
     def test_agy_sends_no_notes_and_its_passing_blocked_report_is_not_a_failure(self):
         w = Env()
@@ -483,20 +509,26 @@ class DefaultAgent(unittest.TestCase):
         m = w.dispatch()
         self.assertTrue(w.hc_state()["terminals"][m["name"]]["notify"])
 
-    def test_other_kinds_stay_on_codex(self):
+    def test_other_kinds_go_to_codex_on_the_tables_model_and_effort(self):
         w = Env()
         self.agy(w)
         m = w.dispatch()
-        self.assertEqual((m["agent"], m["model"]), ("codex", None))
+        self.assertEqual((m["agent"], m["model"], m["effort"], m["role"]), ("codex", "gpt-6.1-sol", "xhigh", "implementer"))
+        argv = self.argv(w)
+        self.assertEqual(argv[:2], ["codex", "--no-daemon"])
+        self.assertEqual(argv[argv.index("-m") + 1], "gpt-6.1-sol")
+        self.assertIn("model_reasoning_effort=xhigh", argv)
 
     def test_without_agy_research_falls_back_to_codex(self):
         w = Env()
         rd, r = self.research(w, PATH=f"{w.bin}:/usr/bin:/bin")  # no agy on it
         kv = w.kv(r)
         self.assertEqual((kv.get("AGENT"), kv.get("FALLBACK")), ("codex", "agy→codex why=agy_missing"), r.stdout)
-        self.assertEqual(self.argv(w)[-2], "cc-hd-read-high")  # Codex's template: its own default model
+        argv = self.argv(w)
+        self.assertEqual(argv[argv.index("-m") + 1], "gpt-6.1-sol")  # the fallback on its own defaults
         meta = json.loads((rd / "agents" / "web" / "meta.json").read_text())
-        self.assertEqual((meta["agent"], meta["model"], meta["fell_back"]["why"]), ("codex", None, "agy_missing"))
+        self.assertEqual((meta["agent"], meta["model"], meta["effort"], meta["fell_back"]["why"]),
+                         ("codex", "gpt-6.1-sol", "xhigh", "agy_missing"))
 
     def test_a_model_agy_does_not_list_falls_back(self):
         w = Env()
@@ -514,12 +546,25 @@ class DefaultAgent(unittest.TestCase):
         _, r = self.research(w, CC_HD_QUOTA_JSON=str(q))
         self.assertEqual(w.kv(r).get("FALLBACK"), "agy→codex why=quota:5h_Gemini", r.stdout)
 
-    def test_a_side_call_without_fallback_fails_when_agy_cannot(self):
+    def test_a_fallback_of_ask_fails_and_asks_the_user(self):
         w = Env()
-        rd, r = self.research(w, "reviewer-gemini", "--agent", "agy", "--fallback", "none", PATH=f"{w.bin}:/usr/bin:/bin")
+        rd, r = self.research(w, "web", "--role", "investigator", "--fallback", "ask", PATH=f"{w.bin}:/usr/bin:/bin")
         self.assertEqual(r.returncode, 3)
         self.assertIn("AGENT_UNAVAILABLE", r.stdout)
         self.assertEqual(w.kv(r).get("FAILURE"), "agent_unavailable")
+        self.assertFalse((rd / "agents" / "web" / "meta.json").exists())
+
+    def test_a_skipped_side_role_is_not_dispatched(self):
+        w = Env()
+        rd = w.repo / ".cc-dispatch" / "review-x"
+        rd.mkdir(parents=True)
+        p = w.root / "prompt-side.md"
+        p.write_text("review it")
+        r = w.hd("run", "--run", str(rd), "--call", "reviewer-gemini", "--role", "side-reviewer", "--mode", "read",
+                 "--dir", str(w.repo), "--prompt", str(p), "--schema", str(w.schema),
+                 CC_HD_AGY_HOME=str(w.root / "noagy"), PATH=f"{w.bin}:/usr/bin:/bin")
+        self.assertEqual((r.returncode, w.kv(r).get("FAILURE")), (3, "role_skipped"), r.stdout + r.stderr)
+        self.assertIn("ROLE_SKIPPED", r.stdout)
         self.assertFalse((rd / "agents" / "reviewer-gemini" / "meta.json").exists())
 
     def test_agy_stopping_on_its_quota_hands_the_call_to_codex(self):
@@ -534,14 +579,16 @@ class DefaultAgent(unittest.TestCase):
         self.assertTrue(kv.get("FALLBACK", "").startswith("web agy→codex why=quota round=2"), r.stdout + r.stderr)
         meta = json.loads((rd / "agents" / "web" / "meta.json").read_text())
         self.assertEqual((meta["agent"], meta["round"], meta["handovers"][-1]["why"]), ("codex", 2, "fallback:quota"))
-        self.assertEqual(self.argv(w)[-2], "cc-hd-read-high")
+        self.assertEqual((meta["model"], meta["effort"], meta["fallback"]), ("gpt-6.1-sol", "xhigh", "ask"))
+        argv = self.argv(w)
+        self.assertEqual(argv[argv.index("-m") + 1], "gpt-6.1-sol")
 
     def test_agy_without_fallback_is_reported_as_it_is(self):
         w = Env()
         self.agy(w)
-        rd, _ = self.research(w, "web", "--fallback", "none")
+        rd, _ = self.research(w, "web", "--role", "investigator", "--fallback", "ask")
         meta = json.loads((rd / "agents" / "web" / "meta.json").read_text())
-        w.patch(meta["name"], status="error", turn=1, screen="Error: model gemini-4-neon-high not available\n")
+        w.patch(meta["name"], status="error", turn=1, screen="Error: model gemini-4-neon-medium not available\n")
         r = w.hd("collect", "--run", str(rd))
         self.assertEqual(w.kv(r).get("FAILURE"), "model_unavailable", r.stdout)
         self.assertNotIn("FALLBACK", r.stdout)
@@ -798,7 +845,7 @@ class Takeover(unittest.TestCase):
         w = Env()
         p = w.root / "p.md"
         p.write_text("x")
-        r = w.hd("run", "--run", str(w.run_dir), "--call", "a", "--mode", "write", "--effort", "high", "--dir",
+        r = w.hd("run", "--run", str(w.run_dir), "--call", "a", "--mode", "write", "--role", "implementer", "--dir",
                  str(w.repo), "--prompt", str(p), "--schema", str(w.schema), CLAUDE_CODE_SESSION_ID="sess-1")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.gone(w, w.meta()["name"])
@@ -869,7 +916,7 @@ class Takeover(unittest.TestCase):
         w.patch("parent", argv=["/opt/bin/codex"], app="codex")
         p = w.root / "p.md"
         p.write_text("x")
-        w.hd("run", "--run", str(w.run_dir), "--call", "a", "--mode", "write", "--effort", "high", "--dir",
+        w.hd("run", "--run", str(w.run_dir), "--call", "a", "--mode", "write", "--role", "implementer", "--dir",
              str(w.repo), "--prompt", str(p), "--schema", str(w.schema), CODEX_THREAD_ID="th-9", CLAUDE_CODE_SESSION_ID="")
         self.assertEqual((w.meta()["dispatcher_agent"], w.meta()["session"]), ("codex", "th-9"))
         self.gone(w, "parent")

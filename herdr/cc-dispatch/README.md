@@ -133,7 +133,7 @@ dev 卡片已搁置时保留并说明“已搁置，等你决定”；未合入�
 
 ```bash
 python3 $HD run --run $RD --call T<n> --card T<n> \
-  --mode write --effort high --dir <WT> --schema <SCHEMA> --prompt <PROMPT>
+  --mode write --role implementer --dir <WT> --schema <SCHEMA> --prompt <PROMPT>
 python3 $HD card merged --run $RD --card T<n>
 python3 $HD tidy plan --run $RD [--json]
 python3 $HD tidy run --run $RD --plan <PLAN>

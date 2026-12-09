@@ -140,10 +140,15 @@ def main(argv):
         cwd = rest[rest.index("--cwd") + 1] if "--cwd" in rest else None
         labels = dict(rest[i + 1].split("=", 1) for i, a in enumerate(rest) if a == "--label")
         addr = f"t{100 + len(st['terminals'])}"
-        pos = [a for i, a in enumerate(rest) if not a.startswith("--") and (i == 0 or rest[i - 1] not in
-               ("--name", "--cwd", "--label", "--template", "--parent")) and a != "--bg"]
+        if "--" in rest:  # a command line: its last word is the prompt it starts on
+            argv = rest[rest.index("--") + 1:]
+            sent = argv[-1:]
+        else:
+            pos = [a for i, a in enumerate(rest) if not a.startswith("--") and (i == 0 or rest[i - 1] not in
+                   ("--name", "--cwd", "--label", "--template", "--parent")) and a != "--bg"]
+            argv, sent = pos[:1], pos[1:]
         st["terminals"][name] = {"address": addr, "state": "live", "status": "working", "turn": 1,
-                                 "labels": labels, "cwd": cwd, "argv": pos[:1], "sent": pos[1:],
+                                 "labels": labels, "cwd": cwd, "argv": argv, "sent": sent,
                                  "notify": "--no-notify" not in rest,
                                  "die_with_parent": "--outlive-parent" not in rest,
                                  "parent": rest[rest.index("--parent") + 1] if "--parent" in rest else None}

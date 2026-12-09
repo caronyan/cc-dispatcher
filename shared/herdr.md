@@ -174,7 +174,7 @@ python3 $HD topic refined --topic <id> --ack <rid> --drafts '<JSON 数组或文�
 **派发**：先把提示写成文件（放在 `$RD/` 下），再
 
 ```bash
-python3 $HD run --run $RD --call <调用名> --mode read|write|net --effort medium|high \
+python3 $HD run --run $RD --call <调用名> --mode read|write|net --role <角色> \
   --dir <工作目录> --prompt <提示文件> --schema <回报 schema> --title "<任务的中文短标题>" [--card T<n>]
 ```
 
@@ -182,10 +182,9 @@ python3 $HD run --run $RD --call <调用名> --mode read|write|net --effort medi
 - `--mode`：`read` 只读（摸底、调研、审查、复核）：子 agent 在 `/tmp/cc-dispatch` 下自己的目录里运行，`--dir` 指向的仓库或 worktree 能读不能写。`write` 在 `--dir` 里改动，终端不联网。`net` 同 `write`，但终端能联网，只在任务确实要装新依赖或访问外部接口时用，理由写进记录。三种模式都能用网页搜索查资料。
 - `--title`：一个中文短标题概括这次调用在做什么（`刷新令牌`、`折扣取整`），面板上这一行显示为"调用名 标题"，让用户一眼认出它；调用名本身已经说清时（`unit`、`stress-r1`）可以省略。
 - 面板是中文的：写给面板和用户看的文字（`--title`、`state.json` 里卡片的 title、note、result，待决项的标题、上下文和选项）都用中文写；调用名、卡片编号、命令、路径保持原样。子 agent 的回报由 `hd_dispatch.py` 发给它的消息要求用中文写。
-- `--effort`：任务窄、只涉及几个文件时用 `medium`，跨模块推理或大量检索用 `high`。
-- **子 agent 默认是谁**（`--agent`，默认 `auto`）：按运行目录的类型选。research 运行默认派 Antigravity（`agy`），模型 `gemini-4-neon-<effort>`（`--model` 可指定别的，`$CC_HD_AGY_MODEL` 改全局默认）；dev、fix、test、review、retro 等其余运行都默认派 Codex（用它自己的全局默认模型）。要指定时写 `--agent codex|claude|agy`；SKILL.md 没要求时不写。
-- **agy 不可用时自动换 Codex**（`--fallback codex`，默认）：派 agy 前脚本先检查 agy 是否装了、`agy models` 里有没有这个模型、magpie 读到的 Gemini 额度是否用完。有一项不行就直接派 Codex，输出 `AGENT=codex` 和 `FALLBACK=agy→codex why=<原因>`，照常记下、照常 `wait`，向用户提一句即可。运行中的 agy 子 agent 因额度、登录、模型不可用停下或退出、又没交合格回报时，`wait`/`collect` 会自动把这个调用移交给 Codex（同一任务、同一回报路径，第 k+1 轮），输出 `FALLBACK=<调用名> agy→codex why=… round=… name=…`：这不是失败，不用处理，照常再启动 `wait`。输出 `FALLBACK_FAILED=` 时按它前面的 `FAILURE=` 处理。`--fallback none` 时不换，agy 不可用就输出 `AGENT_UNAVAILABLE`（`FAILURE=agent_unavailable`，退出码 3），只用于旁路调用（见各 SKILL.md）。
-- 输出里 `AGENT=` 是实际派出的 agent，agy 时还有 `MODEL=`；把它和 `CALL`/`NAME` 一起记进 `state.json`。agy 没有 Codex 的沙箱（隔离是弱的），只读调用只靠任务文件的规则约束，验收时多看一眼它有没有改动不该改的文件。
+- `--role`：这次调用的角色，取 SKILL.md 里写明的那个。派给哪个 agent、用什么模型和推理档位、不可用时找谁替补，都由派发表 `config/dispatch.json` 里这类运行的这个角色决定，SKILL.md 和提示里都不写模型和档位。用户点名要某个 agent、模型或档位时才加 `--agent`/`--model`/`--effort`，只改这一次。没给 `--role` 时返回 `MISSING_ROLE`，并列出这类运行可用的角色。
+- **不可用时的替补**：派 agy 前脚本先检查 agy 是否装了、`agy models` 里有没有这个模型、magpie 读到的 Gemini 额度是否用完。有一项不行就按这个角色的替补处理：替补是另一个 agent 时直接派它（用它在派发表里的默认模型和档位），输出 `FALLBACK=<原 agent>→<替补> why=<原因>`，照常记下、照常 `wait`，向用户提一句即可；替补是 `skip` 时不派，输出 `ROLE_SKIPPED`（`FAILURE=role_skipped`，退出码 3），这个角色本次跳过，按 SKILL.md 的规定继续；替补是 `ask` 时不派，输出 `AGENT_UNAVAILABLE`（`FAILURE=agent_unavailable`，退出码 3），问用户换哪个 agent，再带 `--agent` 重派。运行中的子 agent 因额度、登录、模型不可用停下或退出、又没交合格回报时，替补是另一个 agent 的，`wait`/`collect` 会自动把这个调用移交给替补（同一任务、同一回报路径，第 k+1 轮），输出 `FALLBACK=<调用名> <原 agent>→<替补> why=… round=… name=…`：这不是失败，不用处理，照常再启动 `wait`。输出 `FALLBACK_FAILED=` 时按它前面的 `FAILURE=` 处理。
+- 输出里 `AGENT=`、`MODEL=`、`EFFORT=` 是实际派出的 agent、模型和档位；把 `AGENT` 和 `CALL`/`NAME` 一起记进 `state.json`。agy 没有 Codex 的沙箱（隔离是弱的），只读调用只靠任务文件的规则约束，验收时多看一眼它有没有改动不该改的文件。
 - `--dir` 下首次运行 Codex 时会弹出"信任这个目录"的确认，脚本自动确认；worktree 继承所属仓库的信任。
 - 输出最后一行 `FAILURE=none` 且 `FIRST_MESSAGE=sent` 才算派出；把 `CALL`/`NAME` 记进 `state.json`。
 - **提示要窄**：范围写到文件和行号，子 agent 每多一步探索都更慢。提示里不用写回报格式和回报路径，脚本会把它们写进任务文件头。
@@ -514,8 +513,9 @@ python3 $HD ask --run $RD --add <文件>
 | `auth` | 停下来，提示用户执行 `! codex login`；登录后运行 `probe` 确认，再 `send` 让原调用继续，已正常关闭的终端会先恢复原会话；恢复失败时按 `NOT_LIVE` 提示处理 |
 | `context_limit` | 子 agent 自己的会话上下文满了，账号额度还在，原会话不能再续。不自动重试。用 `python3 $HD handover --run $RD --call <调用名> --to codex` 把它的进度交给一个新会话接着做（见"子 agent 移交"），然后照常 `wait`；不要 `send` 给原会话 |
 | `quota` | 账号额度用完（不是单个会话满了）。不自动移交：用 AskUserQuestion 让用户选 **等额度恢复 / 移交给 Claude Code 接着做（`handover --to claude --why quota`）/ 按降级规则处理**。选降级时：`state.json.codex` 设为 `unavailable`，不再派发新的调用，按 SKILL.md 的降级规则处理。能用 magpie-quota skill 查到 Codex 额度的重置时间时，告诉用户 |
-| `model_unavailable` | 子 agent 的账号用不了它被指定的模型。agy 调用带默认的 `--fallback codex` 时脚本已自动换成 Codex（见 `FALLBACK=`）；其余情况告诉用户是哪个模型不可用，问用户换模型还是 `handover --to codex` |
-| `agent_unavailable` | 只出现在 `--fallback none` 的 `run`：agy 没装、模型不在 `agy models` 里或 Gemini 额度用完（原因在 `AGENT_UNAVAILABLE:` 那行）。这个调用没有派出；按 SKILL.md 对这个旁路调用的规定跳过它，并告诉用户原因 |
+| `model_unavailable` | 子 agent 的账号用不了它被指定的模型。角色的替补是另一个 agent 时脚本已自动移交（见 `FALLBACK=`）；其余情况告诉用户是哪个模型不可用，问用户换模型还是 `handover --to <agent>` |
+| `agent_unavailable` | 只出现在替补为 `ask` 的 `run`：agy 没装、模型不在 `agy models` 里或 Gemini 额度用完（原因在 `AGENT_UNAVAILABLE:` 那行）。这个调用没有派出；告诉用户原因，问换哪个 agent，再带 `--agent` 重派 |
+| `role_skipped` | 只出现在替补为 `skip` 的 `run`（旁路角色）：原因同上。这个调用没有派出；按 SKILL.md 对这个角色的规定跳过它，并告诉用户原因 |
 | `refused` | 被内容策略拦下。原样再发会再被拦：改写提示里容易被当成攻击的说法后，`cleanup` 这个调用，用 `run` 开新调用重跑；同一处再被拦，按 `other` 的连续失败处理 |
 | `blocked` | 子 agent 在等人确认（屏幕末尾有提示）。属于它该自己决定的，`hc keys <NAME> enter` 或 `send` 一句答复；需要用户决定的，问用户 |
 | `exited` | 子 agent 的程序退出了。有合格回报就照常采信；没有就看屏幕末尾找原因，按对应类别处理，原因不明按 `other` |

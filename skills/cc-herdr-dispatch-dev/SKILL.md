@@ -97,11 +97,11 @@ git -C "$REPO" worktree add -b cc/$RUN/T<n> "$WT_ROOT/T<n>" cc/$RUN/integration
 
 **4.3 派发**：把任务卡按 [references/task-card.md](references/task-card.md) 里的派发提示包好，同一波次的卡按可用并行名额派出（初始 3 个）：
 ```bash
-python3 $HD run --run $RD --call T<n> --card T<n> --mode write --effort high \
+python3 $HD run --run $RD --call T<n> --card T<n> --mode write --role implementer \
   --dir "$WT_ROOT/T<n>" --schema "$SKILL_DIR/references/report.schema.json" --prompt $RD/tasks/T<n>-prompt.md \
   --title "<卡片的中文短标题>"
 ```
-小卡（一两个文件、几十行改动、验收命令现成）用 `--effort medium`。把 `NAME` 写入 `state.json` 中这张卡，状态改为 `running`。因为依赖未完成而暂不派发的卡保持 `pending`，`depends_on` 写全，面板在所属 Topic → Task 的运行明细中列出这些待派发卡片，并显示还在等哪些卡。全部派出后，按 shared/herdr.md 启动 `wait`。派发前先看 `state.json.codex`：如果是 `unavailable`，不要派发，按"Codex 不可用时"处理。
+把 `NAME` 写入 `state.json` 中这张卡，状态改为 `running`。因为依赖未完成而暂不派发的卡保持 `pending`，`depends_on` 写全，面板在所属 Topic → Task 的运行明细中列出这些待派发卡片，并显示还在等哪些卡。全部派出后，按 shared/herdr.md 启动 `wait`。派发前先看 `state.json.codex`：如果是 `unavailable`，不要派发，按"Codex 不可用时"处理。
 
 `run` 或 `send` 返回 `FAILURE=LIMIT_REWORK`、`LIMIT_CHECKS`、`LIMIT_PARALLEL` 时，按 shared/herdr.md「dev 派发上限」读取 `ASK=`、向用户说明并等面板或对话答复；不换调用名、不开新运行绕过，不转入 Codex 不可用的降级流程。用户放宽后按原参数重试，换做法则重新拆卡或改方案，搁置按 4.5 处理；并行名额满时也可等手上的做完再派。
 
