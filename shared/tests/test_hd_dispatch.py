@@ -329,7 +329,7 @@ class Quota(unittest.TestCase):
         self.assertIn("CC_HANDOFF=usage USAGE=codex:5h:92", r.stdout)
         self.assertIn(str(w.run_dir), r.stdout)
         self.assertIn("先问用户要不要现在交接", r.stdout)
-        self.assertNotIn("7d", r.stdout.split("CC_HANDOFF")[1].splitlines()[0])
+        self.assertNotIn(":7d:", r.stdout.split("CC_HANDOFF")[1].splitlines()[0])
         r = w.hd("collect", "--run", str(w.run_dir), CC_HD_QUOTA_JSON=str(q))
         self.assertNotIn("CC_HANDOFF", r.stdout)  # once per window until it resets
         r = w.hd("collect", "--run", str(w.run_dir), CC_HD_QUOTA_JSON=str(q), HC_TERMINAL_ID="t9")
