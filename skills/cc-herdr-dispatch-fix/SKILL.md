@@ -2,7 +2,7 @@
 name: cc-herdr-dispatch-fix
 description: "herdr 内：派 Codex 子 agent 修复已确认、修法明确的问题并补回归测试，经 cc-herdr-dispatch-test 回归后应用到工作区，不提交。只在 herdr 终端里（HC_TERMINAL_ID 有值）用于：cc-herdr-dispatch-review/-test 报出的待修问题、用户点名用 cc-herdr-dispatch-fix 修某个 bug。需要重新设计的交给 cc-herdr-dispatch-dev，一个文件约 20 行以内且修法已定的直接改"
 user-invocable: true
-argument-hint: "[问题清单文件 | 问题描述] [--path 目标工作区] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved "<用户的批准>"] [--repro 复现测试目录] [--no-regress]"
+argument-hint: "[问题清单文件 | 问题描述] [--path 目标工作区] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved <用户的批准>] [--repro 复现测试目录] [--no-regress]"
 ---
 
 ## 角色

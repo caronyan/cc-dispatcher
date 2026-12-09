@@ -2,7 +2,7 @@
 name: cc-herdr-dispatch-report
 description: "herdr 内的汇报：把 Topic 里已有的结论和产出（调研、方案、测试、开发结果）改写给特定读者看，输出本地单页 HTML 或飞书文档，图用手写 SVG 或飞书原生画板；一个写手起草，一个读者挑刺，Claude 定稿。只在 herdr 终端里（HC_TERMINAL_ID 有值），且用户点名用 cc-herdr-dispatch-report、面板投递请求，或主 agent 按 herdr.md「下一步与确认点」开工时调用"
 user-invocable: true
-argument-hint: "[汇报给谁、为什么 | 素材路径] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved \"<用户的批准>\"]"
+argument-hint: "[汇报给谁、为什么 | 素材路径] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved <用户的批准>]"
 ---
 
 ## 角色

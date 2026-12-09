@@ -54,6 +54,24 @@ class Table(unittest.TestCase):
 
 
 class Skills(unittest.TestCase):
+    def test_front_matter_reads_as_yaml(self):
+        """A stray quote inside a quoted value breaks the whole header, and Claude Code then lists the skill
+        under its first heading. Write quotes inside a quoted value as \\" or leave them out."""
+        broken = []
+        for skill in SKILLS:
+            text = (skill / "SKILL.md").read_text()
+            head = text.split("---\n")[1] if text.startswith("---\n") else ""
+            keys = {}
+            for line in head.splitlines():
+                key, _, value = line.partition(": ")
+                keys[key] = value
+                if value.startswith('"') and not re.fullmatch(r'"(?:[^"\\]|\\.)*"', value):
+                    broken.append(f"{skill.name}: {key} has a quote that ends the value early")
+            for key in ("name", "description"):
+                if not keys.get(key):
+                    broken.append(f"{skill.name}: no {key} in the front matter")
+        self.assertEqual(broken, [])
+
     def test_every_role_a_skill_dispatches_is_in_the_table_for_its_kind(self):
         table = json.loads((ROOT / "config" / "dispatch.json").read_text())
         missing = []

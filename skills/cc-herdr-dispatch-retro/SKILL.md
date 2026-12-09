@@ -3,7 +3,7 @@ name: cc-herdr-dispatch-retro
 description: "herdr 内复盘已结束的 cc-herdr-dispatch-* 运行：Codex 子 agent 从运行记录和用户原话里找反复出现的错误、纠正、偏好和事实，Claude 核实证据，每条建议标明写进 skill、项目规则还是记忆，经用户确认后做最小改动并记进复盘台账"
 user-invocable: true
 disable-model-invocation: true
-argument-hint: "[仓库路径] [.cc-dispatch/<运行目录> ...] [--days N] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved "<用户的批准>"]"
+argument-hint: "[仓库路径] [.cc-dispatch/<运行目录> ...] [--days N] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved <用户的批准>]"
 ---
 
 ## 角色

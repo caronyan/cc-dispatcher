@@ -2,7 +2,7 @@
 name: cc-herdr-dispatch-dev
 description: "herdr 内的重型协作编码：Claude 定契约、拆任务卡、验收、合并，Codex 子 agent 在独立 worktree 中并行实现。只在 herdr 终端里（HC_TERMINAL_ID 有值），且用户点名用 cc-herdr-dispatch-dev，或 cc-herdr-dispatch-review 收尾时用户确认交给它时调用。普通需求、小改动和 bug 修复不要调用"
 user-invocable: true
-argument-hint: "[方案文件路径或需求描述] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved "<用户的批准>"] [--checkpoints on|off]"
+argument-hint: "[方案文件路径或需求描述] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved <用户的批准>] [--checkpoints on|off]"
 ---
 
 ## 角色
