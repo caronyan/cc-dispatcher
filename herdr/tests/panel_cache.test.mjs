@@ -16,7 +16,7 @@ const source = readFileSync(new URL("../cc-dispatch/mods/cc-dispatch/main.js", i
 function node() {
   const value = { attrs: {}, nodes: [] };
   const proxy = new Proxy(value, { get: (target, key) => key in target ? target[key] : (...args) => {
-    if (key === "child") target.nodes.push(args[0]);
+    if (["child", "trigger", "content"].includes(key)) target.nodes.push(args[0]);
     else if (key === "children") target.nodes.push(...args[0]);
     else if (key === "when") { if (args[0]) args[1](proxy); }
     else target.attrs[key] = args.length ? args[0] : true;
@@ -32,7 +32,7 @@ function harness(snapshot) {
   const context = vm.createContext({
     ...model, ...loader, ...bg, ...stats,
     View: class {}, div: node, h_flex: node, v_flex: node, svg: node, image: node,
-    ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
+    Popover: { new: () => node() }, ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
     settings: () => ({}), theme: () => ({}), blockProps: () => ({ role: "panel" }),
     spaces: () => [{ id: "space", active: true, folder: "/r" }],
     agents: () => [], terminals: () => [], focused: () => null, layout: () => null, checking: () => true,

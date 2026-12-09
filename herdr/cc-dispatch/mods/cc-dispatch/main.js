@@ -2,7 +2,7 @@
 // same view through implicit, single-Task Topics. Only this file imports Herdr.
 // Only this file imports Herdr: model.js and loader.js are tested under node.
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, TextView, TextareaState, Textarea, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex, TextView, TextareaState, Textarea, ScrollHandle, Popover } from "gpui-base";
 import { exec, hc, run, spaces, agents, terminals, panes, focused, theme, settings, layout, openOverlay, closeOverlay, readTextFile, knownAgents, checking, notify, props as blockProps } from "herdr";
 import { statsKey, callTags, callStage, groupCalls, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, mainLive, taskHandoff, canTakeOverTask, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicRepo, topicKey, findTopic, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, parsePurgePlan, parseTidyPlan, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice, mainKey, ownerPresence, ownerUnfinished, topicExportName } from "./model.js";
 import { findRepo, knownRoots, loadPurgeRequest, loadRuns, loadReport, loadTasks, loadDiff, loadEvents, loadStopReport, loadHandoff, loadHandoffPrompt, controlRun, handOver, earlierReports, loadStats, loadBg, loadOutput, loadLive, loadQuota, archiveRun, saveAnswer, topicCmd, loadSummary, loadOwnerDraft } from "./loader.js";
@@ -531,7 +531,7 @@ export default class Dispatch extends View {
     }
     if (this.role !== "panel") return;
     this.runs = []; this.topics = []; this.states = {}; this.error = null; this.repo = null; this.on = null; this.ctxKey = null; this.place = null; this.liveKey = null;
-    this.open = null; this.fold = new Map(); this.groupFold = new Map(); this.bgMore = new Map(); this.showOld = false; this.showArchived = false; this.loading = false; this.token = 0; this.lastAgent = null;
+    this.open = null; this.fold = new Map(); this.groupFold = new Map(); this.bgMore = new Map(); this.showOld = false; this.showArchived = false; this.headerMenu = null; this.loading = false; this.token = 0; this.lastAgent = null;
     this.stats = { calls: {}, runs: {}, finished: {}, pending: {} }; this.statsFor = new Map(); this.statsBusy = false;
     this.bg = { runs: {}, sessions: {} };
     this.assigned = {}; this.spaceSplit = { mine: [], others: [] }; this.topicOrder = orderTopics([]);
@@ -838,14 +838,8 @@ export default class Dispatch extends View {
         .child(mark(17, t.accent))
         .child(div().text_size(S().title).font_semibold().child("Dispatch"))
         .child(div().flex_1())
-        .when(Boolean(this.repo), (el) => el.child(action("new-topic", "新建 Topic", "task", t, () => {
-          const owner = this.receiver({});
-          this.openForm("newtopic", null, { owner: owner?.address ?? null, ownerName: owner?.program?.name ?? null });
-        }, { color: t.accent })))
-        .when(Boolean(this.repo) && this.ctx?.on == null, (el) => el.child(action("import-topic", "导入 Topic", "download", t, () => {
-          openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 560, height: 390,
-            props: { role: "topicimport", repo: this.repo, hd: this.topicHD(null), on: null } });
-        })))
+        .child(this.renderTopicList(t))
+        .child(this.renderMore(t))
         .child(h_flex().id("refresh").size(24).justify_center().items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
           .on_mouse_down("left", stop).on_click((_e, cx) => this.refresh(cx))
           .child(this.loading ? icon("ring", 13, t.muted).spin(900) : icon("refresh", 13, t.muted)))
@@ -923,7 +917,7 @@ export default class Dispatch extends View {
         repo, hd: this.topicHD(topic), on: this.ctx?.on ?? null } });
   }
 
-  command(cx, topic, op, args = []) {
+  command(cx, topic, op, args = [], then = null) {
     if (op === "delete") { this.openTopicControl(topic, op); return; }
     const arg = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : null; };
     const problem = sourceProblem({ topic });
@@ -950,8 +944,103 @@ export default class Dispatch extends View {
         if (token === this.token) this.error = String(e?.message ?? e);
       } finally {
         endOp(key, ok); cx.notify();
+        if (ok && then && token === this.token) then(cx);
       }
     });
+  }
+
+  // The title bar's Topic list: every Topic this panel knows, this space's first; each row opens its Topic
+  // (or its space) and deletes it through the purge confirmation, archiving it first when it has ended.
+  renderTopicList(t) {
+    const { mine } = this.spaceSplit, { running, paused, ended, archived } = this.topicOrder;
+    const here = [...running, ...paused, ...ended, ...archived];
+    const rest = this.topics.filter((topic) => !mine.includes(topic));
+    const ownerSpaces = new Map((spaces() ?? []).map((s) => [s.id, s]));
+    const spaceOf = (topic) => ownerSpaces.get(topic.owner?.space) ?? null;
+    const close = (cx) => { this.headerMenu = null; cx.notify(); };
+    const row = (topic, where) => {
+      const key = topicKey(topic), pending = this.pendingOf(topic) || topic.deleting;
+      const waiting = topic.approvals?.open.length > 0 || topic.tasks.some((task) => taskGroup(task, topic) === "you");
+      const state = waiting ? "blocked" : this.topicRunning(topic) ? "working" : this.topicActive(topic) ? "review" : "done";
+      const canDelete = !pending && (topic.archived || this.topicStable(topic));
+      const tip = pending ? "正在处理…" : topic.archived ? "删除 Topic、运行、代码与相关 session"
+        : canDelete ? "归档后删除 Topic、运行、代码与相关 session" : "还有在跑或待处理的 Task，先停止或处理完才能删除";
+      return h_flex().id(`list-${key}`).h(32).flex_none().pl(8).pr(4).gap(7).items_center().rounded(6).cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { close(cx); this.openListed(topic, where, cx); })
+        .child(dot(t, state, topic.pausedAt ? { state: "paused" } : null))
+        .child(div().flex_1().min_w(0).truncate().tooltip(String(topic.title)).text_size(S().body)
+          .text_color(topic.archived ? t.muted : t.foreground).child(topic.title))
+        .when(Boolean(where), (el) => el.child(div().flex_none().max_w(110).truncate().tooltip(String(where)).text_size(S().label).text_color(t.muted).child(where)))
+        .when(topic.archived, (el) => el.child(div().flex_none().text_size(S().label).text_color(t.muted).child("已归档")))
+        .child(h_flex().id(`list-delete-${key}`).size(24).flex_none().justify_center().items_center().rounded(6).tooltip(tip)
+          .on_mouse_down("left", stop)
+          .when(canDelete, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => {
+            cx.stop_propagation(); close(cx); this.deleteListed(topic, cx);
+          }))
+          .child(pending ? icon("ring", 12, t.muted).spin(900) : icon("trash", 12, canDelete ? t.ansi1 : t.muted)));
+    };
+    const label = (text) => div().flex_none().px(8).pt(6).pb(2).text_size(S().label).text_color(t.muted).child(text);
+    const list = v_flex().id("topic-list").w(340).max_h(460).overflow_y_scroll().p(4).gap(1)
+      .bg(t.background).border_1().border_color(t.border).rounded(8).shadow_lg();
+    if (!here.length && !rest.length) list.child(div().px(8).py(8).text_size(S().small).text_color(t.muted).child("还没有 Topic"));
+    if (here.length && rest.length) list.child(label("当前空间"));
+    list.children(here.map((topic) => row(topic, null)));
+    if (rest.length) {
+      list.child(label("其他空间"));
+      list.children(rest.map((topic) => row(topic, spaceOf(topic)?.name || baseName(topicRepo(topic)))));
+    }
+    const count = here.filter((topic) => !topic.archived).length;
+    return Popover.new("topics-popover").anchor("top_right")
+      .open(this.headerMenu === "topics").on_open_change((open, cx) => { this.headerMenu = open ? "topics" : null; cx.notify(); })
+      .trigger(h_flex().id("topics-button").h(26).px(8).gap(5).flex_none().items_center().rounded(6).cursor_pointer()
+        .border_1().border_color(t.border).hover((s) => s.bg(t.hover)).tooltip("全部 Topic")
+        .text_size(S().small).text_color(t.foreground)
+        .child(icon("inbox", 12, t.muted)).child(`Topic ${count}`).child(icon("chevron-down", 11, t.muted)))
+      .content(list);
+  }
+
+  openListed(topic, where, cx) {
+    if (where) {
+      const id = topic.owner?.space;
+      if (id && (spaces() ?? []).some((s) => s.id === id)) run("space.select", { id });
+      return;
+    }
+    if (topic.archived) this.showArchived = true;
+    else this.showOld = true;
+    this.fold.set(topicKey(topic), false);
+    this.jump = { key: `topic:${topicKey(topic)}`, steps: 1 }; cx.notify();
+  }
+
+  deleteListed(topic, cx) {
+    if (topic.archived) { this.openPurge([topic]); return; }
+    this.command(cx, topic, "archive", [], () => this.openPurge([{ ...topic, archived: true }]));
+  }
+
+  // The title bar's "⋯" menu: actions on the whole panel, one row each.
+  renderMore(t) {
+    const close = (cx) => { this.headerMenu = null; cx.notify(); };
+    const entries = [
+      this.repo && ["new-topic", "新建 Topic", "task", () => {
+        const owner = this.receiver({});
+        this.openForm("newtopic", null, { owner: owner?.address ?? null, ownerName: owner?.program?.name ?? null });
+      }],
+      this.repo && this.ctx?.on == null && ["import-topic", "导入 Topic", "download", () => {
+        openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 560, height: 390,
+          props: { role: "topicimport", repo: this.repo, hd: this.topicHD(null), on: null } });
+      }],
+    ].filter(Boolean);
+    const menu = v_flex().id("more-menu").w(180).p(4).gap(1).bg(t.background).border_1().border_color(t.border).rounded(8).shadow_lg();
+    if (!entries.length) menu.child(div().px(8).py(8).text_size(S().small).text_color(t.muted).child("先打开一个仓库的空间"));
+    menu.children(entries.map(([id, text, name, fn]) => h_flex().id(id).h(30).px(8).gap(8).flex_none().items_center().rounded(6)
+      .cursor_pointer().hover((s) => s.bg(t.hover)).text_size(S().body)
+      .on_click((_e, cx) => { close(cx); fn(); })
+      .child(icon(name, 13, t.muted)).child(text)));
+    return Popover.new("more-popover").anchor("top_right")
+      .open(this.headerMenu === "more").on_open_change((open, cx) => { this.headerMenu = open ? "more" : null; cx.notify(); })
+      .trigger(h_flex().id("more").size(24).justify_center().items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
+        .tooltip("更多操作").child(icon("more", 14, t.muted)))
+      .content(menu);
   }
 
   renderTopics(t, cx) {
@@ -1070,6 +1159,7 @@ export default class Dispatch extends View {
         }).child(icon("file", 13, t.muted)))
       .children(pending ? [this.pendingChip(t, `pending-${topicKey(topic)}`, pending)] : [...this.topicControlButtons(t, topic), ...this.archiveButton(t, topic)]);
     const card = v_flex().flex_none().child(head), parts = [card];
+    this.anchors.set(`topic:${topicKey(topic)}`, items.length);
     const quotaAgents = new Set();
     for (const r of topic.runs) {
       const agent = runQuotaAgent(r, terminals() ?? []);
@@ -1874,10 +1964,14 @@ export default class Dispatch extends View {
       .on_mouse_down("left", stop).on_click(confirm(op)).child(icon(name, op === "stop" ? 13 : 11, t.background));
   }
 
-  archiveButton(t, topic) {
-    const stable = !topic.pausedAt && !topic.deleting && topic.tasks.every((task) => !task.runDir || taskGroup(task, topic) === "done")
+  // Nothing runs, waits or is unanswered: the Topic can be archived, and so deleted.
+  topicStable(topic) {
+    return !topic.pausedAt && !topic.deleting && topic.tasks.every((task) => !task.runDir || taskGroup(task, topic) === "done")
       && topic.tasks.every((task) => task.abandonedAt != null || !task.run || !this.itemsOf(task.run).some((x) => !x.answer));
-    const op = topic.archived ? "unarchive" : stable ? "archive" : null;
+  }
+
+  archiveButton(t, topic) {
+    const op = topic.archived ? "unarchive" : this.topicStable(topic) ? "archive" : null;
     if (!op) return [];
     const tip = op === "archive" ? "归档：从面板上隐藏（文件保留）" : "取消归档：放回列表";
     return [h_flex().id(`${op}-${topicKey(topic)}`).size(22).flex_none().justify_center().items_center().rounded(6)

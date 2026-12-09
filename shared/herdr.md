@@ -471,7 +471,7 @@ python3 $HD topic notes --topic <id> --ready [--repo "$ROOT"]
 
 ## 导出导入 Topic
 
-用户要把整个 Topic 带到另一台电脑时，可以在本机面板的 Topic 摘要里点“导出 Topic”，在“新建 Topic”旁点“导入 Topic”。默认导出名为 `<标题>-topic.md`，面板导入时选择以 `-topic.md` 结尾的文件。用户身份也可以直接运行：
+用户要把整个 Topic 带到另一台电脑时，可以在本机面板的 Topic 摘要里点“导出 Topic”，在面板标题栏的“⋯”菜单里点“导入 Topic”。默认导出名为 `<标题>-topic.md`，面板导入时选择以 `-topic.md` 结尾的文件。用户身份也可以直接运行：
 
 ```bash
 python3 $HD topic export --topic <id> --out <file> [--repo "$ROOT"]

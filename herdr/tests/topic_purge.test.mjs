@@ -30,7 +30,7 @@ const snapshot = (topics = [topic()]) => ({ runs: topics.flatMap((t) => t.runs),
 function node() {
   const target = { attrs: {}, nodes: [] };
   const proxy = new Proxy(target, { get: (value, key) => key in value ? value[key] : (...args) => {
-    if (key === "child") value.nodes.push(args[0]);
+    if (["child", "trigger", "content"].includes(key)) value.nodes.push(args[0]);
     else if (key === "children") value.nodes.push(...args[0]);
     else if (key === "when") { if (args[0]) args[1](proxy); }
     else value.attrs[key] = args.length ? args[0] : true;
@@ -69,7 +69,7 @@ function harness(initial = snapshot()) {
   const context = vm.createContext({
     ...model, ...loader, ...bg, ...stats, View: class {},
     div: node, h_flex: node, v_flex: node, svg: node, image: node, TextView: { markdown: node },
-    ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
+    Popover: { new: () => node() }, ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
     settings: () => ({}), theme: () => colors, blockProps: () => props,
     spaces: () => [{ id: "space", active: true, folder: "/one" }], focused: () => null,
     agents: () => [], terminals: () => [], layout: () => null, checking: () => true,

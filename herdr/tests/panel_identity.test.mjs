@@ -37,7 +37,7 @@ const topicAt = (data, repo, id = "A") => model.findTopic(data.topics, id, repo)
 function node() {
   const value = { attrs: {}, nodes: [] };
   const proxy = new Proxy(value, { get: (target, key) => key in target ? target[key] : (...args) => {
-    if (key === "child") target.nodes.push(args[0]);
+    if (["child", "trigger", "content"].includes(key)) target.nodes.push(args[0]);
     else if (key === "children") target.nodes.push(...args[0]);
     else if (key === "when") { if (args[0]) args[1](proxy); }
     else target.attrs[key] = args.length ? args[0] : true;
@@ -68,7 +68,7 @@ function harness(initial = snapshot()) {
     div: node, h_flex: node, v_flex: node, svg: node, image: node,
     Textarea: { new: node }, TextView: { markdown: node },
     TextareaState: { new: ({ value = "" } = {}) => ({ text: value, value() { return this.text; }, on() {} }) },
-    ScrollHandle: { new: () => ({ scroll_to_item(index) { scrolls.push(index); } }) },
+    Popover: { new: () => node() }, ScrollHandle: { new: () => ({ scroll_to_item(index) { scrolls.push(index); } }) },
     blockProps: () => props, settings: () => ({}), theme: () => ({}),
     spaces: () => [{ id: "space", active: true, folder: "/one" }], focused: () => null,
     agents: () => [], terminals: () => [], layout: () => null, checking: () => true,
@@ -139,7 +139,7 @@ test("mixed snapshots keep Topic, Task, backlog, approval, asks and history node
       `approval-${model.topicKey(topic)}|a1`, `approval-${model.topicKey(topic)}|a2`, `asks-${model.topicKey(topic)}`,
       `approval-history-${model.topicKey(topic)}`, `owner-${model.topicKey(topic)}`]) assert.ok(byId(root, id), id);
   }
-  assert.equal(panel.anchors.size, 8);
+  assert.equal(panel.anchors.size, 12); // 8 Tasks and 4 Topic heads
 });
 
 test("folds, group folds, background history and jumps affect only their source Topic", () => {

@@ -32,7 +32,7 @@ const colors = {
 function node() {
   const value = { attrs: {}, nodes: [] };
   const proxy = new Proxy(value, { get: (target, key) => key in target ? target[key] : (...args) => {
-    if (key === "child") target.nodes.push(args[0]);
+    if (["child", "trigger", "content"].includes(key)) target.nodes.push(args[0]);
     else if (key === "children") target.nodes.push(...args[0]);
     else if (key === "when") { if (args[0]) args[1](proxy); }
     else target.attrs[key] = args.length ? args[0] : true;
@@ -64,7 +64,7 @@ function harness(initial = {}) {
     svg: (path) => node().asset(path), image: (path) => node().asset(path),
     Textarea: { new: node }, TextView: { markdown: node },
     TextareaState: { new: (p) => ({ text: p.value ?? "", value() { return this.text; }, on() {} }) },
-    ScrollHandle: { new: () => ({}) }, settings: () => ({}), theme: () => colors,
+    Popover: { new: () => node() }, ScrollHandle: { new: () => ({}) }, settings: () => ({}), theme: () => colors,
     blockProps: () => props, agents: () => terms, terminals: () => terms, spaces: () => [{ id: "space-a", active: true }],
     knownAgents: async () => programs, checking: () => false, layout: () => null,
     exec: async (_program, args, options) => {
@@ -717,17 +717,43 @@ test("timeline renders owner and import nodes and reads the kept import on the c
   assert.equal(h.reads.at(-1).options.on, "remote");
 });
 
-test("the toolbar places Topic import beside new Topic only in a local space", async () => {
+test("the title bar menu holds new Topic then import, and import only in a local space", async () => {
   const h = harness(), panel = h.panel();
   panel.context = () => panel.ctx;
   panel.renderTopics = node; panel.renderFooter = node;
-  const root = panel.render(h.cx), all = elements(root);
-  assert.ok(all.indexOf(byId(root, "new-topic")) < all.indexOf(byId(root, "import-topic")));
-  await h.click(byId(root, "import-topic"));
+  panel.spaceSplit = { mine: [], others: [] }; panel.topicOrder = model.orderTopics([]);
+  const root = panel.render(h.cx), menu = byId(root, "more-menu"), all = elements(menu);
+  assert.ok(all.indexOf(byId(menu, "new-topic")) < all.indexOf(byId(menu, "import-topic")));
+  await h.click(byId(menu, "import-topic"));
   assert.equal(h.overlays.at(-1).props.role, "topicimport");
   assert.equal(h.overlays.at(-1).props.repo, "/r");
   panel.ctx = { on: "remote", folder: "/r" }; panel.ctxKey = "remote|/r";
   assert.equal(byId(panel.render(h.cx), "import-topic"), undefined);
+});
+
+test("the title bar Topic list opens a Topic and deletes archived, ended and only those", async () => {
+  const h = harness(), panel = h.panel();
+  panel.context = () => panel.ctx;
+  panel.renderTopics = node; panel.renderFooter = node;
+  const ended = { ...topicOf({}, { title: "已结束" }), dir: "/r/.cc-dispatch/topics/A" };
+  const archived = { ...topicOf({}, { title: "已归档" }), id: "B", archived: true };
+  const busy = { ...topicOf({}, { title: "暂停中" }), id: "C", pausedAt: 5 };
+  panel.topics = [ended, archived, busy];
+  panel.spaceSplit = { mine: panel.topics, others: [] }; panel.topicOrder = model.orderTopics(panel.topics);
+  const list = byId(panel.render(h.cx), "topic-list");
+  assert.deepEqual(["已结束", "已归档", "暂停中"].map((title) => texts(list).includes(title)), [true, true, true]);
+  assert.equal(byId(list, `list-delete-${model.topicKey(busy)}`).attrs.on_click, undefined);
+  await h.click(byId(list, `list-delete-${model.topicKey(archived)}`));
+  assert.equal(h.overlays.at(-1).props.role, "purge");
+  assert.equal(h.calls.length, 0);
+  await h.click(byId(list, `list-delete-${model.topicKey(ended)}`));
+  assert.equal(panel.error, null);
+  assert.deepEqual(h.calls.at(-1).args.slice(0, 2), ["topic", "archive"]);
+  assert.equal(h.overlays.at(-1).props.role, "purge");
+  assert.equal(h.overlays.at(-1).props.groups[0].items[0].id, ended.id);
+  await h.click(byId(list, `list-${model.topicKey(ended)}`));
+  assert.equal(panel.fold.get(model.topicKey(ended)), false);
+  assert.equal(panel.jump.key, `topic:${model.topicKey(ended)}`);
 });
 
 test("Topic wording uses 负责人 and retains 主 agent for run-level handover", async () => {

@@ -125,7 +125,7 @@ function node() {
   const proxy = new Proxy(target, {
     get: (value, key) => key in value ? value[key] : (...args) => {
       value.attrs[key] = args.length ? args[0] : true;
-      if (key === "child") value.nodes.push(args[0]);
+      if (["child", "trigger", "content"].includes(key)) value.nodes.push(args[0]);
       if (key === "children") value.nodes.push(...args[0]);
       if (key === "when" && args[0]) args[1](proxy);
       return proxy;
@@ -148,7 +148,7 @@ function harness(initialProps = {}, mode = "dark") {
   const context = vm.createContext({
     ...model, ...loader, ...bg, View: class {},
     h_flex: node, v_flex: node, div: node, svg: node, image: node, Textarea: { new: node },
-    ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
+    Popover: { new: () => node() }, ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
     TextareaState: { new: ({ value = "" } = {}) => ({ text: value, value() { return this.text; }, on() {} }) },
     settings: () => ({}), theme: () => colors(mode), agents: () => [], terminals: () => [],
     spaces: () => [], layout: () => null, blockProps: () => props,

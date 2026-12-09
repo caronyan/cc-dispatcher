@@ -177,7 +177,7 @@ function node() {
   const proxy = new Proxy(target, {
     get: (value, key) => key in value ? value[key] : (...args) => {
       if (["id", "tooltip", "on_click"].includes(key)) value.attrs[key] = args[0];
-      if (key === "child") value.nodes.push(args[0]);
+      if (["child", "trigger", "content"].includes(key)) value.nodes.push(args[0]);
       if (key === "children") value.nodes.push(...args[0]);
       if (key === "when" && args[0]) args[1](proxy);
       return proxy;
@@ -198,7 +198,7 @@ function harness(props = {}, overrides = {}) {
   const context = vm.createContext({
     ...model, ...loader, ...bg, ...stats, View: class {},
     h_flex: node, v_flex: node, div: node, svg: node, image: node, Textarea: { new: node },
-    ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
+    Popover: { new: () => node() }, ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
     TextareaState: { new: ({ value = "" } = {}) => ({ text: value, value() { return this.text; }, on() {} }) },
     settings: () => ({}), theme: () => colors, agents: () => [], terminals: () => [], checking: () => false,
     spaces: () => [{ id: "space", active: true }], blockProps: () => props, knownRoots: async () => [],
@@ -334,7 +334,7 @@ test("Topic summaries always expose messages and allow adding or removing follow
 
 test("envelopes count incoming and answers, omit a zero count for open questions, and disappear otherwise", async () => {
   const h = harness();
-  Object.assign(h.view, { fold: new Map([[model.topicKey({ id: "A" }), true]]), topics: [], runs: [], repo: "/r", ctx: { on: "remote" },
+  Object.assign(h.view, { fold: new Map([[model.topicKey({ id: "A" }), true]]), anchors: new Map(), topics: [], runs: [], repo: "/r", ctx: { on: "remote" },
     renderAsks: () => null, topicControlButtons: () => [], archiveButton: () => [] });
   for (const [messages, visible, count] of [
     [empty, false, null], [{ ...empty, unacked: 2, answersUnacked: 3 }, true, "5"], [{ ...empty, openOut: 1 }, true, null],
