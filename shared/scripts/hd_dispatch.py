@@ -8124,6 +8124,34 @@ def purge_membership(data, runs, topics):
     return bool(names & runs or tids & topics), names <= runs and tids <= topics
 
 
+PURGE_REF_LIMIT = 4 << 20
+
+
+def purge_in_use(inventory, selected_runs):
+    """Paths and branches the deletion would remove that a run outside it still names: in its state.json or
+    any top-level file of its folder (runner scripts, notes). A later run may work in an archived run's
+    worktree or keep its records under the archived run's folder."""
+    targets = {str(path) for path in selected_runs.values()}
+    targets.update(inventory["worktrees"], inventory["folders"])
+    targets.update(branch for _, branch in inventory["branches"])
+    found = []
+    for repo in purge_known_repos(inventory["repos"]):
+        for run in sorted((repo / ".cc-dispatch").glob("*/")):
+            if (repo, run.name) in selected_runs or run.name in ("topics", "messages", "handoffs") or not (
+                    (run / "agents").is_dir() or (run / "state.json").exists()):
+                continue
+            text = []
+            for file in sorted(run.iterdir()):
+                try:
+                    if file.is_file() and not file.is_symlink() and file.stat().st_size <= PURGE_REF_LIMIT:
+                        text.append(file.read_text(errors="replace"))
+                except OSError:
+                    continue
+            text = "\n".join(text)
+            found += [(target, run.name) for target in sorted(targets) if target in text]
+    return found
+
+
 def build_purge_plan(a):
     """Only read here: no remember_repo, Topic/run locks, binding repair or persistent plan file."""
     purge_agy_index.cache_clear()
@@ -8327,6 +8355,8 @@ def _build_purge_plan(a, native_env, native_paths):
             session["files"].update(purge_original_path(path, native_paths) for path in files)
             plan["sessions"]["delete"].append({
                 "agent": key[0], "id": key[1], "role": session["role"], "files": sorted(session["files"])})
+    for target, user in purge_in_use(inventory, selected_runs):
+        plan["blocked"].append(f"{target}: 还被运行 {user} 用着")
     plan["worktrees"] = sorted(inventory["worktrees"])
     plan["folders"] = sorted(inventory["folders"])
     plan["temp"] = sorted(inventory["temp"])
