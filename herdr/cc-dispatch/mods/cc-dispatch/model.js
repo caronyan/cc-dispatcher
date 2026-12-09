@@ -243,7 +243,7 @@ export function parseTidyPlan(text) {
       && typeof c.terminal === "boolean"
       && optional(c.worktree) && optional(c.branch) && strings(c.refs) && optional(c.temp))
     || !Array.isArray(p.keep) || !p.keep.every((c) => objectJSON(c) && string(c.call) && string(c.name)
-      && typeof c.title === "string" && ["working", "lost", "frozen", "parked", "unmerged", "run_open"].includes(c.reason)
+      && typeof c.title === "string" && ["working", "lost", "frozen", "parked", "unmerged", "run_open", "unsaved"].includes(c.reason)
       && string(c.text))
     || !strings(p.unmerged) || !objectJSON(p.main) || !optional(p.main.address)) return null;
   const calls = [...p.tidy, ...p.keep].map((c) => c.call);

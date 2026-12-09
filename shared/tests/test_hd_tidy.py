@@ -385,6 +385,38 @@ class TidyCommands(unittest.TestCase):
         self.assertNotIn(str(wt), self.git("worktree", "list", "--porcelain"))
         self.assertFalse(self.git("branch", "--list", "cc/x/shard").strip())
 
+    def test_a_worktree_of_a_repository_nested_in_the_runs_is_removed_from_that_repository(self):
+        nested = self.w.repo / "inner"
+        nested.mkdir()
+        for args in (("init", "-q"), ("commit", "-q", "--allow-empty", "-m", "base")):
+            subprocess.run(["git", "-C", str(nested), "-c", "user.email=t@t", "-c", "user.name=t", *args], check=True)
+        wt = self.w.repo.parent / ".cc-dispatch-wt" / self.w.repo.name / "x" / "inner-card"
+        subprocess.run(["git", "-C", str(nested), "worktree", "add", "-q", "-b", "cc/x/inner", str(wt)], check=True)
+        run = self.run_folder("test-nested", finished=1,
+                              shards={"one": {"worktree": str(wt), "branch": "cc/x/inner"}})
+        self.helper(run, "one", mode="write", dir=str(wt))
+        output = self.execute(run)
+        self.assertNotIn("FAILED=", output)
+        self.assertFalse(wt.exists())
+        listed = subprocess.run(["git", "-C", str(nested), "branch", "--list", "cc/x/inner"],
+                                capture_output=True, text=True).stdout
+        self.assertFalse(listed.strip())
+
+    def test_worktrees_holding_unsaved_work_are_kept(self):
+        dirty = self.worktree("dirty", "cc/x/dirty")
+        (dirty / "new.txt").write_text("work")
+        ahead = self.worktree("ahead")
+        subprocess.run(["git", "-C", str(ahead), "-c", "user.email=t@t", "-c", "user.name=t",
+                        "commit", "-q", "--allow-empty", "-m", "only here"], check=True)
+        run = self.run_folder("test-unsaved", finished=1, shards={
+            "one": {"worktree": str(dirty), "branch": "cc/x/dirty"}, "two": {"worktree": str(ahead)}})
+        self.helper(run, "one", mode="write", dir=str(dirty))
+        self.helper(run, "two", mode="write", dir=str(ahead))
+        plan = self.plan(run)
+        self.assertEqual(plan["tidy"], [])
+        self.assertEqual({row["call"]: row["reason"] for row in plan["keep"]}, {"one": "unsaved", "two": "unsaved"})
+        self.assertTrue(dirty.exists() and ahead.exists())
+
     def test_shared_sessions_in_kept_and_other_run_calls_are_never_deleted(self):
         run = self.run_folder(archived=False)
         self.helper(run, agent="claude", agent_session="same-run", claude_sessions=["other-run"])

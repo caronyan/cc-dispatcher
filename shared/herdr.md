@@ -290,6 +290,7 @@ python3 $HD tidy run --run $RD --plan <PLAN>
 | 已搁置，等你决定 | 状态为 `parked` 的 dev 卡片。 |
 | 已完成，改动还没合进集成分支 | 尚未标为 `merged` 的其他 dev 卡片。 |
 | 运行还没收尾，改动可能还要用 | 未收尾也未归档，且不归属已合并卡片的非卡片写代码调用。 |
+| 工作区里有未提交的改动或没进任何分支的提交 | 专用 worktree 有未提交的改动；未标 `merged` 的调用还看 worktree 里有没有别的分支和远端都没有的提交。 |
 
 整理只关闭终端，删除专用 worktree、卡片或测试分片分支、`refs/cc-dispatch/<run>/<call>/` 下的快照引用和 `/tmp/cc-dispatch/`（或 `$CC_HD_HOME`）下对应的临时文件。原生会话保留到删除整个 Topic 或运行时，届时 `purge run`、`topic delete`、`delete --run` 仍会删除已整理调用的全部会话（含 Codex 线程、历史和索引）。主仓库、目标目录、只读调用的工作目录、集成 worktree，以及 base 分支、集成分支和当前检出分支保留。任务文件、`meta.json`、`events.jsonl`、交接说明和回报保留；删除临时目录前，各轮回报保存到 `$RD/agents/<调用名>/report-r<k>.json`，保存失败则保留临时目录并报失败。
 

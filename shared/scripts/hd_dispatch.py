@@ -3373,6 +3373,13 @@ def repo_of_run(run):
     return Path(run).resolve().parent.parent
 
 
+def worktree_repo(path, fallback):
+    """The repository a worktree belongs to: a run may work in a repository nested inside its own."""
+    r = subprocess.run(["git", "-C", str(path), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                       capture_output=True, text=True) if path and Path(path).is_dir() else None
+    return Path(r.stdout.strip()).parent if r and r.returncode == 0 and r.stdout.strip() else Path(fallback)
+
+
 def remember_repo(repo):
     """Adds the repository to REPOS once."""
     repo = str(Path(repo).resolve())
@@ -7590,7 +7597,25 @@ TIDY_KEEP = {
     "parked": "已搁置，等你决定",
     "unmerged": "已完成，改动还没合进集成分支",
     "run_open": "运行还没收尾，改动可能还要用",
+    "unsaved": "工作区里有未提交的改动或没进任何分支的提交",
 }
+
+
+def worktree_unsaved(path, own_branch, merged):
+    """True when deleting this worktree would lose work: uncommitted changes, or (for a call not merged)
+    commits no other branch or remote holds. A merged card's commits are squashed into the integration
+    branch, so only its uncommitted changes count."""
+    if not path or not Path(path).is_dir():
+        return False
+    status = subprocess.run(["git", "-C", str(path), "status", "--porcelain"], capture_output=True, text=True)
+    if status.returncode or status.stdout.strip():
+        return True
+    if merged:
+        return False
+    others = ["--exclude=" + own_branch] if own_branch else []
+    ahead = subprocess.run(["git", "-C", str(path), "rev-list", "--count", "HEAD", "--not", *others,
+                            "--branches", "--remotes"], capture_output=True, text=True)
+    return ahead.returncode != 0 or ahead.stdout.strip() != "0"
 
 
 def tidy_qualification(meta, observed, state, archived):
@@ -7747,6 +7772,7 @@ def build_tidy_plan(run, *, card=None):
             registered[current] = None
         elif line.startswith("branch ") and current:
             registered[current] = line.removeprefix("branch refs/heads/")
+    unsaved = []
     for row in selected.values():
         meta, item = row["meta"], row["row"]
         wt = tidy_worktree(repo, state, meta, protected, registered)
@@ -7757,10 +7783,17 @@ def build_tidy_plan(run, *, card=None):
             if listed.returncode:
                 raise OSError(listed.stderr.strip())
             refs = listed.stdout.split()
-        item.update(terminal=row["observed"]["state"] != "gone",
-                    worktree=wt, branch=tidy_branch(repo, state, meta, wt, registered,
-                                                  set(branches.stdout.splitlines() if is_repo else []),
-                                                  protected_branches),
+        owner = worktree_repo(wt, repo) if wt else repo
+        if owner.resolve() == Path(repo).resolve():
+            branch = tidy_branch(repo, state, meta, wt, registered,
+                                 set(branches.stdout.splitlines() if is_repo else []), protected_branches)
+        else:  # the worktree belongs to a repository nested inside the run's
+            listed = purge_git(owner, "for-each-ref", "--format=%(refname:short)", "refs/heads/")
+            branch = tidy_branch(owner, state, meta, wt, {}, set(listed.stdout.splitlines()),
+                                 protected_branches) if not listed.returncode else None
+        if worktree_unsaved(wt, branch, item["kind"] == "merged"):
+            unsaved.append(meta["call"])
+        item.update(terminal=row["observed"]["state"] != "gone", worktree=wt, branch=branch,
                     refs=sorted(ref for ref in refs if ref.startswith(prefix)),
                     temp=tidy_temp(run, meta, others))
     title = state.get("title") or run.name
@@ -7769,6 +7802,10 @@ def build_tidy_plan(run, *, card=None):
         topic, task = bound
         title = ((read_json_strict(topic_dir(repo, topic) / "topic.json", {}).get("tasks") or {}).get(task)
                  or {}).get("title") or title
+    for call in unsaved:
+        row = selected.pop(call)["row"]
+        kept.append({key: row[key] for key in ("call", "name", "round", "title")}
+                    | {"reason": "unsaved", "text": TIDY_KEEP["unsaved"]})
     tidy = [row["row"] for row in selected.values()]
     plan_id = hashlib.sha256(json.dumps({"tidy": tidy, "keep": kept}, sort_keys=True,
                                        separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()[:16]
@@ -7842,8 +7879,10 @@ def tidy_call(run, row):
             failures.append(f"{category}: {clean_line(error)}")
             return False
 
+    owner = worktree_repo(item["worktree"], repo_of_run(run))
+
     def git_change(*args):
-        result = purge_git(repo_of_run(run), *args)
+        result = purge_git(owner, *args)
         if result.returncode:
             raise OSError((result.stderr or result.stdout).strip())
 
@@ -8342,8 +8381,9 @@ def execute_purge(a):
                 if isinstance(row["state"].get("target"), dict) and row["state"]["target"].get("path")}
             for path, sources in inv["worktrees"].items():
                 repo = Path(sorted(sources)[0][1])
+                owner = worktree_repo(path, repo)
                 if attempt("WORKTREE", path, sources,
-                           lambda: git_change(repo, "worktree", "remove", "--force", path)):
+                           lambda: git_change(owner, "worktree", "remove", "--force", path)):
                     counts["worktrees"] += 1
                     parent = Path(path).parent
                     prefix = repo.parent / ".cc-dispatch-wt" / repo.name
