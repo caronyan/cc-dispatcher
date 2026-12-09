@@ -2,7 +2,7 @@
 name: cc-herdr-dispatch-review
 description: "herdr 内的方案/代码审查：Claude 与 Codex 子 agent（旁路再加一个不同模型的审查者）交叉审查，再由子 agent 找反例并用测试复现，Claude 分诊补强。只在 herdr 终端里（HC_TERMINAL_ID 有值），且用户点名用 cc-herdr-dispatch-review、面板投递请求，或主 agent 按 herdr.md「下一步与确认点」开工时调用"
 user-invocable: true
-argument-hint: "[方案文件路径 | diff/分支/PR | 审查主题] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved "<用户的批准>"] [--no-fix]"
+argument-hint: "[方案文件路径 | diff/分支/PR | 审查主题] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved <用户的批准>] [--no-fix]"
 ---
 
 ## 角色

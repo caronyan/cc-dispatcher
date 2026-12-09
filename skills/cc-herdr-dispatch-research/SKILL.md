@@ -2,7 +2,7 @@
 name: cc-herdr-dispatch-research
 description: "herdr 内的调研：Claude 立题、核实、综合，子 agent（按派发表选派，不可用时自动换替补）并行调研代码、资料和可行性。只回答事实是什么、哪些做法可行，不出方案；出方案交给 cc-herdr-dispatch-design。只在 herdr 终端里（HC_TERMINAL_ID 有值），且用户点名用 cc-herdr-dispatch-research、面板投递请求，或主 agent 按 herdr.md「下一步与确认点」开工时调用"
 user-invocable: true
-argument-hint: "[调研问题 | 相关文件路径] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved "<用户的批准>"]"
+argument-hint: "[调研问题 | 相关文件路径] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved <用户的批准>]"
 ---
 
 ## 角色

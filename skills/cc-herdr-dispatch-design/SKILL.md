@@ -2,7 +2,7 @@
 name: cc-herdr-dispatch-design
 description: "herdr 内的出方案：以调研结论为输入，两个不同模型的方案员和 Claude 背对背各出备选，对比后推荐，由用户在面板或对话里选定，再写成 dev 能直接拆卡的方案（模块边界、接口、改哪些文件、验收标准）。只在 herdr 终端里（HC_TERMINAL_ID 有值），且用户点名用 cc-herdr-dispatch-design、面板投递请求，或主 agent 按 herdr.md「下一步与确认点」开工时调用"
 user-invocable: true
-argument-hint: "[要出方案的需求 | 调研结论路径] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved \"<用户的批准>\"]"
+argument-hint: "[要出方案的需求 | 调研结论路径] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved <用户的批准>]"
 ---
 
 ## 角色

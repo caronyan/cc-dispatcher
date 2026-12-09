@@ -2,7 +2,7 @@
 name: cc-herdr-dispatch-test
 description: "herdr 内：派 Codex 子 agent 跑测试并分诊失败，主 agent 只抽查和兜底。只在 herdr 终端里（HC_TERMINAL_ID 有值）用于：cc-herdr-dispatch-dev/-fix/-review 流程里的回归、用户点名用 cc-herdr-dispatch-test 跑测试或补测试"
 user-invocable: true
-argument-hint: "[full | 改动范围 | 测试命令] [--path 目录或 worktree] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved "<用户的批准>"]"
+argument-hint: "[full | 改动范围 | 测试命令] [--path 目录或 worktree] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved <用户的批准>]"
 ---
 
 ## 角色
