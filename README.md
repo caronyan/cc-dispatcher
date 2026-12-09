@@ -133,7 +133,7 @@ python3 shared/scripts/hd_dispatch.py tidy run --run <RD> --plan <PLAN>
 
 主 agent 会话按同一 agent 类型和会话 id，在当前仓库与登记表中的所有已知仓库检查，只删除专属于本次删除集合的会话。同一会话也出现在删除集合之外的 Topic 或运行（含已完成未归档的运行）时保留，确认框说明“也在 `<Topic 标题或运行名>` 上工作过”；记录它的终端仍在线且前台不是 shell 时保留，说明“终端 `<t>` 还开着”；终端状态查询失败时保留，说明“无法确认终端已关闭”。没有会话 id 时无可删会话。
 
-确认框列出将删除的 Topic 数和标题、运行数、worktree 数、全部分支，单独醒目列出未合入主分支的分支；分别列出将删除的子 agent、主 agent 会话数，以及保留的主 agent 会话与原因。脚本先整体检查运行已归档、目录有效、没有正在工作的子 agent，也没有暂停、终止中或交接中的运行；阻挡原因显示在确认框中，有阻挡时禁用确认。预览使用 `purge plan --json`，确认后面板以用户身份运行 `purge run --plan <id>`；`PLAN_CHANGED` 时刷新预览并提示“内容有变化，请再确认”。已不存在的分支、已不是 worktree 的残留文件夹（按普通文件夹删除）、还被这次删除之外的 worktree 检出的分支（保留）记为 `SKIPPED=`，确认框列为“已跳过”，不算失败，不挡 Topic 和运行的删除；真正的失败（如权限不足）才列为失败项、保留 Topic 供重试。删除不能撤销。
+确认框列出将删除的 Topic 数和标题、运行数、worktree 数、全部分支，单独醒目列出未合入主分支的分支；分别列出将删除的子 agent、主 agent 会话数，以及保留的主 agent 会话与原因。脚本先整体检查运行已归档、目录有效、没有正在工作的子 agent，也没有暂停、终止中或交接中的运行；要删的运行目录、worktree、工作文件夹或分支若还被删除范围之外的运行写在 `state.json` 或运行目录顶层文件（脚本、笔记）里，显示“还被运行 X 用着”并挡住删除；阻挡原因显示在确认框中，有阻挡时禁用确认。预览使用 `purge plan --json`，确认后面板以用户身份运行 `purge run --plan <id>`；`PLAN_CHANGED` 时刷新预览并提示“内容有变化，请再确认”。已不存在的分支、已不是 worktree 的残留文件夹（按普通文件夹删除）、还被这次删除之外的 worktree 检出的分支（保留）记为 `SKIPPED=`，确认框列为“已跳过”，不算失败，不挡 Topic 和运行的删除；真正的失败（如权限不足）才列为失败项、保留 Topic 供重试。删除不能撤销。
 
 agent 只能运行 `python3 shared/scripts/hd_dispatch.py purge request --repo <仓库路径> --why "<清理理由>"` 发起申请，并告诉用户去面板确认；该命令只写申请，输出 `REQUEST=<id>`。申请保存在仓库登记表同目录的 `purge-request.json`（默认 `~/.cc-dispatch/purge-request.json`），面板刷新时自动弹出同一个删除确认框，显示申请方与理由。用户确认执行或取消后，面板关闭申请并向发起终端回报结果。`purge run`、`topic delete`、`delete --run` 都只允许用户执行，agent 调用返回 `FAILURE=USER_ONLY`。
 

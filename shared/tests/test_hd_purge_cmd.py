@@ -363,6 +363,25 @@ class PurgeCommands(unittest.TestCase):
         self.assertEqual(self.git("branch", "--list", "cc/x/*").split(), ["+", "cc/x/held"])
         self.assertNotIn(str(unrecorded), self.git("worktree", "list"))
 
+    def test_paths_and_branches_another_run_still_names_block_the_deletion(self):
+        root = self.w.repo.parent / ".cc-dispatch-wt" / self.w.repo.name
+        shared = root / "x" / "CLOSE-combined-source"
+        self.git("worktree", "add", "-q", "-b", "cc/x/CLOSE-combined-source", shared)
+        old = self.run_folder("dev-x")
+        self.write(old / "owner" / "record.json", {"kept": True})
+        self.topic("old", runs=[old])
+        live = self.run_folder("dev-later", archived=False, tasks={"T8": {"worktree": str(shared)}})
+        self.write(live / "run.sh", f"cat {old}/owner/record.json\n")
+        plan = self.plan("--topic", "old")
+        self.assertIn(f"{shared}: 还被运行 dev-later 用着", plan["blocked"])
+        self.assertIn(f"{old}: 还被运行 dev-later 用着", plan["blocked"])
+        self.execute(plan, "--topic", "old", code=3)
+        self.assertTrue(shared.is_dir() and (old / "owner" / "record.json").is_file())
+        (live / "run.sh").unlink()
+        self.write(live / "state.json", {"run": "later"})
+        plan = self.plan("--topic", "old")
+        self.assertEqual(plan["blocked"], [])
+
     def test_all_outboxes_flush_before_any_deleted_topics_mailbox_is_removed(self):
         self.topic("first")
         self.topic("second")
