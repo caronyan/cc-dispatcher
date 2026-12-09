@@ -1085,6 +1085,9 @@ export default class Dispatch extends View {
     const asks = this.renderAsks(t, topic);
     if (asks) card.child(asks);
     if (!folded) {
+      const aims = [["目的", topic.purpose], ["完成标准", topic.doneWhen]].filter(([, text]) => text);
+      if (aims.length) card.child(v_flex().px(12).py(6).gap(2).border_t(1).border_color(t.border)
+        .children(aims.map(([label, text]) => div().text_size(S().label).text_color(t.muted).child(`${label}：${text}`))));
       // Runs without task cards (review, research…) count their helper calls as cards.
       const totals = topicTotals({ ...this.stats, runs: Object.fromEntries(topic.runs.map((r) => [r.dir, runCards(r, this.stats.runs[r.dir])])) }, topic);
       if (totals.known || totals.cards || topic.tasks.length) card.child(this.renderStats(t, topic, totals));
@@ -1373,16 +1376,17 @@ export default class Dispatch extends View {
 
   // What a finished Task handed on: its conclusion, its output file to read, and the next steps to dispatch from it.
   renderHandoff(t, topic, task, steps, inset) {
-    const key = taskKey(topic, task.id), artifact = this.artifactPath(topic, task.artifact);
+    const key = taskKey(topic, task.id), artifacts = task.artifacts.map((path) => this.artifactPath(topic, path)).filter(Boolean);
     const box = v_flex().pl(inset).pr(10).py(6).gap(6);
     if (task.summaryLine) box.child(note(t, `结论：${task.summaryLine}`, t.foreground));
-    if (artifact) box.child(h_flex().gap(8).items_center()
+    if (artifacts.length) box.child(h_flex().gap(8).items_center()
       .child(div().w(48).flex_none().whitespace_nowrap().text_size(S().label).text_color(t.muted).child("产出"))
-      .child(action(`artifact-${key}`, baseName(artifact), "file", t, (_e, cx) => this.showText(cx, `${task.title} · ${baseName(artifact)}`,
-        () => io(this.ctx?.on ?? null).readText(artifact), "这个文件已经不在了。"), { tooltip: artifact })));
+      .child(h_flex().flex_1().min_w(0).gap(6).flex_wrap().children(artifacts.map((artifact, i) =>
+        action(`artifact-${key}-${i}`, baseName(artifact), "file", t, (_e, cx) => this.showText(cx, `${task.title} · ${baseName(artifact)}`,
+          () => io(this.ctx?.on ?? null).readText(artifact), "这个文件已经不在了。"), { tooltip: artifact })))));
     if (steps.list.length || (!topic.implicit && !topic.archived && !topic.deleting)) {
       const paused = Boolean(topic.pausedAt);
-      const go = (kind) => (_e, cx) => this.openNext(topic, task, kind, artifact);
+      const go = (kind) => (_e, cx) => this.openNext(topic, task, kind, artifacts);
       box.child(h_flex().gap(8).items_center()
         .child(div().w(48).flex_none().whitespace_nowrap().text_size(S().label).text_color(t.muted).child("下一步"))
         .child(h_flex().flex_1().min_w(0).gap(6).flex_wrap()
@@ -1395,7 +1399,7 @@ export default class Dispatch extends View {
 
   // Dispatch the next step from a finished Task: a draft already written for it (by the skill when it finished,
   // or by hand), or a new one carrying its output; either way the dispatch dialog confirms it first.
-  openNext(topic, task, kind, artifact) {
+  openNext(topic, task, kind, artifacts) {
     const drafts = topic.tasks.filter((x) => taskGroup(x, topic) === "queued" && !x.request && (!kind || x.kind === kind)
       && (taskSource(x, topic) === task || (x.createdAt || 0) >= (task.finishedAt || Infinity) - 60000));
     const draft = kind ? drafts[0] : null;
@@ -1404,7 +1408,7 @@ export default class Dispatch extends View {
         .filter((dep) => ["pending", "stopped", "cycle"].includes(dep.state)).map((dep) => dependencyText(this.topics, topic, dep)).join("；");
       return this.openForm("dispatch", topic, { task: draft, dependencyHint: hint });
     }
-    this.openForm("dispatch", topic, { next: { from: task.id, ...nextDraft(task, kind ?? "dev", artifact) } });
+    this.openForm("dispatch", topic, { next: { from: task.id, ...nextDraft(task, kind ?? "dev", artifacts) } });
   }
 
   /** The Task summary dialog: what the Task is, where it ended up, and each card with its status and report. */
@@ -2142,7 +2146,7 @@ export default class Dispatch extends View {
         const draft = taskGroup(task, topic) === "queued", next = order[i + 1], source = taskSource(task, topic);
         const took = task.startedAt ? fmtDur((task.abandonedAt ?? task.finishedAt ?? Date.now()) - task.startedAt) : null;
         const meta = [draft ? (task.request ? "已排队" : "草稿") : task.startedAt ? when(task.startedAt) : null, task.kind,
-          draft ? null : took, source ? `接 ${source.kind}` : null, task.artifact ? `产出 ${baseName(task.artifact)}` : null].filter(Boolean).join(" · ");
+          draft ? null : took, source ? `接 ${source.kind}` : null, task.workRepo ? `仓库 ${baseName(task.workRepo)}` : null, task.artifacts.length ? `产出 ${task.artifacts.map(baseName).join("、")}` : null].filter(Boolean).join(" · ");
         return h_flex().id(`goto-${taskKey(topic, task.id)}`).gap(6).items_stretch().rounded(4).cursor_pointer().hover((s) => s.bg(t.hover))
           .tooltip("跳到这个 Task").on_click((_e, cx) => this.jumpTo(topic, task, cx))
           .child(v_flex().w(16).flex_none().items_center()
@@ -3329,7 +3333,8 @@ export default class Dispatch extends View {
     if (n.line) box.child(v_flex().gap(4).child(head("结论")).child(div().text_size(z.small).text_color(n.status === "abandoned" ? t.muted : t.foreground).child(n.line)));
     if (n.done.length) box.child(v_flex().gap(3).child(head("已完成", t.done)).children(bullets(n.done, t.done)));
     if (n.open.length) box.child(v_flex().gap(3).child(head("遗留待决", t.ansi3)).children(bullets(n.open, t.ansi3)));
-    if (n.artifact) box.child(v_flex().gap(4).child(head("产物")).child(div().font_family(mono()).text_size(z.label).text_color(t.foreground).child(n.artifact)));
+    if (n.workRepo) box.child(v_flex().gap(4).child(head("仓库")).child(div().font_family(mono()).text_size(z.label).text_color(t.foreground).child(n.workRepo)));
+    if (n.artifacts.length) box.child(v_flex().gap(4).child(head("产物")).children(n.artifacts.map((path) => div().font_family(mono()).text_size(z.label).text_color(t.foreground).child(path))));
     const cards = p.cards ?? [];
     box.child(v_flex().gap(8).child(head(`卡片 · ${cards.length}`))
       .when(!cards.length, (el) => el.child(note(t, "还没有派发卡片。")))
@@ -3401,7 +3406,7 @@ export default class Dispatch extends View {
         .when(Boolean(n.line), (el) => el.child(div().text_size(z.small).text_color(n.status === "abandoned" ? t.muted : t.foreground).child(n.line)))
         .when(n.done.length > 0, (el) => el.child(list("已完成", n.done, t.done)))
         .when(n.open.length > 0, (el) => el.child(list("遗留待决", n.open, t.ansi3)))
-        .when(Boolean(n.artifact), (el) => el.child(div().font_family(mono()).text_size(z.label).text_color(t.muted).child(`产物：${n.artifact}`)));
+        .when(n.artifacts.length > 0, (el) => el.child(div().font_family(mono()).text_size(z.label).text_color(t.muted).child(`产物：${n.artifacts.join("、")}`)));
       box.child(h_flex().gap(12).items_stretch().child(rail).child(content));
     });
     return box;

@@ -77,7 +77,7 @@ class TopicPortable(unittest.TestCase):
     def test_round_trip_recreates_only_drafts_remaps_dependencies_and_opens_backlog(self):
         done = self.task("历史结论", run="dev-history", started_at=1, finished_at=2,
                          summary_line="采用现有方案", summary_done="已经完成", summary_open="后续验证",
-                         artifact="/Users/previous/work/report.md")
+                         artifacts=["/Users/previous/work/report.md"])
         draft = self.task("继续讨论", detail="先核对结论")
         self.task("正在进行", run="dev-running", started_at=3)
         self.task("下一步", depends_on=[draft, f"{self.topic}:{draft}", done, "elsewhere:k1"])
@@ -126,7 +126,7 @@ class TopicPortable(unittest.TestCase):
         forbidden.write_text("DO_NOT_EXPORT_FILE_CONTENT")
         tid = self.task(
             run=run.name, session="DO_NOT_EXPORT_SESSION", context=[str(forbidden)],
-            artifact=str(forbidden), agent="DO_NOT_EXPORT_AGENT",
+            artifacts=[str(forbidden)], agent="DO_NOT_EXPORT_AGENT",
             request={"messages": "DO_NOT_EXPORT_REQUEST"}, consumed_request="DO_NOT_EXPORT_REQUEST",
             follows=["DO_NOT_EXPORT_FOLLOWS"], depends_on=["other:k1"],
             imported={"file": str(forbidden)}, paused_at=1, stopping_at=1, archived=1)
@@ -146,8 +146,8 @@ class TopicPortable(unittest.TestCase):
         self.assertFalse(any(path.name in ("control.json", "meta.json", "messages.json", "approvals.json")
                              for path in read_paths))
         payload = self.payload()
-        self.assertEqual(set(payload), {"version", "title", "exported_at", "excluded", "tasks", "asks",
-                                        "backlog", "notes_md"})
+        self.assertEqual(set(payload), {"version", "title", "purpose", "done_when", "exported_at", "excluded",
+                                        "tasks", "asks", "backlog", "notes_md"})
         self.assertEqual(payload["excluded"], ["code", "artifacts", "terminals", "spaces", "secrets"])
         task = payload["tasks"][0]
         self.assertEqual(set(task), {"id", "title", "kind", "detail", "depends_on", "status",

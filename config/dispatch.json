@@ -31,6 +31,7 @@
       },
       "next": [
         {"kind": "design", "why": "把调研结论变成可实施的方案"},
+        {"kind": "dev", "why": "方案已经清楚，直接开发"},
         {"kind": "report", "why": "向团队同步调研结论"},
         {"kind": "research", "why": "还有没查清的问题"}
       ]

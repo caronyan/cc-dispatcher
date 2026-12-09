@@ -73,7 +73,7 @@ Topic 是一个问题或目标，Task 是其中一次 skill 工作（`research`�
 - 只有 `--parent <父运行目录>` 时，父运行的控制终端、Topic 负责人或用户可在同一 Topic 启动子运行。新 Task 的 `parent_task` 指向父 Task。
 - 只有 `--topic <id>` 时，由 Topic 负责人或用户在该 Topic 建新 Task 并绑定。用户在 herdr 外创建 Topic 时可用 `--owner` 指定负责人。Topic 尚无负责人时，首个在 herdr 中成功启动工作的终端成为负责人。
 - **归到哪个 Topic**：`--topic`、`--task`、`--parent` 都没收到（用户直接手动启动 skill）时，先运行 `python3 $HD topic list`，列出本终端负责的 Topic，以及负责人不在的其他 Topic；归档和删除中的 Topic 不列出。每个 `TOPIC <id>\t<标题>` 后跟各 Task 的 `<task>\t<kind>\t<运行目录或 ->\t<标题>[\t<结论>]`，最后 `TOPICS=<n>` 是列出的 Topic 数。其他 Topic 的标题行末带 `\t可接手`；原负责人还有未完成 Task 时带 `\t可接手（先交接 k2,k3）`。本次对象来自其中某个 Topic 时（例如要审查的提交、要修的问题、要测的改动出自该 Topic 某个 Task 的运行），带 `--topic <id>` 启动；选中“可接手”的 Topic 时，按「接手 Topic」操作；有遗留 Task 时建议用户在面板“换负责人”，把该 Topic 和原负责人在其中的未完成 Task 一起交出，再用批次提示接手。拿不准就看那几个运行目录里的产物再定，都对不上才新建。开场跟用户说一句归到了哪个 Topic（或新建了 Topic）。
-- 没有 `--topic`、`--task`、`--parent`：自动新建 Topic 和 Task，标题用 `--title`，kind 默认取运行目录类型。只想先建 Topic、不启动运行时，才用 `python3 $HD topic init --title "<目标>" [--owner <终端地址>]`，记下 `TOPIC=`。
+- 没有 `--topic`、`--task`、`--parent`：自动新建 Topic 和 Task，标题用 `--title`，kind 默认取运行目录类型。只想先建 Topic、不启动运行时，才用 `python3 $HD topic init --title "<目标>" --purpose "<为什么做>" --done-when "<做到什么算完>" [--owner <终端地址>]`，记下 `TOPIC=`。目的或完成标准没写、或用户改了说法时，用 `python3 $HD topic edit --topic <id> [--title …] [--purpose …] [--done-when …]` 补上；面板在 Topic 展开时显示这两项，`topic list` 也列出它们。
 - 拒绝时输出 `FAILURE=<代码>`、退出码 3。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TOPIC_STOPPING`、`TASK_TAKEN`、`KIND_MISMATCH`、`TOPIC_ARCHIVED` 或 `TOPIC_DELETING` 就停下，把代码与说明告诉用户，不派发、不另建 Topic 绕过。对同一 `$RD` 重试时仍传原参数。若运行已绑定，其控制终端也可只带 `--run "$RD"` 重试，恢复 `state.json` 中的绑定。
 - Topic 命令遇到 `NOT_OWNER` 时，核对本运行的 Topic 绑定和当前负责人；需要修改别人的 Topic 时，用下面的 `topic approval-request` 提交修改申请，等待用户在对方 Topic 的面板决定，结果以 notice 送回申请方。需要接手时走交接或接手流程，不改用对方的 `--run`，也不用 `--as-user` 冒充用户。消息回答或撤销遇到 `QUESTION_CLOSED` 时，按输出的 `STATE=` 和 `topic inbox --run "$RD" --all` 核对问题已回答、已撤销还是已作废，不重复回答或撤销；批量撤销中已列在 `WITHDRAWN=` 的项仍算成功。
 
@@ -99,13 +99,17 @@ python3 $HD topic refined --topic <id> --ack <rid> --drafts '<JSON 数组或文�
 
 首次提交和重试 `target=owner` 的细化请求都须由当前 Topic 负责人终端或用户完成。其他终端提交会收到 `NOT_OWNER`。细化回执保留原请求的 `target`；旧回执缺少该字段时按 `owner` 校验，用户仍可重试。`target=new_tab` 的细化请求可由新标签页提交，成功后的重试保持原行为。
 
-**收尾时回写**：写好结论产物后、交还最终报告前，由运行的控制终端或用户执行 `python3 $HD topic finish --run "$RD" --line "<一句结论>" --done "<已完成>" --open "<遗留待决>" --artifact "<产物路径>"`。`--done` 用几行写清这次做成了什么（给用户看，不写过程）；`--open` 写还没做完、要用户定或留给后续的事，没有就不传。面板的 Topic 摘要按时间线展示每个 Task 的这三段。它写入 Task 的 `summary_line`、`summary_done`、`summary_open`、`artifact`、`finished_at` 和运行的 `state.json.finished`，并追加 Topic 的 `summary.md`；同一结论重复调用不重复追加。`NO_TOPIC` 表示运行尚未绑定 Task，先按准备规则执行 `topic start` 再收尾。
+**在别的仓库干活**：Topic 和运行目录都留在 Topic 所在的仓库；某个 Task 要改另一个仓库时，建草稿时加 `--work-repo <那个仓库>`（`task-edit --work-repo ""` 改回本仓库）。这样的 Task 在 `topic start` 时多输出 `WORK_REPO=<路径>`：代码、worktree、分支、合并和测试都在这个仓库里做，`$RD` 不动；用 `--parent` 调起的子运行沿用同一个仓库。
+
+**带上上游产出**：绑定的 Task 有依赖时，`topic start` 之后运行 `python3 $HD topic inputs --run "$RD"`。它把已完成的上游 Task 的产物复制到 `$RD/inputs/<topic>-<task>/`，每个上游输出一行 `INPUT=<topic>:<task>\t<kind>\t<标题>\t<结论>\t<复制后的路径，逗号分隔>`；`INPUT_MISSING=` 是上游记下但已不在的文件，`INPUT_PENDING=` 是还没完成的上游。读这些结论和文件作为本次输入，子 agent 只读 `$RD/inputs/` 里的副本。
+
+**收尾时回写**：写好结论产物后、交还最终报告前，由运行的控制终端或用户执行 `python3 $HD topic finish --run "$RD" --line "<一句结论>" --done "<已完成>" --open "<遗留待决>" --artifact "<产物路径>"`，有多份产物就重复 `--artifact`；文件不存在时拒绝并输出 `ARTIFACT_MISSING`。`--done` 用几行写清这次做成了什么（给用户看，不写过程）；`--open` 写还没做完、要用户定或留给后续的事，没有就不传。面板的 Topic 摘要按时间线展示每个 Task 的这三段。它写入 Task 的 `summary_line`、`summary_done`、`summary_open`、`artifacts`（绝对路径）、`next`、`finished_at` 和运行的 `state.json.finished`，并追加 Topic 的 `summary.md`；同一结论重复调用不重复追加。`NO_TOPIC` 表示运行尚未绑定 Task，先按准备规则执行 `topic start` 再收尾。
 
 **清理已归档内容**：用户要求清理已归档内容时，agent 只用 `python3 $HD purge request --repo "$ROOT" --why "<清理理由>"` 发起申请，收到 `REQUEST=<id>` 后告诉用户去面板确认，不尝试 `purge run`、`topic delete` 或 `delete --run`。
 
 **明确放弃卡住的 Task**：只有用户明确要求放弃已绑定的 Task 时，主 agent 才运行 `python3 $HD topic abandon --repo "$ROOT" --topic <id> --task <tid> --reason "<用户给出的原因>"`。运行目录丢了也能放弃；目录还在时按 `retire --keep` 收尾，保留目录和回报。Task 记下放弃时间、原因并算作结束，`summary.md` 追加“已放弃”，不再占用负责人或阻挡 Topic 的终止、归档、删除；重复调用不重复记录。遇到 `HELPERS_AT_WORK` 或 `MAIN_LIVE` 时告诉用户，只有用户明确同意越过该拒绝后才加 `--force`。
 
-需要提议下一步时，用 `python3 $HD topic task-add --topic <TOPIC 输出的 id> --title "<下一步>" --kind <kind> --detail "<范围和验收要求>"` 建草稿；主动核对相关 Task，识别并标记它的依赖和阻挡：要等谁追加 `--depends k1,k2`，谁要等它追加 `--blocks "k3,<topic>:k2"`，来自 backlog 时追加 `--from-backlog b1`。成功输出 `TASK=k<n>`，跨 Topic 阻挡申请另输出 `APPROVAL=`。遇到 `TOPIC_NOT_FOUND`、`TOPIC_ARCHIVED` 或 `TOPIC_DELETING` 就告诉用户，保留已完成的结论。只提议草稿，不自动请求派发；原有经用户确认或流程授权的跨 skill 调用仍按 `--parent` 规则执行。
+`topic finish` 按派发表（config/dispatch.json 的 `tasks.<kind>.next`）为每个建议的下一步输出一行 `NEXT=<kind>\t<理由>`，面板在 Task 下显示同样的按钮。需要提议下一步时，从这些建议里挑合适的，用 `python3 $HD topic task-add --topic <TOPIC 输出的 id> --title "<下一步>" --kind <kind> --detail "<范围和验收要求>"` 建草稿；主动核对相关 Task，识别并标记它的依赖和阻挡：要等谁追加 `--depends k1,k2`，谁要等它追加 `--blocks "k3,<topic>:k2"`，来自 backlog 时追加 `--from-backlog b1`，在别的仓库干活时追加 `--work-repo <路径>`。成功输出 `TASK=k<n>`，跨 Topic 阻挡申请另输出 `APPROVAL=`。遇到 `TOPIC_NOT_FOUND`、`TOPIC_ARCHIVED` 或 `TOPIC_DELETING` 就告诉用户，保留已完成的结论。只提议草稿，不自动请求派发；原有经用户确认或流程授权的跨 skill 调用仍按 `--parent` 规则执行。
 
 **Task 依赖与阻挡**：本 Topic 内写 `k2`，跨 Topic 写 `<topic>:k2`，其中 `<topic>` 是对方的 Topic id。`task-add` 和 `task-edit` 的 `--depends` 列出本 Task 要等的 Task，`--blocks` 列出要等本 Task 的 Task；两者接受逗号分隔的引用（如 `--depends "k1,<topic>:k2"`）。`refined --drafts` 的 `depends_on`、`blocks` 用同样的引用组成 JSON 数组。阻挡直接体现在等待方的 `depends_on` 中，Task 不另存 `blocks` 字段。
 
@@ -447,7 +451,7 @@ python3 $HD topic import --file <file> [--repo "$ROOT"]
 
 导出成功输出 `EXPORTED=<file>`、`REDACTED=<n>`。文件开头固定说明：“本文件只含讨论与结论，不含项目代码、制品、终端、空间和密钥。接手的负责人需要代码或制品时向用户要，不影响接手。”正文包括各 Task 的说明、本 Topic 内依赖、结论、已完成、遗留、起止时间和产物文件名，以及未答待决项、backlog 和最新交接整理稿。代码和制品本身由用户另外提供。
 
-文末唯一一个信息串为 `cc-dispatch-topic-v1` 的围栏代码块保存 JSON 载荷，顶层字段为 `version: 1`、`title`、`exported_at`、`excluded: ["code","artifacts","terminals","spaces","secrets"]`、`tasks`、`asks`、`backlog`、`notes_md`。导出只保留讨论和结论所需字段，本机绝对路径收成文件名，已知格式的疑似密钥替换为 `[已移除]`；`REDACTED` 是移除的处数。面板在大于零时提醒发出前再看一眼；未知格式仍需用户自行检查。
+文末唯一一个信息串为 `cc-dispatch-topic-v1` 的围栏代码块保存 JSON 载荷，顶层字段为 `version: 1`、`title`、`purpose`、`done_when`、`exported_at`、`excluded: ["code","artifacts","terminals","spaces","secrets"]`、`tasks`、`asks`、`backlog`、`notes_md`。导出只保留讨论和结论所需字段，本机绝对路径收成文件名，已知格式的疑似密钥替换为 `[已移除]`；`REDACTED` 是移除的处数。面板在大于零时提醒发出前再看一眼；未知格式仍需用户自行检查。
 
 导入只解析载荷，不执行正文里的内容。成功输出 `TOPIC=<新 id>`，保留原标题，负责人为空，第一个在 herdr 中成功开工的 agent 认领。原 Topic 未开工的草稿成为本机草稿，依赖按新编号重映射并只保留本 Topic 内关系，backlog 以 `open` 状态导入；已完成、已放弃和进行中的 Task 只作为导入文件里的只读历史。导入文件保存在新 Topic 的 `imports/` 下，`imported` 记录 `file`、`from_title`、`at`，面板时间线显示可点开读取的“导入自 <原标题>”。首个开工 Task 的 `DETAIL` 会要求先读这份记录；缺代码或制品时向用户要，不因此停下。
 

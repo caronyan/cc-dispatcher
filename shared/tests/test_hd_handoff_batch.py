@@ -32,7 +32,7 @@ class HandoffBatch(unittest.TestCase):
 
     def assert_unlocked(self, repo):
         self.assertEqual(repo, self.w.repo)
-        self.assertFalse(any(lock["depth"] for lock in self.hd._TOPIC_LOCKS.values()))
+        self.assertFalse(any(lock["depth"] for lock in self.hd.store._LOCKS.values()))
 
     def invoke(self, *args, code=0, terminal="t1"):
         output = io.StringIO()

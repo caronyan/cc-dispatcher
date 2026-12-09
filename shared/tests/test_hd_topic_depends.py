@@ -89,9 +89,14 @@ class TopicDepends(unittest.TestCase):
         run.mkdir()
         return run
 
+    def artifact(self, name):
+        path = self.w.root / name
+        path.write_text(name)
+        return str(path.resolve())
+
     def finish(self, run=None, line="Ready", artifact="result.md"):
         return self.command("finish", "--run", run or self.w.run_dir, "--line", line,
-                            "--artifact", artifact)
+                            "--artifact", self.artifact(artifact))
 
     def mailbox_path(self, topic, suffix=".json"):
         return self.hd.MSG_DIR(self.w.repo) / f"{topic}{suffix}"
@@ -472,7 +477,7 @@ class TopicDepends(unittest.TestCase):
         self.start()
         with mock.patch.object(self.hd, "flush_outbox", return_value=0):
             self.invoke("topic", "finish", "--run", self.w.run_dir, "--line", "API ready",
-                        "--artifact", "api.md")
+                        "--artifact", self.artifact("api.md"))
         events = self.events()
         self.assertEqual({e["to"]: e["reason"] for e in events},
                          {self.a: "depends,follow", follower: "follow"})
@@ -484,7 +489,7 @@ class TopicDepends(unittest.TestCase):
         for topic in (self.a, follower):
             notice, = self.messages(topic)
             self.assertEqual((notice["kind"], notice["refs"], notice["from"]["task"]),
-                             ("notice", ["api.md"], self.kb))
+                             ("notice", [self.artifact("api.md")], self.kb))
             for text in ("Second", "Producer", self.kb, "API ready", "api.md", "\u5df2\u5b8c\u6210"):
                 self.assertIn(text, notice["text"])
         self.finish(line="Updated conclusion", artifact="updated.md")
@@ -498,7 +503,7 @@ class TopicDepends(unittest.TestCase):
         with mock.patch.object(self.hd, "flush_outbox", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 self.invoke("topic", "finish", "--run", self.w.run_dir,
-                            "--line", "Durable", "--artifact", "durable.md")
+                            "--line", "Durable", "--artifact", self.artifact("durable.md"))
         self.assertEqual(self.state()["state"], "done")
         self.assertEqual(self.messages(), [])
         event, = self.events()
