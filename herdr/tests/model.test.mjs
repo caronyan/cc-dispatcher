@@ -216,7 +216,7 @@ test("Task abandonment controls and confirmation follow the command contract", a
     const proxy = new Proxy(target, {
       get: (value, key) => key in value ? value[key] : (...args) => {
         if (key === "id" || key === "tooltip" || key === "on_click") value.attrs[key] = args[0];
-        if (key === "child") value.nodes.push(args[0]);
+        if (["child", "trigger", "content"].includes(key)) value.nodes.push(args[0]);
         if (key === "children") value.nodes.push(...args[0]);
         if (key === "when" && args[0]) args[1](proxy);
         return proxy;
@@ -235,7 +235,7 @@ test("Task abandonment controls and confirmation follow the command contract", a
     ...model, ...bgModule, ...statsModule, View: class {}, h_flex: node, v_flex: node, div: node, svg: node, image: node,
     settings: () => ({}), agents: () => [], blockProps: () => ({ role: "abandon" }),
     Textarea: { new: node },
-    ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
+    Popover: { new: () => node() }, ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
     TextareaState: { new: () => ({ text: "", value() { return this.text; }, on() {} }) },
     topicCmd: async (_files, hd, args) => { calls.push({ hd, args: Array.from(args) }); return response; },
   });

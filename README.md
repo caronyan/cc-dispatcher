@@ -124,7 +124,7 @@ python3 shared/scripts/hd_dispatch.py tidy run --run <RD> --plan <PLAN>
 
 ## 删除已归档 Topic
 
-列表底部“已归档 N 个”旁在 N 大于 0 时显示“全部删除”，用于清理面板归档列表里的全部 Topic，包含没有 `topic.json` 的历史运行。单个 Topic 的“删除”和“全部删除”共用同一套预览、确认与删除实现。用户确认后删除这些 Topic 的全部内容：
+列表底部“已归档 N 个”旁在 N 大于 0 时显示“全部删除”，用于清理面板归档列表里的全部 Topic，包含没有 `topic.json` 的历史运行。标题栏右侧的 Topic 列表列出全部空间的 Topic，每行可删除：已归档的直接进入删除确认，已结束未归档的先归档再进入确认，还有在跑或待处理 Task 的不能删。单个 Topic 的“删除”和“全部删除”共用同一套预览、确认与删除实现。用户确认后删除这些 Topic 的全部内容：
 
 - Topic 与运行目录，包括任务文件、回报、进度笔记、运行内交接包；同时清理子 agent 终端、`$CC_HD_HOME` 下对应的回报与临时目录、快照 ref、面板缓存和复盘台账条目。
 - 各运行登记且位于仓库旁 `.cc-dispatch-wt/<repo>/` 下的 worktree、空的 worktree 根目录、`cc/<run>/*` 及运行状态中记录的分支。清理范围以运行自己的 worktree 为准，主仓库和 `state.target.path` 指向的目标目录保留。
@@ -151,7 +151,7 @@ agent 只能运行 `python3 shared/scripts/hd_dispatch.py purge request --repo <
 
 在本机空间里，打开 Topic 摘要，点顶部“导出 Topic”，选位置保存为 `<标题>-topic.md`。文件包含讨论、Task 结论、遗留问题、未答待决项、backlog 和最新整理稿；不含项目代码、制品本身、终端、空间和密钥。本机绝对路径会收成文件名，已知格式的疑似密钥会移除；面板提示移除处数，发出前可以再看一眼。
 
-另一台电脑上，点“新建 Topic”旁的“导入 Topic”，选择 `-topic.md` 文件。面板新建同名 Topic，导入未开工的草稿和 backlog；已完成、已放弃和进行中的 Task 留在导入文件里作为只读历史。时间线显示“导入自 <原标题>”，点开可读原记录；第一个开工的 agent 成为负责人，先读完记录，需要代码或制品时向你要，不因此停下。
+另一台电脑上，在标题栏“⋯”菜单里点“导入 Topic”，选择 `-topic.md` 文件。面板新建同名 Topic，导入未开工的草稿和 backlog；已完成、已放弃和进行中的 Task 留在导入文件里作为只读历史。时间线显示“导入自 <原标题>”，点开可读原记录；第一个开工的 agent 成为负责人，先读完记录，需要代码或制品时向你要，不因此停下。
 
 命令行也可由用户运行 `hd_dispatch.py topic export --topic <id> --out <file> [--repo <ROOT>]`（输出 `EXPORTED=`、`REDACTED=`）和 `hd_dispatch.py topic import --file <file> [--repo <ROOT>]`（输出新 `TOPIC=`）。版本、JSON 或引用无效时返回 `FAILURE=IMPORT_INVALID`，不留下新 Topic 目录。文件格式见 [shared/herdr.md](shared/herdr.md)「导出导入 Topic」。
 

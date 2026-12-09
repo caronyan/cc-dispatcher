@@ -151,6 +151,8 @@ python3 $HD tidy run --run $RD --plan <PLAN>
 归档要求所有已绑定 Task 完成或其运行已终止，且没有未回答待决项，草稿不挡归档。
 归档撤销未确认请求并同步运行的 `archived` 标记，归档列表可查看和取消归档。
 “已归档 N 个”旁在 N 大于 0 时显示“全部删除”，包含列表中没有 `topic.json` 的历史运行；
+标题栏右侧的 Topic 列表列出全部空间的 Topic，点一行打开它，每行可删除：已归档的直接进入删除确认，
+已结束未归档的先归档再确认，还有在跑或待处理 Task 的不能删。
 单个“删除”和“全部删除”共用同一套预览、确认与删除实现。
 
 删除清理 Topic 与运行目录、子 agent 终端、`$CC_HD_HOME` 下对应的回报和临时文件、
@@ -178,7 +180,7 @@ agent 只能运行 `python3 $HD purge request --repo <仓库路径> --why "<清�
 
 ## 导出导入 Topic
 
-本机空间的“新建 Topic”旁有“导入 Topic”，Topic 摘要顶部有“导出 Topic”。
+标题栏“⋯”菜单里有“新建 Topic”，本机空间还有“导入 Topic”，Topic 摘要顶部有“导出 Topic”。
 导出时选位置，默认文件名为 `<标题>-topic.md`，面板调用
 `topic export --topic <id> --out <file>`，从 `EXPORTED=` 读文件路径、从 `REDACTED=` 读移除数。
 文件包含讨论、结论、未答待决项、backlog 与整理稿，不含项目代码、制品、终端、空间和密钥；

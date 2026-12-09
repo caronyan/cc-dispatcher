@@ -36,7 +36,7 @@ function harness(kind) {
   const context = vm.createContext({
     ...model, ...loader, ...bg, ...stats, View: class {},
     div: node, h_flex: node, v_flex: node, svg: node, image: node,
-    ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
+    Popover: { new: () => node() }, ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
     settings: () => ({}), theme: () => ({}), blockProps: () => ({ role: "panel" }),
     spaces: () => [{ id: "space", active: true, folder: "/r" }],
     focused: () => ({ space: "space", cwd: folder }),
