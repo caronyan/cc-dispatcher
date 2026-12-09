@@ -949,16 +949,29 @@ export default class Dispatch extends View {
     });
   }
 
-  // The title bar's Topic list: every Topic this panel knows, this space's first; each row opens its Topic
-  // (or its space) and deletes it through the purge confirmation, archiving it first when it has ended.
+  // The space a Topic belongs to: the one that started it, else the one opened on its repository.
+  topicSpace(topic) {
+    const all = spaces() ?? [];
+    return all.find((s) => s.id === topic.owner?.space) ?? all.find((s) => s.folder === topicRepo(topic)) ?? null;
+  }
+
+  // The title bar's Topic list: every Topic this panel knows, grouped by space (this space first, then the
+  // space with the latest activity), newest activity first in each group. A row opens its Topic (or its
+  // space); delete goes through the purge confirmation, archiving an ended Topic first.
   renderTopicList(t) {
-    const { mine } = this.spaceSplit, { running, paused, ended, archived } = this.topicOrder;
-    const here = [...running, ...paused, ...ended, ...archived];
-    const rest = this.topics.filter((topic) => !mine.includes(topic));
-    const ownerSpaces = new Map((spaces() ?? []).map((s) => [s.id, s]));
-    const spaceOf = (topic) => ownerSpaces.get(topic.owner?.space) ?? null;
+    const { mine } = this.spaceSplit, shown = (spaces() ?? []).find((s) => s.active) ?? null;
+    const newest = (list) => [...list].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || String(b.id).localeCompare(String(a.id)));
+    const groups = new Map();
+    for (const topic of this.topics.filter((x) => !mine.includes(x))) {
+      const space = this.topicSpace(topic), key = space?.id ?? `repo:${topicRepo(topic)}`;
+      if (!groups.has(key)) groups.set(key, { name: space?.name || baseName(topicRepo(topic)), topics: [] });
+      groups.get(key).topics.push(topic);
+    }
+    const others = [...groups.values()].map((g) => ({ ...g, topics: newest(g.topics) }))
+      .sort((a, b) => (b.topics[0].updatedAt ?? 0) - (a.topics[0].updatedAt ?? 0));
+    const all = [...(mine.length ? [{ name: shown?.name || baseName(this.repo ?? "") || "当前空间", topics: newest(mine), here: true }] : []), ...others];
     const close = (cx) => { this.headerMenu = null; cx.notify(); };
-    const row = (topic, where) => {
+    const row = (topic, here) => {
       const key = topicKey(topic), pending = this.pendingOf(topic) || topic.deleting;
       const waiting = topic.approvals?.open.length > 0 || topic.tasks.some((task) => taskGroup(task, topic) === "you");
       const state = waiting ? "blocked" : this.topicRunning(topic) ? "working" : this.topicActive(topic) ? "review" : "done";
@@ -967,12 +980,12 @@ export default class Dispatch extends View {
         : canDelete ? "归档后删除 Topic、运行、代码与相关 session" : "还有在跑或待处理的 Task，先停止或处理完才能删除";
       return h_flex().id(`list-${key}`).h(32).flex_none().pl(8).pr(4).gap(7).items_center().rounded(6).cursor_pointer()
         .hover((s) => s.bg(t.hover))
-        .on_click((_e, cx) => { close(cx); this.openListed(topic, where, cx); })
+        .on_click((_e, cx) => { close(cx); this.openListed(topic, here, cx); })
         .child(dot(t, state, topic.pausedAt ? { state: "paused" } : null))
         .child(div().flex_1().min_w(0).truncate().tooltip(String(topic.title)).text_size(S().body)
           .text_color(topic.archived ? t.muted : t.foreground).child(topic.title))
-        .when(Boolean(where), (el) => el.child(div().flex_none().max_w(110).truncate().tooltip(String(where)).text_size(S().label).text_color(t.muted).child(where)))
-        .when(topic.archived, (el) => el.child(div().flex_none().text_size(S().label).text_color(t.muted).child("已归档")))
+        .when(Boolean(topic.archived), (el) => el.child(div().flex_none().text_size(S().label).text_color(t.muted).child("已归档")))
+        .when(Boolean(topic.updatedAt), (el) => el.child(div().flex_none().text_size(S().label).text_color(t.muted).child(ago(topic.updatedAt))))
         .child(h_flex().id(`list-delete-${key}`).size(24).flex_none().justify_center().items_center().rounded(6).tooltip(tip)
           .on_mouse_down("left", stop)
           .when(canDelete, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => {
@@ -980,17 +993,15 @@ export default class Dispatch extends View {
           }))
           .child(pending ? icon("ring", 12, t.muted).spin(900) : icon("trash", 12, canDelete ? t.ansi1 : t.muted)));
     };
-    const label = (text) => div().flex_none().px(8).pt(6).pb(2).text_size(S().label).text_color(t.muted).child(text);
-    const list = v_flex().id("topic-list").w(340).max_h(460).overflow_y_scroll().p(4).gap(1)
+    const list = v_flex().id("topic-list").w(360).max_h(460).overflow_y_scroll().p(4).gap(1)
       .bg(t.background).border_1().border_color(t.border).rounded(8).shadow_lg();
-    if (!here.length && !rest.length) list.child(div().px(8).py(8).text_size(S().small).text_color(t.muted).child("还没有 Topic"));
-    if (here.length && rest.length) list.child(label("当前空间"));
-    list.children(here.map((topic) => row(topic, null)));
-    if (rest.length) {
-      list.child(label("其他空间"));
-      list.children(rest.map((topic) => row(topic, spaceOf(topic)?.name || baseName(topicRepo(topic)))));
-    }
-    const count = here.filter((topic) => !topic.archived).length;
+    if (!all.length) list.child(div().px(8).py(8).text_size(S().small).text_color(t.muted).child("还没有 Topic"));
+    all.forEach((g, i) => {
+      list.child(div().flex_none().px(8).pt(i ? 8 : 4).pb(2).truncate().tooltip(String(g.name)).text_size(S().label).text_color(t.muted)
+        .child(g.here ? `${g.name} · 当前空间` : g.name));
+      list.children(g.topics.map((topic) => row(topic, Boolean(g.here))));
+    });
+    const count = mine.filter((topic) => !topic.archived).length;
     return Popover.new("topics-popover").anchor("top_right")
       .open(this.headerMenu === "topics").on_open_change((open, cx) => { this.headerMenu = open ? "topics" : null; cx.notify(); })
       .trigger(h_flex().id("topics-button").h(26).px(8).gap(5).flex_none().items_center().rounded(6).cursor_pointer()
@@ -1000,10 +1011,10 @@ export default class Dispatch extends View {
       .content(list);
   }
 
-  openListed(topic, where, cx) {
-    if (where) {
-      const id = topic.owner?.space;
-      if (id && (spaces() ?? []).some((s) => s.id === id)) run("space.select", { id });
+  openListed(topic, here, cx) {
+    if (!here) {
+      const space = this.topicSpace(topic);
+      if (space) run("space.select", { id: space.id });
       return;
     }
     if (topic.archived) this.showArchived = true;

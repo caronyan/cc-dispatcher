@@ -756,6 +756,21 @@ test("the title bar Topic list opens a Topic and deletes archived, ended and onl
   assert.equal(panel.jump.key, `topic:${model.topicKey(ended)}`);
 });
 
+test("the title bar Topic list groups by space, this space first, newest activity first in each group", () => {
+  const h = harness(), panel = h.panel();
+  panel.context = () => panel.ctx;
+  panel.renderTopics = node; panel.renderFooter = node;
+  const at = (title, id, updatedAt, dir) => ({ ...topicOf({}, { title }), id, updatedAt, dir, owner: dir.startsWith("/r/") ? owner : null });
+  const old = at("旧的", "A", 100, "/r/.cc-dispatch/topics/A"), fresh = at("新的", "B", 300, "/r/.cc-dispatch/topics/B");
+  const far = at("别处旧", "C", 50, "/x/.cc-dispatch/topics/C"), near = at("别处新", "D", 500, "/x/.cc-dispatch/topics/D");
+  const other = at("另一处", "E", 200, "/y/.cc-dispatch/topics/E");
+  panel.topics = [old, fresh, far, near, other];
+  panel.spaceSplit = { mine: [old, fresh], others: [] }; panel.topicOrder = model.orderTopics([old, fresh]);
+  const words = texts(byId(panel.render(h.cx), "topic-list")).filter((w) => !/前$|^刚刚$/.test(w));
+  assert.deepEqual(words.filter((w) => !w.includes("当前空间")),
+    ["新的", "旧的", "x", "别处新", "别处旧", "y", "另一处"]);
+});
+
 test("Topic wording uses 负责人 and retains 主 agent for run-level handover", async () => {
   for (const [start, end] of [
     ["  renderForm(", "  renderTakeoverAgents("], ["  moveDiscussion(", "  stepsFor("],
