@@ -142,8 +142,8 @@ class PurgeCommands(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual(self.tree(), before)
         self.assertEqual(self.git("show-ref"), refs)
-        self.assertEqual(set(first), {"plan", "repos", "topics", "runs", "worktrees", "folders", "branches",
-                                     "sessions", "temp", "batches", "blocked"})
+        self.assertEqual(set(first), {"plan", "repos", "topics", "runs", "worktrees", "folders", "branches", "tabs",
+                                     "spaces", "kept_windows", "sessions", "temp", "batches", "blocked"})
         self.assertEqual({row["run"] for row in first["runs"]}, {run.name, implicit.name})
         self.assertEqual(first["worktrees"], [str(wt)])
         self.assertEqual(first["branches"], [{"repo": str(self.w.repo), "branch": "cc/x/T1", "merged": False}])
@@ -362,6 +362,52 @@ class PurgeCommands(unittest.TestCase):
         self.assertFalse(self.hd.topic_dir(self.w.repo, "old").exists())
         self.assertEqual(self.git("branch", "--list", "cc/x/*").split(), ["+", "cc/x/held"])
         self.assertNotIn(str(unrecorded), self.git("worktree", "list"))
+
+    def test_the_topics_own_tabs_and_spaces_close_and_anything_shared_or_busy_stays_open(self):
+        def term(address, status="idle"):
+            return {address: {"address": address, "status": status, "app": "claude-code", "argv": ["claude"],
+                              "cwd": str(self.w.repo)}}
+        for address, status in (("t-own", "idle"), ("t-task", "done"), ("t-shared", "idle"), ("t-busy", "working"),
+                                ("t-mixed", "idle"), ("t-other", "idle"), ("t-live", "idle")):
+            self.w.set_terminals(term(address, status))
+        data = self.topic("old", owner={"terminal": "t-own", "agent": "claude", "session": "s-own", "space": "s-old"})
+        for key, terminal in (("k1", "t-task"), ("k2", "t-shared"), ("k3", "t-busy"), ("k4", "t-mixed")):
+            data["tasks"][key] = {"title": key, "finished_at": 1, "agent": "claude", "session": f"s-{key}",
+                                  "terminal": terminal}
+        self.write(self.hd.topic_dir(self.w.repo, "old") / "topic.json", data)
+        self.topic("live", archived=None, owner={"terminal": "t-shared", "agent": "claude", "session": "s-live",
+                                                  "space": "s-kept"})
+        tab = lambda tid, *terminals: {"id": tid, "name": tid, "terminals": [{"terminal": t} for t in terminals]}
+        layout = {"spaces": [
+            {"id": "s-old", "name": "old", "machine": None, "tabs": [tab("tab-own", "t-own")]},
+            {"id": "s-main", "name": "main", "machine": None, "tabs": [
+                tab("tab-task", "t-task"), tab("tab-busy", "t-busy"), tab("tab-mixed", "t-mixed", "t-other")]},
+            {"id": "s-kept", "name": "kept", "machine": None, "tabs": [tab("tab-shared", "t-shared")]},
+            {"id": "s-far", "name": "far", "machine": "vps", "tabs": [tab("tab-far", "t-own")]}]}
+        herdr = self.w.root / "herdr.json"
+        self.write(herdr, layout)
+        plan = self.plan("--topic", "old")
+        self.assertEqual([space["id"] for space in plan["spaces"]], ["s-old"])
+        self.assertEqual([item["id"] for item in plan["tabs"]], ["tab-task"])
+        kept = {item["where"]: item["reason"] for item in plan["kept_windows"]}
+        self.assertEqual(kept, {"main / tab-busy": "终端 t-busy 还在工作",
+                                "main / tab-mixed": "标签页里还有别的终端 t-other",
+                                "kept / tab-shared": "终端 t-shared 还被Topic「Topic live」 用着"})
+        self.assertIn("s-own", {item["id"] for item in plan["sessions"]["delete"]})
+        self.assertIn("s-k1", {item["id"] for item in plan["sessions"]["delete"]})
+        self.assertNotIn("s-k3", {item["id"] for item in plan["sessions"]["delete"]})
+        output = self.execute(plan, "--topic", "old")
+        self.assertIn("SPACES=1", output)
+        self.assertIn("TABS=1", output)
+        after = json.loads(herdr.read_text())
+        self.assertEqual(after["done"], [["space.close", {"id": "s-old", "confirmed": True}],
+                                         ["tab.close", {"id": "tab-task", "confirmed": True}]])
+        self.assertEqual([space["id"] for space in after["spaces"]], ["s-main", "s-kept", "s-far"])
+        herdr.unlink()
+        self.topic("again", owner={"terminal": "t-live", "agent": "claude", "session": "s-again"})
+        plan = self.plan("--topic", "again")
+        self.assertEqual(plan["kept_windows"], [{"where": "全部", "reason": "读不到窗口里的空间和标签页"}])
+        self.assertEqual(plan["blocked"], [])
 
     def test_paths_and_branches_another_run_still_names_block_the_deletion(self):
         root = self.w.repo.parent / ".cc-dispatch-wt" / self.w.repo.name

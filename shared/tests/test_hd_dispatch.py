@@ -34,6 +34,9 @@ class Env:
         hc = self.bin / "hc"
         hc.write_text(f"#!/bin/sh\nexec {sys.executable} {HERE / 'fake_hc.py'} \"$@\"\n")
         hc.chmod(0o755)
+        app = self.bin / "herdr-app"
+        app.write_text(f"#!/bin/sh\nexec {sys.executable} {HERE / 'fake_herdr_app.py'} \"$@\"\n")
+        app.chmod(0o755)
         codex = self.bin / "codex"
         codex.write_text("#!/bin/sh\nexit 0\n")
         codex.chmod(0o755)
@@ -51,7 +54,7 @@ class Env:
                                        "argv": ["claude"], "labels": {"herdr.space": "s1"}}})
 
     def env(self, **extra):
-        e = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", FAKE_HC=str(self.state),
+        e = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", FAKE_HC=str(self.state), FAKE_HERDR=str(self.root / "herdr.json"),
                  CC_HD_HOME=str(self.home), HC_TERMINAL_ID="t1", CODEX_HOME=str(self.root / "nocodex"),
                  HOME=str(self.root / "user"), CLAUDE_CONFIG_DIR=str(self.root / "claude"),
                  CC_HD_RETRY_DELAYS="0", CC_HD_NET="up",

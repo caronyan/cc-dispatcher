@@ -212,6 +212,9 @@ test("preview shows resources, unmerged branches, retained main sessions and blo
   const h = harness(), panel = h.panel();
   h.respond(({ args }) => args[2] === "plan" ? { code: 0, stdout: JSON.stringify(plan({
     runs: [{ repo: "/one", run: "dev-one", topic: "A" }], worktrees: ["/wt/task"], folders: ["/wt/one"],
+    spaces: [{ id: "s1", name: "old-space", tabs: ["old-space / 1", "old-space / 2"], terminals: ["t1", "t2"] }],
+    tabs: [{ id: "tab1", space: "s2", where: "main / 3", terminals: ["t3"] }],
+    kept_windows: [{ where: "main / 4", reason: "终端 t4 还在工作" }],
     branches: [{ repo: "/one", branch: "cc/unmerged", merged: false }, { repo: "/one", branch: "cc/merged", merged: true }],
     sessions: { delete: [{ agent: "codex", id: "helper-id", role: "helper", files: ["/sessions/h"] },
       { agent: "claude", id: "main-id", role: "main", files: [] }],
@@ -219,7 +222,8 @@ test("preview shows resources, unmerged branches, retained main sessions and blo
     blocked: ["HELPERS_AT_WORK：a 还在工作"],
   })) } : null);
   const d = await openSingle(h, panel, panel.topics[0]), root = d.root(), text = texts(root).join("\n");
-  for (const word of ["归档 A", "1 个 Topic、1 个运行、1 个 worktree", "/wt/task", "工作文件夹（整个删除）：/wt/one", "cc/unmerged", "cc/merged",
+  for (const word of ["归档 A", "1 个 Topic、1 个运行、1 个 worktree", "/wt/task", "工作文件夹（整个删除）：/wt/one",
+    "关闭空间：old-space（2 个标签页）", "关闭标签页：main / 3", "保留的空间和标签页（1 个）", "main / 4：终端 t4 还在工作", "cc/unmerged", "cc/merged",
     "子 agent 1 个、主 agent 1 个", "shared-main", "也在未归档 Topic", "HELPERS_AT_WORK"]) assert.ok(text.includes(word), word);
   assert.equal(byId(root, "purge-unmerged-0").attrs.border_color, "#ff0000");
   assert.equal(byId(root, "go").attrs.on_click, undefined);
@@ -267,9 +271,9 @@ test("confirmation uses its preview ID and shares pending locks with panel, othe
   assert.equal(argsOf(h, "plan").length, 2, "a stale refresh callback cannot replace a plan while deleting");
   assert.deepEqual(argsOf(h, "run")[0].args.slice(1),
     ["purge", "run", "--plan", "1111111111111111", "--repo", "/one", "--topic", "A"]);
-  finish({ code: 0, stdout: "DELETED_TOPICS=1\nDELETED_RUNS=2\nWORKTREES=1\nBRANCHES=1\nSESSIONS=2" });
+  finish({ code: 0, stdout: "DELETED_TOPICS=1\nDELETED_RUNS=2\nWORKTREES=1\nBRANCHES=1\nSESSIONS=2\nSPACES=1\nTABS=2" });
   await h.drain();
-  assert.match(texts(d.root()).join("\n"), /成功 7 项/);
+  assert.match(texts(d.root()).join("\n"), /成功 10 项.*空间 1、标签页 2/);
   assert.ok(panel.pendingOf(target).doneAt != null);
   h.setData(snapshot([]));
   remote.refresh(h.cx); await h.drain();
