@@ -1,0 +1,19 @@
+{
+  "type": "object",
+  "required": ["issues"],
+  "properties": {
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "where", "problem", "suggestion"],
+        "properties": {
+          "kind": {"enum": ["unclear", "missing", "conclusion", "diagram", "verbose"]},
+          "where": {"type": "string"},
+          "problem": {"type": "string"},
+          "suggestion": {"type": "string"}
+        }
+      }
+    }
+  }
+}

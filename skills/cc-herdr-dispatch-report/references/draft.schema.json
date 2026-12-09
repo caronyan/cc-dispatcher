@@ -1,0 +1,8 @@
+{
+  "type": "object",
+  "required": ["files", "todo"],
+  "properties": {
+    "files": {"type": "array", "items": {"type": "string"}, "description": "写出的文件路径：report.html，或 report.md 和 diagram-<n>.svg"},
+    "todo": {"type": "array", "items": {"type": "string"}, "description": "标成“待补”的内容和缺什么"}
+  }
+}

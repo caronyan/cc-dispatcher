@@ -1372,7 +1372,10 @@ test("Tasks follow the timeline: by start, drafts last; a finished Task suggests
   const next = nextDraft(research, "review", ["/repo/plan.md", "/repo/notes.md"]);
   assert.equal(next.kind, "review");
   assert.match(next.title, /审查：k1/);
-  assert.match(next.detail, /^输入：\/repo\/plan\.md、\/repo\/notes\.md\n接 k1（research）「k1」，结论：方案定了\n审查这份方案。$/);
+  assert.match(next.detail, /^输入：\/repo\/plan\.md、\/repo\/notes\.md\n接 k1（research）「k1」，结论：方案定了\n审查这份调研结论。$/);
+  assert.match(nextDraft({ ...research, kind: "design" }, "review").detail, /审查这份方案。$/);
+  assert.match(nextDraft(research, "design").detail, /根据输入出方案。$/);
+  assert.match(nextDraft(dev, "report").title, /^汇报：/);
 });
 
 

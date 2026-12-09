@@ -188,7 +188,12 @@ class Sweep(RunFixture):
         self.assertEqual(self.plan()["tidy"], [])
         state = self.hd.read_json(self.w.run_dir / "state.json", {})
         self.hd.write_json(self.w.run_dir / "state.json", {**state, "finished": int(time.time())})
-        self.assertEqual(self.plan()["tidy"], [{"run": str(self.w.run_dir), "untidied": 1}])
+        self.assertEqual(self.plan()["tidy"], [])  # still working: nothing tidy would take yet
+        with mock.patch.object(self.hd, "observe", return_value={"state": "live", "status": "done", "turn": 1}):
+            self.assertEqual(self.plan()["tidy"], [{"run": str(self.w.run_dir), "untidied": 1}])
+            self.hd.write_json(self.w.run_dir / "state.json",
+                               {**state, "finished": int(time.time()), "tasks": {"a": {"status": "in_progress"}}})
+            self.assertEqual(self.plan()["tidy"], [])  # its only helper is held by an unmerged card
 
 
 class Prompts(RunFixture):

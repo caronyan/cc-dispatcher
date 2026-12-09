@@ -398,6 +398,7 @@ class TidyCommands(unittest.TestCase):
         output = self.execute(run)
         self.assertNotIn("FAILED=", output)
         self.assertFalse(wt.exists())
+        self.assertFalse(wt.parent.exists())  # the folder it leaves empty goes too
         listed = subprocess.run(["git", "-C", str(nested), "branch", "--list", "cc/x/inner"],
                                 capture_output=True, text=True).stdout
         self.assertFalse(listed.strip())

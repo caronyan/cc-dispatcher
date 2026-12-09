@@ -1,8 +1,8 @@
 ---
 name: cc-herdr-dispatch-review
-description: "herdr 内的方案/代码审查：Claude 与 Codex 子 agent（旁路再加一个不同模型的审查者）交叉审查，再由子 agent 找反例并用测试复现，Claude 分诊补强。只在 herdr 终端里（HC_TERMINAL_ID 有值），且用户点名用 cc-herdr-dispatch-review、面板投递请求，或主 agent 按 herdr.md「提议后调用」提议审查并得到用户确认时调用；未经用户确认不要调用"
+description: "herdr 内的方案/代码审查：Claude 与 Codex 子 agent（旁路再加一个不同模型的审查者）交叉审查，再由子 agent 找反例并用测试复现，Claude 分诊补强。只在 herdr 终端里（HC_TERMINAL_ID 有值），且用户点名用 cc-herdr-dispatch-review、面板投递请求，或主 agent 按 herdr.md「下一步与确认点」开工时调用"
 user-invocable: true
-argument-hint: "[方案文件路径 | diff/分支/PR | 审查主题] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--no-fix]"
+argument-hint: "[方案文件路径 | diff/分支/PR | 审查主题] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved "<用户的批准>"] [--no-fix]"
 ---
 
 ## 角色
@@ -36,7 +36,7 @@ agents/            hd_dispatch.py 的调用记录（reviewer、reviewer-gemini�
 
 如果 $ARGUMENTS 指向一个已有的 `.cc-dispatch/review-*` 目录，或用户要你续上、接手之前没做完或中断的运行（"接着上次的""续上""接手"，没给路径也算），这是续跑：先按 shared/herdr.md 的"接手运行"找到运行（没给路径时 `runs` 列出来问用户）并 `takeover`，向用户复述现状、等确认；再按 [references/codex-failures.md](references/codex-failures.md) 的"续跑与恢复"处理。
 
-建好 `$RD` 并按上文排除 `.cc-dispatch/` 后，运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；选中“可接手”的 Topic 时，先按「接手 Topic」运行 `topic takeover`；没有 `--task` 时加 `--title "<本次问题>"`。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TASK_TAKEN` 或 `KIND_MISMATCH` 就停下告诉用户，不继续启动；其余拒绝及绑定输出的 `OWNER_KEPT` 按 shared/herdr.md「Topic 与面板请求」处理。输出 `WORK_REPO=` 时按 shared/herdr.md「在别的仓库干活」在那个仓库里做代码工作；Task 有依赖时按「带上上游产出」运行 `topic inputs`。带 `--task` 时将输出的 `DETAIL` 按 JSON 解码作为对象与模式的输入，原有范围核对和用户确认照常进行。
+建好 `$RD` 并按上文排除 `.cc-dispatch/` 后，运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent`、`--approved` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；选中“可接手”的 Topic 时，先按「接手 Topic」运行 `topic takeover`；没有 `--task` 时加 `--title "<本次问题>"`。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TASK_TAKEN` 或 `KIND_MISMATCH` 就停下告诉用户，不继续启动；其余拒绝及绑定输出的 `OWNER_KEPT` 按 shared/herdr.md「Topic 与面板请求」处理。输出 `WORK_REPO=` 时按 shared/herdr.md「在别的仓库干活」在那个仓库里做代码工作；Task 有依赖时按「带上上游产出」运行 `topic inputs`。带 `--task` 时将输出的 `DETAIL` 按 JSON 解码作为对象与模式的输入，原有范围核对和用户确认照常进行。
 
 - **方案模式**：参数是文档路径，或对话中刚产出的方案（`~/.claude/plans/` 下最近的文件也算）。补强 = 原地修改方案文件。
 - **代码模式**：参数是 diff、分支、commit 范围或 PR 号，没有参数时默认审工作区相对 HEAD 的改动。冻结快照：`SNAP=$(python3 $HD snapshot --dir "$ROOT" | sed -n 's/^SNAP=//p')`（含未跟踪的新文件，不改动工作区和暂存区），后续子 agent 都审这个快照。补强 = 修复代码。
@@ -65,7 +65,7 @@ agents/            hd_dispatch.py 的调用记录（reviewer、reviewer-gemini�
    - **共识**（两方或三方都提出）：高置信，直接进入待修复清单。
    - **单方提出**：回到代码或方案中核实（只读那一段），结论只能是"成立"或"不成立"（附理由）；一条要读的超出小活范围时，`send` 给提出它的审查者让它补证据，不自己通读；核实不了的标为"存疑"。
    - **审查者之间矛盾**（例如 Codex 认为有问题、Gemini 认为没问题，或严重度、修法相反）：看证据裁决，写明采信哪一方和理由；证据不足以裁决时标为"存疑"。
-   - **向用户确认**：存疑项、以及成立与否取决于只有用户知道的信息（需求意图、业务取舍、部署环境、可接受的风险）的条目，合并完一次性用 AskUserQuestion 问用户（每题说清是哪条意见、各方怎么说、你倾向哪边），同时按 shared/herdr.md「待决项」写成 `question` 或 `decision`。用户答复前，这些条目不进入修复清单。某条要查清的事超出小活、又不是用户凭知道的信息能答的（外部库的行为、业界做法、要做实验才知道），可以在这道题里加一个选项**先调研再定**：用户选中后按 shared/herdr.md「提议后调用」用 Skill 调用 cc-herdr-dispatch-research，参数写要查清的问题和 `--parent .cc-dispatch/review-$RUN`，按它交还的结论裁决这一条。
+   - **向用户确认**：存疑项、以及成立与否取决于只有用户知道的信息（需求意图、业务取舍、部署环境、可接受的风险）的条目，合并完一次性用 AskUserQuestion 问用户（每题说清是哪条意见、各方怎么说、你倾向哪边），同时按 shared/herdr.md「待决项」写成 `question` 或 `decision`。用户答复前，这些条目不进入修复清单。某条要查清的事超出小活、又不是用户凭知道的信息能答的（外部库的行为、业界做法、要做实验才知道），可以在这道题里加一个选项**先调研再定**：用户选中后按 shared/herdr.md「下一步与确认点」用 Skill 调用 cc-herdr-dispatch-research，参数写要查清的问题和 `--parent .cc-dispatch/review-$RUN`，按它交还的结论裁决这一条。
 4. **修复交叉审查发现的问题**，按第 4 步"补强"的分工和回归做（代码模式：小活自己改，其余交给 cc-herdr-dispatch-fix，改完调 cc-herdr-dispatch-test 回归并重新冻结 `$SNAP`），然后进入反例测试。高严重度问题必须修，低严重度问题可以记录下来留待以后。`fix=off` 时跳过这一步。
 
 完成标准：`cross.md` 中每条意见都有明确结论（存疑项已问过用户并记下答复）；`fix=on` 时所有成立的 high 级问题都已修复。审查者用完后 `cleanup --call reviewer` 和 `cleanup --call reviewer-gemini`。
@@ -129,7 +129,7 @@ schema 用 `$SKILL_DIR/references/counterexample.schema.json`，调用名 `stres
 
 1. **过度设计检查**（仅方案模式，`fix=on`）：回看各轮补强，有没有为 speculative 级风险加入的重型机制、只用一次的抽象、"以后可能用到"的配置项。把这类补强精简为与已证实风险相称的最小做法，并说明理由。
 2. `python3 $HD cleanup --run $RD` 结束剩余的子 agent，删除 review worktree，保留 `.cc-dispatch/review-$RUN/` 作为记录。
-3. 把最终结论补进 `cross.md`，运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留和待决的事，没有就不传>" --line "<能否继续与残余风险的一句结论>" --artifact "$RD/cross.md"`；有下一步建议时可按 shared/herdr.md 用 `topic task-add` 提议草稿，不自动派发。
+3. 把最终结论补进 `cross.md`，运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留和待决的事，没有就不传>" --line "<能否继续与残余风险的一句结论>" --artifact "$RD/cross.md"`；下一步按 shared/herdr.md「下一步与确认点」从 `NEXT=` 里挑。
 4. 输出最终报告：
 
 ```
@@ -157,11 +157,11 @@ schema 用 `$SKILL_DIR/references/counterexample.schema.json`，调用名 `stres
 
 收尾后的下一步：
 
-- `followup.md` 不为空（代码模式）：用 AskUserQuestion 问用户怎么处理这些需要重新设计的问题：**交给 cc-herdr-dispatch-dev，中途确认 / 交给 cc-herdr-dispatch-dev，自主执行 / 先放着**。同时按 shared/herdr.md「待决项」写成一条 `decision`（id `followup`），让面板上也能选。选了交给它时，用 Skill 工具调用 cc-herdr-dispatch-dev，参数写 `.cc-dispatch/review-$RUN/followup.md --parent .cc-dispatch/review-$RUN --checkpoints on|off`，运行目录记进 `state.json.children`，子运行继承同一 Topic；它把改动应用到工作区后，在报告末尾补一行它的结论。这部分改动没有经过本次反例测试，提示用户需要时再审一轮。
-- `fix=off` 且有证实项：用 AskUserQuestion 问用户，同时写成 `decision`（id `fix`）：**修复全部证实项 / 只修 critical 和 high / 先放着**。选了修复时，用 Skill 工具调用 cc-herdr-dispatch-fix，参数写 `.cc-dispatch/review-$RUN/rounds/r1.md 中的 <编号列表> --path "$ROOT" --parent .cc-dispatch/review-$RUN`（交叉审查阶段的成立项另写 `cross.md 中的 <编号列表>`），由它自己回归；需要重新设计的按上一条处理。
-- 方案模式下方案要拿去实现时：按 shared/herdr.md「提议后调用」写 `decision`（id `next`）并问用户：**交给 cc-herdr-dispatch-dev 实现 / 先放着**。选了实现时用 Skill 调用 cc-herdr-dispatch-dev，参数 `<方案文件> --topic <本 Topic id>`（按普通开发走，它照常问检查点）。
+- `followup.md` 不为空（代码模式）：用 AskUserQuestion 问用户怎么处理这些需要重新设计的问题：**交给 cc-herdr-dispatch-dev，中途确认 / 交给 cc-herdr-dispatch-dev，自主执行 / 先放着**。同时按 shared/herdr.md「待决项」写成一条 `decision`（id `followup`），让面板上也能选。选了交给它时，用 Skill 工具调用 cc-herdr-dispatch-dev，参数写 `.cc-dispatch/review-$RUN/followup.md --parent .cc-dispatch/review-$RUN --checkpoints on|off --approved "<用户选的项>"`，运行目录记进 `state.json.children`，子运行继承同一 Topic；它把改动应用到工作区后，在报告末尾补一行它的结论。这部分改动没有经过本次反例测试，提示用户需要时再审一轮。
+- `fix=off` 且有证实项：用 AskUserQuestion 问用户，同时写成 `decision`（id `fix`）：**修复全部证实项 / 只修 critical 和 high / 先放着**。选了修复时，用 Skill 工具调用 cc-herdr-dispatch-fix，参数写 `.cc-dispatch/review-$RUN/rounds/r1.md 中的 <编号列表> --path "$ROOT" --parent .cc-dispatch/review-$RUN --approved "<用户选的项>"`（交叉审查阶段的成立项另写 `cross.md 中的 <编号列表>`），由它自己回归；需要重新设计的按上一条处理。
+- 方案模式下方案要拿去实现时：按 shared/herdr.md「下一步与确认点」开一个 dev Task，依赖本 Task 和出方案的 Task；dev 的 `gate` 是 `ask` 时先问 **按这份方案开发 / 先放着**，选了实现再带 `--approved` 调用（按普通开发走，它照常问检查点）。
 - 以上调用的运行目录都记进 `state.json.children`，在报告末尾补一行它的结论。用户选中就直接执行，不再二次确认。
-- 带 `--parent` 被调用时（例如审查 research 出的方案），不做方案模式的实现提议，把建议写进最终报告，控制回到调用方；followup 和 fix 的处理照常。
+- 带 `--parent` 被调用时（例如审查 design 出的方案），不做方案模式的实现提议，把建议写进最终报告，控制回到调用方；followup 和 fix 的处理照常。
 
 ## Codex 不可用时
 

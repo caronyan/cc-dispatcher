@@ -13,7 +13,7 @@
         "properties": {
           "id": { "type": "string", "description": "L1, L2, ..." },
           "kind": { "type": "string", "enum": ["mistake", "correction", "preference", "fact", "contradiction", "procedure"] },
-          "scope": { "type": "string", "enum": ["skill", "project"], "description": "skill：改这套 skill 的文件；project：写进被派发仓库的 CLAUDE.md / AGENTS.md" },
+          "scope": { "type": "string", "enum": ["skill", "project", "memory"], "description": "skill：改这套 skill 的文件；project：写进被派发仓库的 CLAUDE.md / AGENTS.md（项目规则）；memory：写成这个仓库的一条 Claude 记忆" },
           "lesson": { "type": "string", "description": "一句话的教训，写成以后照做的规则" },
           "evidence": {
             "type": "array",
@@ -29,7 +29,7 @@
             }
           },
           "occurrences": { "type": "integer", "description": "材料里出现的次数（不同调用或不同运行各算一次）" },
-          "target_file": { "type": "string", "description": "要改的文件的绝对路径" },
+          "target_file": { "type": "string", "description": "要改的文件的绝对路径；memory 写新记忆文件的路径，或要更新的已有记忆文件" },
           "target_section": { "type": "string", "description": "要改的小节标题或要替换的原句" },
           "existing_coverage": { "type": "string", "description": "目标文件里已经写了什么相关的话（逐字引用），没有写 none" },
           "proposed_change": { "type": "string", "description": "具体改动：替换前后的原句，或要新增的句子及插入位置" }

@@ -11,6 +11,7 @@ SKILL.md 第 2 步按这里构造 Codex 的提示。`{…}` 处替换。
   最后是派发方会话里用户的原话和 AskUserQuestion 的选择。
 - skill 文件（只读）：{$CCD}/shared/herdr.md、{$CCD}/shared/survey.md、{$CCD}/skills/*/SKILL.md、{$CCD}/skills/*/references/*.md
 - 项目文档（只读，可能不存在）：{$ROOT}/CLAUDE.md、{$ROOT}/AGENTS.md
+- 这个仓库的 Claude 记忆（只读，可能不存在）：{$MEM}/MEMORY.md 和它列出的记忆文件
 - 以往复盘记录：{$CCD}/retro-log.md（可能不存在）。其中"未采纳"的不要再提，除非这次有新的证据，并在 lesson 里说明新在哪。
 </inputs>
 
@@ -31,8 +32,14 @@ SKILL.md 第 2 步按这里构造 Codex 的提示。`{…}` 处替换。
 怎么写：
 1. 先读完 digest，再读 skill 文件。每条候选都写出 existing_coverage（逐字引用目标文件里相关的原句），
    优先改已有的句子，其次在最相关的小节末尾加一句；不新建小节，不重写段落。
-2. scope 判断：与这个项目无关、换个仓库也成立的写进 skill 文件；只对这个仓库成立的写进项目的 CLAUDE.md（没有就 AGENTS.md）。
-   项目文档的读者不知道这套 skill：不写 skill 名、运行名、卡片编号、轮次，不提子 agent 或 Codex/Claude 分工，只写项目本身的事实和约定。
+2. scope 判断，三选一：
+   - skill：与这个项目无关、换个仓库也成立的做法，改 skill 文件。
+   - project（项目规则）：这个仓库里每个人、每个 agent 都该照做的规则，写进项目的 CLAUDE.md（没有就 AGENTS.md）。
+     项目文档的读者不知道这套 skill：不写 skill 名、运行名、卡片编号、轮次，不提子 agent 或 Codex/Claude 分工，只写项目本身的事实和约定。
+   - memory（记忆）：用户的偏好、项目背景和进行中的约束，代码和文档里看不出来、又不算规则的，写成 {$MEM} 下的一条记忆。
+     已有记忆说的是同一件事时，改那条，不新建。新记忆的 proposed_change 写完整的文件内容：
+     frontmatter 含 name（短横线连接的英文短名）、description（一句话）、metadata.type（user | feedback | project | reference），
+     正文一条事实，feedback 和 project 再加 **Why:** 和 **How to apply:** 两行。
 3. proposed_change 写成可以直接照抄的改动：原句 → 新句，或"在 <小节> 末尾加：<句子>"。用和目标文件相同的语言和语气。
 4. 证据逐字摘录材料原文，ref 写到能在 digest 里搜到的位置（小节标题、调用名与轮次、用户原话的 [月-日 时:分]）。
    相对日期换成绝对日期。

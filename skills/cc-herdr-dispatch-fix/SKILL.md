@@ -2,7 +2,7 @@
 name: cc-herdr-dispatch-fix
 description: "herdr 内：派 Codex 子 agent 修复已确认、修法明确的问题并补回归测试，经 cc-herdr-dispatch-test 回归后应用到工作区，不提交。只在 herdr 终端里（HC_TERMINAL_ID 有值）用于：cc-herdr-dispatch-review/-test 报出的待修问题、用户点名用 cc-herdr-dispatch-fix 修某个 bug。需要重新设计的交给 cc-herdr-dispatch-dev，一个文件约 20 行以内且修法已定的直接改"
 user-invocable: true
-argument-hint: "[问题清单文件 | 问题描述] [--path 目标工作区] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--repro 复现测试目录] [--no-regress]"
+argument-hint: "[问题清单文件 | 问题描述] [--path 目标工作区] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved "<用户的批准>"] [--repro 复现测试目录] [--no-regress]"
 ---
 
 ## 角色
@@ -42,7 +42,7 @@ agents/        hd_dispatch.py 的调用记录（fix、survey）
 
 1. 按 shared/herdr.md 运行 `probe`。不可用时直接按"Codex 不可用时"处理。
 2. 冻结快照：`SNAP=$(python3 $HD snapshot --dir "$TARGET" | sed -n 's/^SNAP=//p')`（含未跟踪的新文件，不改动工作区和暂存区）。
-3. 建运行目录，把 `.cc-dispatch/` 写进 `$ROOT/.git/info/exclude`。随后运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；选中“可接手”的 Topic 时，先按「接手 Topic」运行 `topic takeover`；没有 `--task` 时加 `--title "<本次问题>"`。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TASK_TAKEN` 或 `KIND_MISMATCH` 就停下告诉用户，不继续启动；其余拒绝及绑定输出的 `OWNER_KEPT` 按 shared/herdr.md「Topic 与面板请求」处理。输出 `WORK_REPO=` 时按 shared/herdr.md「在别的仓库干活」在那个仓库里做代码工作；Task 有依赖时按「带上上游产出」运行 `topic inputs`。带 `--task` 时将输出的 `DETAIL` 按 JSON 解码作为问题清单的输入，原有范围核对和用户确认照常进行。
+3. 建运行目录，把 `.cc-dispatch/` 写进 `$ROOT/.git/info/exclude`。随后运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent`、`--approved` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；选中“可接手”的 Topic 时，先按「接手 Topic」运行 `topic takeover`；没有 `--task` 时加 `--title "<本次问题>"`。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TASK_TAKEN` 或 `KIND_MISMATCH` 就停下告诉用户，不继续启动；其余拒绝及绑定输出的 `OWNER_KEPT` 按 shared/herdr.md「Topic 与面板请求」处理。输出 `WORK_REPO=` 时按 shared/herdr.md「在别的仓库干活」在那个仓库里做代码工作；Task 有依赖时按「带上上游产出」运行 `topic inputs`。带 `--task` 时将输出的 `DETAIL` 按 JSON 解码作为问题清单的输入，原有范围核对和用户确认照常进行。
 
 ### 1. 整理问题
 
@@ -104,7 +104,7 @@ git -C "$ROOT" worktree remove --force "$FIX_WT"
 
 apply 冲突说明用户在修复期间改过这些文件：停下来告诉用户冲突的文件，问怎么处理。
 
-写 `result.md`，运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留和待决的事，没有就不传>" --line "<修复与回归的一句结论>" --artifact "$RD/result.md"`；有下一步建议时可按 shared/herdr.md 用 `topic task-add` 提议草稿，不自动派发。然后输出给调用方（被其他 skill 调用时，这就是交还的内容；之后控制回到调用方）：
+写 `result.md`，运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留和待决的事，没有就不传>" --line "<修复与回归的一句结论>" --artifact "$RD/result.md"`；下一步按 shared/herdr.md「下一步与确认点」从 `NEXT=` 里挑。然后输出给调用方（被其他 skill 调用时，这就是交还的内容；之后控制回到调用方）：
 
 ```
 ## cc-herdr-dispatch-fix：<问题来源>

@@ -2,7 +2,7 @@
 
 仓库：<https://github.com/caronyan/cc-dispatcher>
 
-在 [herdr](https://herdr.dev/) 里，让 Claude Code 把调研、审查、实现、修复、测试派给子 agent（Codex、Antigravity、Claude Code，按 `config/dispatch.json` 派发表分配）执行、收回报并验收的一组 Claude Code skill。
+在 [herdr](https://herdr.dev/) 里，让 Claude Code 把调研、出方案、审查、实现、修复、测试、汇报派给子 agent（Codex、Antigravity、Claude Code，按 `config/dispatch.json` 派发表分配）执行、收回报并验收的一组 Claude Code skill。
 
 子 agent 由 herdr-core（`hc`）托管：它们以 Claude Code 的子终端出现在 herdr 侧栏，状态（干活 / 完成 / 出错 / 等人）由 herdr 跟踪，出错和等人时 herdr 把通知送进 Claude 的对话。Claude 只负责拆分、派发、看状态、验收，不做用量计量。
 
@@ -10,12 +10,16 @@
 
 | skill | 触发 | 作用 |
 |---|---|---|
-| `cc-herdr-dispatch-research` | 手动、面板请求，或 agent 提议后经你确认 | 立题、拆线程并行调研代码/资料/可行性，核实证据，出调研结论或方案 |
-| `cc-herdr-dispatch-review` | 手动、面板请求，或 agent 提议后经你确认 | 方案或代码的交叉审查 + 反例测试，分诊并补强 |
-| `cc-herdr-dispatch-dev` | 手动、面板请求，或 review 收尾时经用户确认 | 定契约、拆任务卡，子 agent 在各自 worktree 并行实现，验收后合并 |
+| `cc-herdr-dispatch-research` | 手动、面板请求，或上一步之后 | 立题、拆线程并行调研代码/资料/可行性，核实证据，只出调研结论 |
+| `cc-herdr-dispatch-design` | 手动、面板请求，或上一步之后 | 两个不同模型的方案员和 Claude 背对背出备选，对比推荐，你选定后写成可拆卡的方案 |
+| `cc-herdr-dispatch-review` | 手动、面板请求，或上一步之后 | 方案或代码的交叉审查 + 反例测试，分诊并补强 |
+| `cc-herdr-dispatch-dev` | 手动、面板请求，或上一步之后经你确认 | 定契约、拆任务卡，子 agent 在各自 worktree 并行实现，验收后经你确认合并 |
 | `cc-herdr-dispatch-fix` | 手动、面板请求，或由上面几个调用 | 修复已确认的问题并补回归测试，应用到工作区，不提交 |
 | `cc-herdr-dispatch-test` | 手动、面板请求，或由上面几个调用 | 分片跑测试、分诊失败，可补测试 |
-| `cc-herdr-dispatch-retro` | 手动或面板请求 | 复盘已结束的运行和用户的纠正，经确认后对 skill 文件或项目文档做最小改动，记进 `retro-log.md` |
+| `cc-herdr-dispatch-report` | 手动、面板请求，或上一步之后 | 把 Topic 里的结论改写给特定读者，出本地 HTML 或飞书文档，分享前先问你 |
+| `cc-herdr-dispatch-retro` | 手动或面板请求 | 复盘已结束的运行和用户的纠正，每条建议标明写进 skill、项目规则还是记忆，经确认后做最小改动，记进 `retro-log.md` |
+
+一步做完后，主 agent 按派发表的 `next` 挑下一步，在同一 Topic 里开新 Task；`gate` 为 `ask` 的（默认 dev、fix、retro）先问你，其余直接开工。design 选定方案前（`pick`）和 dev 合并回主分支前（`merge`）是否先问，也由派发表定，默认都问。
 
 这组 skill 之间只互相调用；缺了哪个，就由 Claude 自己做那部分，不会转去调用其他同类 skill。
 
@@ -32,7 +36,7 @@ shared/scripts/hd_usage.py   主 agent 的账号额度：优先从 magpie 读，
 shared/scripts/hd_retro.py   复盘材料：digest（运行记录 + 用户原话）/ mark（记为已复盘）
 shared/scripts/hd_config.py  读取并校验派发表 config/dispatch.json
 shared/helper-rules.md       子 agent 的通用守则，随第一条消息发给它
-config/dispatch.json         派发表：每类 Task 的负责人、开工前是否先问、各角色派给谁和替补、建议的下一步；子 agent 的默认模型和档位；全局并发上限
+config/dispatch.json         派发表：每类 Task 的负责人、开工前是否先问（gate）、design 选定和 dev 合并前是否先问（pick、merge）、各角色派给谁和替补、建议的下一步；子 agent 的默认模型和档位；全局并发上限
 herdr/cc-dispatch/           Herdr 面板（mod + layout）：Topic → Task、待细化条目、派发请求、运行明细与历史，见其 README / RECIPE
 herdr/tests/                 面板逻辑的 node 测试：node --test herdr/tests/*.test.mjs
 skills/cc-herdr-dispatch-*/  各 skill 的 SKILL.md 与 references（提示模板、回报 schema）
@@ -56,9 +60,9 @@ skills/cc-herdr-dispatch-*/  各 skill 的 SKILL.md 与 references（提示模�
 
 ## Herdr 面板
 
-Herdr 原生 Agents 栏负责"谁活着、什么状态、谁是谁的子 agent"；`herdr/cc-dispatch` 面板按 **Topic → Task** 组织工作。一个 Topic 对应一个问题或目标；每个 Task 有标题、职责（research / review / dev / fix / test / retro）、说明和依赖，启动后绑定一次 skill 运行。Task 内按卡片分组：T1、T2 等卡片自身一行，复核、诊断等附属调用缩进挂在下面；附属调用全结束且无需处理时默认折叠成「另有 N 个复核/诊断」，有工作中或需处理的就默认展开。不属于卡片的已结束调用折叠成「已完成 N 个」，工作中或需处理的照常列出；已整理调用并入各自分组，仍能点开回报。
+Herdr 原生 Agents 栏负责"谁活着、什么状态、谁是谁的子 agent"；`herdr/cc-dispatch` 面板按 **Topic → Task** 组织工作。一个 Topic 对应一个问题或目标；每个 Task 有标题、职责（research / design / review / dev / fix / test / report / retro）、说明和依赖，启动后绑定一次 skill 运行。Task 内按卡片分组：T1、T2 等卡片自身一行，复核、诊断等附属调用缩进挂在下面；附属调用全结束且无需处理时默认折叠成「另有 N 个复核/诊断」，有工作中或需处理的就默认展开。不属于卡片的已结束调用折叠成「已完成 N 个」，工作中或需处理的照常列出；已整理调用并入各自分组，仍能点开回报。
 
-Topic 的统计区是一条时间线：Task 按开始时间排，没派出的草稿排在最后，每个节点写开始时间、职责、用时、接在哪一步后面和产出文件，点一下跳到那张 Task；下面的 Task 也按这个顺序排。已完成的 Task 显示结论和产出文件（点开就能读），并按职责推荐下一步（调研出方案后审查或开发，审查后修复，开发后审查或测试，测试失败后修复，修复后回归或审查，也可选其他），点了先弹出预填好的派发框，确认后新建 Task 并派给负责人；skill 已提议过同职责草稿时直接派那份草稿。摘要按钮里看说明、结论、产物和每张卡片的回报，展开看运行中的任务卡、子 agent 轮次、回报检查、失败原因和历史。行内可跳转终端、读回报与任务文件、看 worktree 改动，或经确认请主 agent 收回报、诊断和清理终端。Topic 的汇总统计合并下属运行，后台任务按会话与任务编号去重。
+Topic 的统计区是一条时间线：Task 按开始时间排，没派出的草稿排在最后，每个节点写开始时间、职责、用时、接在哪一步后面和产出文件，点一下跳到那张 Task；下面的 Task 也按这个顺序排。已完成的 Task 显示结论和产出文件（点开就能读），并按职责推荐下一步（调研后出方案，方案后审查或开发，审查后修复，开发后审查或测试，测试失败后修复，修复后回归或审查，也可选其他），点了先弹出预填好的派发框，确认后新建 Task 并派给负责人；skill 已提议过同职责草稿时直接派那份草稿。摘要按钮里看说明、结论、产物和每张卡片的回报，展开看运行中的任务卡、子 agent 轮次、回报检查、失败原因和历史。行内可跳转终端、读回报与任务文件、看 worktree 改动，或经确认请主 agent 收回报、诊断和清理终端。Topic 的汇总统计合并下属运行，后台任务按会话与任务编号去重。
 
 Topic 标题后的负责人徽章显示程序图标与状态：空闲、忙、在线或不在，点击打开“换负责人”。负责人不在且有请求或留言等待时，Topic 下方出现提示和“换负责人”入口，折叠后仍可见。时间线还会记录负责人更换和 Topic 导入来源。
 

@@ -24,7 +24,7 @@ class RunFixture(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.w.root)
         extra = {}
         if self.workers:
-            table = json.loads((Path(__file__).parents[2] / "config" / "dispatch.json").read_text())
+            table = json.loads(Path(os.environ["CC_HD_TABLE"]).read_text())
             table["limits"]["workers"] = self.workers
             (self.w.root / "dispatch.json").write_text(json.dumps(table, ensure_ascii=False))
             extra["CC_HD_TABLE"] = str(self.w.root / "dispatch.json")

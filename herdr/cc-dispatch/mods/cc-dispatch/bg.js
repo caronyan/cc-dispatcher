@@ -518,7 +518,7 @@ export const BG_ENDED_KEPT = 3; // tasks shown at first, running ones included
 export const BG_MORE = 5;       // each "earlier" click shows this many more
 
 // Words of a run folder's name that say nothing about which work it is.
-const PLAIN = new Set(["dev", "research", "review", "fix", "test", "retro", "run", "check", "diag"]);
+const PLAIN = new Set(["dev", "research", "design", "review", "fix", "test", "report", "retro", "run", "check", "diag"]);
 const words = (text) => new Set(String(text ?? "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
 /** The words of a run folder's name after its date (dev-20261125-pf-run3 → pf, run3), the plain ones left out. */
 export function runWords(dir) {
