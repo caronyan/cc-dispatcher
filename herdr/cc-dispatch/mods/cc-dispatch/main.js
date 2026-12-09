@@ -85,12 +85,13 @@ const PURGE_COUNTS = { DELETED_TOPICS: "Topic", DELETED_RUNS: "运行", WORKTREE
 const purgeResult = (r) => {
   const counts = Object.fromEntries(Object.keys(PURGE_COUNTS).map((key) => [key, Number(outputValue(r.out, key)) || 0]));
   const failures = (r.out ?? "").split("\n").filter((line) => line.startsWith("FAILED=")).map((line) => line.slice(7).replace(/\t/g, " · "));
+  const skipped = (r.out ?? "").split("\n").filter((line) => line.startsWith("SKIPPED=")).map((line) => line.slice(8).replace(/\t/g, " · "));
   const code = outputValue(r.out, "FAILURE");
   if (!r.ok || code) {
     if (code === "USER_ONLY") failures.push("USER_ONLY：脚本拒绝了执行身份，请刷新面板后重试。");
     else if (!failures.length) failures.push([code, commandError(r.out)].filter(Boolean).join("：") || "删除失败");
   } else if (!Object.keys(PURGE_COUNTS).some((key) => outputValue(r.out, key) != null)) failures.push("删除结果缺少成功计数，请刷新后检查。");
-  return { counts, failures };
+  return { counts, failures, skipped };
 };
 const dependencyError = (out) => {
   const code = outputValue(out, "FAILURE"), cycle = outputValue(out, "CYCLE");
@@ -1820,9 +1821,9 @@ export default class Dispatch extends View {
   purgeSummary() {
     const results = this.purgeEntries.map((entry) => entry.result).filter(Boolean);
     const counts = Object.fromEntries(Object.keys(PURGE_COUNTS).map((key) => [key, results.reduce((n, r) => n + r.counts[key], 0)]));
-    const failures = results.flatMap((r) => r.failures);
+    const failures = results.flatMap((r) => r.failures), skipped = results.flatMap((r) => r.skipped ?? []);
     const total = Object.values(counts).reduce((n, value) => n + value, 0);
-    return { counts, failures, text: `成功 ${total} 项（${Object.entries(PURGE_COUNTS).map(([key, word]) => `${word} ${counts[key]}`).join("、")}）；失败 ${failures.length} 项${failures.length ? `：${failures.join("；")}` : ""}` };
+    return { counts, failures, skipped, text: `成功 ${total} 项（${Object.entries(PURGE_COUNTS).map(([key, word]) => `${word} ${counts[key]}`).join("、")}）${skipped.length ? `；跳过 ${skipped.length} 项` : ""}；失败 ${failures.length} 项${failures.length ? `：${failures.join("；")}` : ""}` };
   }
 
   async closePurgeRequest(p, state, result = null) {
@@ -1898,6 +1899,7 @@ export default class Dispatch extends View {
         .children(plan.topics.map((topic) => note(t, `${topic.title || topic.id}（${topic.id} · ${topic.repo}）`, t.foreground)))
         .children(plan.runs.map((run) => note(t, `运行：${purgeRunDir(run)}`)))
         .children(plan.worktrees.map((path) => note(t, `worktree：${path}`)))
+        .children((plan.folders ?? []).map((path) => note(t, `运行的工作文件夹（整个删除）：${path}`)))
         .child(note(t, `分支 ${plan.branches.length} 个`, t.foreground))
         .when(unmerged.length > 0, (el) => el.child(v_flex().id(`purge-unmerged-${index}`).flex_none().p(8).gap(5).rounded(6)
           .border_1().border_color(t.ansi1).bg(tint(t.ansi1, "14"))
@@ -1919,7 +1921,9 @@ export default class Dispatch extends View {
       this.purgeLoading && note(t, "正在读取删除预览…"),
       this.purgeResult
         ? v_flex().id("purge-result").flex_1().min_h(0).gap(6).overflow_y_scrollbar()
-          .child(note(t, this.purgeResult.text.split("；失败")[0], t.foreground))
+          .child(note(t, this.purgeResult.text.split("；")[0], t.foreground))
+          .when(this.purgeResult.skipped.length > 0, (el) => el.child(note(t, `已跳过 ${this.purgeResult.skipped.length} 项（已不存在或不归这次删除，不影响结果）`, t.ansi3))
+            .children(this.purgeResult.skipped.map((line) => note(t, line))))
           .child(note(t, `失败 ${this.purgeResult.failures.length} 项`, this.purgeResult.failures.length ? t.ansi1 : t.foreground))
           .children(this.purgeResult.failures.map((failure) => note(t, failure, t.ansi1)))
         : v_flex().id("purge-previews").flex_1().min_h(0).overflow_y_scrollbar().gap(14).children(previews.filter(Boolean)),

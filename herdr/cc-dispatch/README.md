@@ -158,7 +158,8 @@ python3 $HD tidy run --run $RD --plan <PLAN>
 删除清理 Topic 与运行目录、子 agent 终端、`$CC_HD_HOME` 下对应的回报和临时文件、
 快照 ref、面板缓存、复盘台账、各运行登记的 worktree 和 `cc/<run>/*` 等运行分支，
 以及子 agent 会话和符合删除条件的主 agent 会话。worktree 限于仓库旁 `.cc-dispatch-wt/<repo>/`
-下属于这些运行的目录，主仓库与 `state.target.path` 目标目录保留。专属交接批次整个删除，
+下属于这些运行的目录：运行登记的，以及以运行名命名的工作文件夹（里面没登记的 worktree 和残留文件夹一起，
+最后整个删除，不跟随符号链接），主仓库与 `state.target.path` 目标目录保留。专属交接批次整个删除，
 共享批次只移除本次删除的条目，并清理对应的待停止记录；先投递本 Topic 的 outbox，再清理它的消息盒：
 未删除的 Topic 发给它的消息和问题（含答案）保留，其余消息、摘要与 outbox 删除。会话清理覆盖 Claude Code、Codex、
 Antigravity 的原生文件与配套目录，以及 Codex 的线程、线程历史和会话索引，包含已整理调用保留的会话。
@@ -171,7 +172,8 @@ Antigravity 的原生文件与配套目录，以及 Codex 的线程、线程历�
 或运行暂停、终止中、交接中时显示阻挡原因并禁用确认。
 
 面板先用 `purge plan --json` 预览，用户确认后以用户身份运行 `purge run --plan <id>`。
-`PLAN_CHANGED` 时刷新预览并提示“内容有变化，请再确认”；部分失败列出失败项与原因，支持重试。
+`PLAN_CHANGED` 时刷新预览并提示“内容有变化，请再确认”。已不存在的分支、已不是 worktree 的残留文件夹、
+还被别的 worktree 检出的分支列为“已跳过”，不算失败；真正的失败才列出原因并保留 Topic 供重试。
 agent 只能运行 `python3 $HD purge request --repo <仓库路径> --why "<清理理由>"` 发起申请，
 告诉用户去面板确认；申请本身只写记录。`purge run`、`topic delete`、`delete --run`
 均只允许用户执行，agent 调用返回 `FAILURE=USER_ONLY`。新申请自动打开同一个确认框，

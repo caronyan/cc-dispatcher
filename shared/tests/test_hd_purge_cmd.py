@@ -142,7 +142,7 @@ class PurgeCommands(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual(self.tree(), before)
         self.assertEqual(self.git("show-ref"), refs)
-        self.assertEqual(set(first), {"plan", "repos", "topics", "runs", "worktrees", "branches",
+        self.assertEqual(set(first), {"plan", "repos", "topics", "runs", "worktrees", "folders", "branches",
                                      "sessions", "temp", "batches", "blocked"})
         self.assertEqual({row["run"] for row in first["runs"]}, {run.name, implicit.name})
         self.assertEqual(first["worktrees"], [str(wt)])
@@ -333,6 +333,35 @@ class PurgeCommands(unittest.TestCase):
         self.execute(self.plan("--run", run), "--run", run)
         self.assertTrue(protected_parent.is_dir())
         self.assertEqual(list(protected_parent.iterdir()), [])
+
+    def test_run_folder_goes_whole_and_stale_leftovers_are_skipped_without_holding_the_topic(self):
+        root = self.w.repo.parent / ".cc-dispatch-wt" / self.w.repo.name
+        folder = root / "x"
+        unrecorded = folder / "CLOSE-integrated"
+        self.git("worktree", "add", "-q", "-b", "cc/x/CLOSE-integrated", unrecorded)
+        self.write(folder / "plain-copy" / "notes.md", "a copy whose .git is gone")
+        (folder / "link").symlink_to(self.w.repo)
+        elsewhere = root / "someone-else"
+        self.git("worktree", "add", "-q", "-b", "cc/x/held", elsewhere)
+        recorded = folder / "gone"
+        run = self.run_folder("dev-x", tasks={"T1": {"worktree": str(recorded)}, "T2": {"worktree": str(folder / "plain-copy")}})
+        self.topic("old", runs=[run])
+        plan = self.plan("--topic", "old")
+        self.assertEqual(plan["folders"], [str(folder)])
+        self.assertIn(str(unrecorded), plan["worktrees"])
+        self.assertIn(str(folder / "plain-copy"), plan["worktrees"])
+        self.assertEqual({b["branch"] for b in plan["branches"]}, {"cc/x/CLOSE-integrated", "cc/x/held"})
+        out = self.execute(plan, "--topic", "old")
+        self.assertNotIn("FAILED=", out)
+        self.assertIn("SKIPPED=WORKTREE\t" + str(folder / "plain-copy"), out)
+        self.assertIn("SKIPPED=BRANCH\tcc/x/held", out)
+        self.assertFalse(folder.exists())
+        self.assertTrue(self.w.repo.is_dir() and (self.w.repo / ".git").exists())
+        self.assertTrue(elsewhere.is_dir())
+        self.assertFalse(run.exists())
+        self.assertFalse(self.hd.topic_dir(self.w.repo, "old").exists())
+        self.assertEqual(self.git("branch", "--list", "cc/x/*").split(), ["+", "cc/x/held"])
+        self.assertNotIn(str(unrecorded), self.git("worktree", "list"))
 
     def test_all_outboxes_flush_before_any_deleted_topics_mailbox_is_removed(self):
         self.topic("first")

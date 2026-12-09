@@ -7576,7 +7576,25 @@ def purge_helper_refs(run, metas, native_env):
     return refs
 
 
-def purge_worktrees(repo, state, metas):
+def purge_run_folders(repo, run, state):
+    """The run's own folders under .cc-dispatch-wt/<repo>/: named exactly after the run (with or without its
+    kind prefix, when no other run of the repository shares that name). The main agent may make worktrees and
+    copies there that state.json never records; they go with the run."""
+    prefix = (repo.parent / ".cc-dispatch-wt" / repo.name).resolve()
+    if not prefix.is_dir():
+        return []
+    short = lambda name: re.sub(rf"^(?:{'|'.join((*TOPIC_KINDS, 'probe'))})-", "", name)
+    others = [d for d in (repo / ".cc-dispatch").glob("*") if d.is_dir() and d.name != run.name
+              and not d.name.startswith(".") and d.name not in ("topics", "messages", "handoffs")]
+    taken = {d.name for d in others} | {short(d.name) for d in others}
+    names = {run.name} | ({state.get("run"), short(run.name)} - taken - {None, ""})
+    target = (state.get("target") or {}).get("path") if isinstance(state.get("target"), dict) else None
+    protected = {repo.resolve(), Path(target).resolve() if target else repo.resolve()}
+    return sorted(str(d) for d in (prefix / name for name in names)
+                  if d.is_dir() and not d.is_symlink() and d.resolve() not in protected)
+
+
+def purge_worktrees(repo, state, metas, folders=()):
     prefix = repo.parent / ".cc-dispatch-wt" / repo.name
     target = (state.get("target") or {}).get("path") if isinstance(state.get("target"), dict) else None
     protected = {repo, Path(target).resolve() if target else repo}
@@ -7589,6 +7607,11 @@ def purge_worktrees(repo, state, metas):
     registered = {Path(line.removeprefix("worktree ")).resolve() for line in
                   purge_git(repo, "worktree", "list", "--porcelain").stdout.splitlines()
                   if line.startswith("worktree ")}
+    for folder in map(Path, folders):
+        # Worktrees of the repository anywhere in the run's folders, and of a nested repository one level down.
+        candidates += [str(path) for path in registered if path.is_relative_to(folder)]
+        candidates += [str(child) for child in folder.iterdir()
+                       if child.is_dir() and not child.is_symlink() and (child / ".git").is_file()]
     found = set()
     for candidate in candidates:
         if not candidate:
@@ -7600,6 +7623,14 @@ def purge_worktrees(repo, state, metas):
                 and (resolved.exists() or resolved in registered)):
             found.add(str(resolved))
     return sorted(found)
+
+
+def worktree_holder(repo, branch):
+    """The worktree that has the branch checked out, else None."""
+    for path, held in worktree_entries(Path(repo)):
+        if held == branch:
+            return path
+    return None
 
 
 def purge_branches(repo, run, state):
@@ -8104,10 +8135,10 @@ def _build_purge_plan(a, native_env, native_paths):
     lib = purge_lib()
     repos, explicit_runs = purge_scope(a)
     tids = set(getattr(a, "topic", []) or [])
-    plan = {"repos": list(map(str, repos)), "topics": [], "runs": [], "worktrees": [], "branches": [],
+    plan = {"repos": list(map(str, repos)), "topics": [], "runs": [], "worktrees": [], "folders": [], "branches": [],
             "sessions": {"delete": [], "keep": []}, "temp": [], "batches": {"delete": [], "trim": []},
             "blocked": []}
-    inventory = {"topics": {}, "runs": {}, "sessions": {}, "worktrees": {}, "branches": {}, "temp": {},
+    inventory = {"topics": {}, "runs": {}, "sessions": {}, "worktrees": {}, "folders": {}, "branches": {}, "temp": {},
                  "batches": {}, "stops": {}, "repos": repos}
     selected_topics, selected_runs, found_topics = set(), {}, set()
     bindings = {}
@@ -8219,7 +8250,9 @@ def _build_purge_plan(a, native_env, native_paths):
                             [purge_original_path(file, native_paths) for file in ref.get("files", [])])
             for saved in read_json_strict(path / ".purge.json", {}).get("sessions", []):
                 add_session(saved, saved["role"], [source], saved.get("files", []))
-            add_resources("worktrees", purge_worktrees(repo, state, metas), source)
+            folders = purge_run_folders(repo, path, state)
+            add_resources("folders", folders, source)
+            add_resources("worktrees", purge_worktrees(repo, state, metas, folders), source)
             for branch in purge_branches(repo, path, state):
                 add_resources("branches", [(str(repo), branch)], source)
             tags = {Path(meta["report"]).parent.parent.name for meta in metas if meta.get("report")}
@@ -8295,6 +8328,7 @@ def _build_purge_plan(a, native_env, native_paths):
             plan["sessions"]["delete"].append({
                 "agent": key[0], "id": key[1], "role": session["role"], "files": sorted(session["files"])})
     plan["worktrees"] = sorted(inventory["worktrees"])
+    plan["folders"] = sorted(inventory["folders"])
     plan["temp"] = sorted(inventory["temp"])
     for (repo, branch), sources in sorted(inventory["branches"].items()):
         state = inventory["runs"][sorted(sources)[0]]["state"]
@@ -8340,6 +8374,11 @@ def execute_purge(a):
     counts = dict(topics=0, runs=len(plan["runs"]), deleted_runs=0, worktrees=0, branches=0, sessions=0,
                   helpers=sum(len(row["metas"]) for row in inv["runs"].values()), closed=0,
                   reports=0, snapshots=0)
+
+    skips = []
+
+    def skipped(category, path, why):
+        skips.append((category, str(path), why))
 
     def failed(category, path, error, sources):
         failures.append((category, str(path), clean_line(error)))
@@ -8420,14 +8459,40 @@ def execute_purge(a):
             protected_targets = {
                 Path(row["state"]["target"]["path"]).resolve() for row in inv["runs"].values()
                 if isinstance(row["state"].get("target"), dict) and row["state"]["target"].get("path")}
+            owners = set()
             for path, sources in inv["worktrees"].items():
                 repo = Path(sorted(sources)[0][1])
                 owner = worktree_repo(path, repo)
-                if attempt("WORKTREE", path, sources,
-                           lambda: git_change(owner, "worktree", "remove", "--force", path)):
+                owners.update({owner, repo})
+
+                def remove_worktree():
+                    result = purge_git(owner, "worktree", "remove", "--force", path)
+                    if result.returncode == 0 or not Path(path).exists():
+                        return
+                    if Path(path).resolve() in {p for p, _ in worktree_entries(owner)}:
+                        raise OSError((result.stderr or result.stdout).strip())
+                    # No longer a git worktree (its .git is gone): a leftover folder inside the run's own.
+                    skipped("WORKTREE", path, "已不是 git 工作区，按普通文件夹删除")
+                    purge_remove(path)
+                if attempt("WORKTREE", path, sources, remove_worktree):
                     counts["worktrees"] += 1
                     prune_empty_parents(path, repo, keep=protected_targets)
+            for owner in sorted(owners):
+                purge_git(owner, "worktree", "prune")
+            failed_paths = [Path(path) for category, path, _ in failures if category == "WORKTREE"]
+            for path, sources in inv["folders"].items():
+                if not any(bad.is_relative_to(path) for bad in failed_paths):
+                    attempt("FOLDER", path, sources, lambda: purge_remove(path))
+            for owner in sorted(owners):
+                purge_git(owner, "worktree", "prune")
             for (repo, branch), sources in inv["branches"].items():
+                if not purge_git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").stdout.strip():
+                    skipped("BRANCH", branch, "分支已不存在")
+                    continue
+                holder = worktree_holder(repo, branch)
+                if holder is not None:
+                    skipped("BRANCH", branch, f"还被这次删除之外的工作区 {holder} 用着，已保留")
+                    continue
                 if attempt("BRANCH", branch, sources, lambda: git_change(repo, "branch", "-D", "--", branch)):
                     counts["branches"] += 1
             for path, sources in inv["temp"].items():
@@ -8552,6 +8617,8 @@ def execute_purge(a):
                         attempt("RETRY_STATE", tid, [source], restore_topic)
     out(deleted_topics=counts["topics"], deleted_runs=counts["deleted_runs"], worktrees=counts["worktrees"],
         branches=counts["branches"], sessions=counts["sessions"], kept_sessions=len(plan["sessions"]["keep"]))
+    for category, path, reason in skips:
+        print(f"SKIPPED={category}\t{path}\t{reason}")
     for category, path, reason in failures:
         print(f"FAILED={category}\t{path}\t{reason}")
     if failures:
