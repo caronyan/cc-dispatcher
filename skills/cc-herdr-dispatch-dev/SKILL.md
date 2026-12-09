@@ -104,6 +104,7 @@ python3 $HD run --run $RD --call T<n> --card T<n> --mode write --role implemente
 把 `NAME` 写入 `state.json` 中这张卡，状态改为 `running`。因为依赖未完成而暂不派发的卡保持 `pending`，`depends_on` 写全，面板在所属 Topic → Task 的运行明细中列出这些待派发卡片，并显示还在等哪些卡。全部派出后，按 shared/herdr.md 启动 `wait`。派发前先看 `state.json.codex`：如果是 `unavailable`，不要派发，按"Codex 不可用时"处理。
 
 `run` 或 `send` 返回 `FAILURE=LIMIT_REWORK`、`LIMIT_CHECKS`、`LIMIT_PARALLEL` 时，按 shared/herdr.md「dev 派发上限」读取 `ASK=`、向用户说明并等面板或对话答复；不换调用名、不开新运行绕过，不转入 Codex 不可用的降级流程。用户放宽后按原参数重试，换做法则重新拆卡或改方案，搁置按 4.5 处理；并行名额满时也可等手上的做完再派。
+`FAILURE=QUEUED` 是所有 Topic 合计的名额满了，不问用户：调用已排队，照常 `wait`，输出 `WAIT=slot` 时用原参数重新 `run`（shared/herdr.md「全局上限」）。
 
 `wait` 每报回一张卡，按它的输出处理：`REPORT_OK` 先把卡改为 `accepting` 再验收（停在 running 的卡在面板上显示为"待验收"，用户会来催）；其他情况按 shared/herdr.md 处理，属于 `FAILURE=` 的再按"Codex 不可用时"处理。
 
