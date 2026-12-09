@@ -184,3 +184,17 @@ test("space changes with the same folder refresh the prepared partition after th
   assert.equal(h.view.spaceSplit.mine.length, 0);
   h.render();
 });
+
+test("a read that never came back is replaced after two minutes instead of holding the panel on old content", async () => {
+  const snapshot = { runs: [], topics: topicSnapshot({ k1: {} }), states: {}, error: null };
+  const h = harness(snapshot);
+  h.view.loading = true; h.view.loadingAt = Date.now() - 10_000;
+  h.view.refresh(h.cx); await h.drain();
+  assert.notEqual(h.view.topics, snapshot.topics, "a recent read still in flight is not doubled");
+  h.view.loadingAt = Date.now() - 121_000;
+  const token = h.view.token;
+  h.view.refresh(h.cx); await h.drain();
+  assert.equal(h.view.topics, snapshot.topics);
+  assert.equal(h.view.loading, false);
+  assert.ok(h.view.token > token, "the stuck read's results are dropped");
+});

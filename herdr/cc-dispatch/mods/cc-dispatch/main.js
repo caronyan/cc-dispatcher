@@ -4,7 +4,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, TextareaState, Textarea, ScrollHandle, Popover } from "gpui-base";
 import { exec, hc, run, spaces, agents, terminals, panes, focused, theme, settings, layout, openOverlay, closeOverlay, readTextFile, knownAgents, checking, notify, props as blockProps } from "herdr";
-import { statsKey, callTags, callStage, groupCalls, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, mainLive, taskHandoff, canTakeOverTask, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicRepo, topicKey, findTopic, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, parsePurgePlan, parseTidyPlan, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice, mainKey, ownerPresence, ownerUnfinished, topicExportName } from "./model.js";
+import { statsKey, callTags, callStage, groupCalls, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, runSpace, repoSpaces, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, mainLive, taskHandoff, canTakeOverTask, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicRepo, topicKey, findTopic, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, parsePurgePlan, parseTidyPlan, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice, mainKey, ownerPresence, ownerUnfinished, topicExportName } from "./model.js";
 import { findRepo, knownRoots, loadPurgeRequest, loadRuns, loadReport, loadTasks, loadDiff, loadEvents, loadStopReport, loadHandoff, loadHandoffPrompt, controlRun, handOver, earlierReports, loadStats, loadBg, loadOutput, loadLive, loadQuota, archiveRun, saveAnswer, topicCmd, loadSummary, loadOwnerDraft } from "./loader.js";
 import { assignTasks, bgView, bgSummary, liveMarkdown, BG_MORE } from "./bg.js";
 import { topicTotals, callSpend, fmtTok, fmtDur } from "./stats.js";
@@ -121,6 +121,8 @@ let pendingVersion = 0;
 const discussionBusy = new Set();
 // How long a system file dialog may stay open (exec's longest).
 const DIALOG_WAIT = 600_000;
+// How long one panel read may take before a new one replaces it.
+const REFRESH_STUCK = 120_000;
 const PENDING_WORDS = { pause: "正在暂停…", resume: "正在继续…", stop: "正在终止…", retire: "正在收尾…", archive: "正在归档…",
   unarchive: "正在取消归档…", delete: "正在删除…", tidy: "正在整理…", save: "正在保存…", "task-rm": "正在删除…", "backlog-rm": "正在删除…", request: "正在提交…", abandon: "正在放弃…" };
 const beginOp = (on, topic, op, kind = "topic", id = null) => {
@@ -633,8 +635,10 @@ export default class Dispatch extends View {
   }
 
   refresh(cx) {
-    if (this.loading) return;
-    this.loading = true;
+    // A read that has not come back in two minutes is dropped, so it cannot hold the panel on old content.
+    if (this.loading && Date.now() - this.loadingAt < REFRESH_STUCK) return;
+    if (this.loading) { this.token++; this.statsBusy = false; }
+    this.loading = true; this.loadingAt = Date.now();
     const token = this.token, ctx = this.ctx, startedAt = Date.now();
     cx.notify();
     cx.spawn(async (cx) => {
@@ -951,9 +955,12 @@ export default class Dispatch extends View {
   }
 
   // The space a Topic belongs to: the one that started it, else the one opened on its repository.
+  // The owner's space, else the space its runs were dispatched from (the same rule as the run list), else
+  // the space opened on its repository.
   topicSpace(topic) {
-    const all = spaces() ?? [];
-    return all.find((s) => s.id === topic.owner?.space) ?? all.find((s) => s.folder === topicRepo(topic)) ?? null;
+    const all = spaces() ?? [], live = terminals() ?? [], byRepo = repoSpaces(this.runs, live, all);
+    const id = topic.owner?.space ?? topic.runs.map((r) => runSpace(r, live, all, byRepo)).find(Boolean);
+    return all.find((s) => s.id === id) ?? all.find((s) => s.folder === topicRepo(topic)) ?? null;
   }
 
   // The title bar's Topic list: every Topic this panel knows, grouped by space (this space first, then the
