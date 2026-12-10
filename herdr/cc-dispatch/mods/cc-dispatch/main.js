@@ -2,7 +2,7 @@
 // same view through implicit, single-Task Topics. Only this file imports Herdr.
 // Only this file imports Herdr: model.js and loader.js are tested under node.
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, TextView, TextareaState, Textarea, ScrollHandle, Popover } from "gpui-base";
+import { v_flex, h_flex, TextView, TextareaState, Textarea, InputState, Input, ScrollHandle, Popover } from "gpui-base";
 import { exec, hc, run, spaces, agents, terminals, panes, focused, theme, settings, layout, openOverlay, closeOverlay, readTextFile, knownAgents, checking, notify, props as blockProps } from "herdr";
 import { statsKey, callTags, callStage, groupCalls, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, runSpace, repoSpaces, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, mainLive, taskHandoff, canTakeOverTask, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicRepo, topicKey, findTopic, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, parsePurgePlan, parseTidyPlan, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice, mainKey, ownerPresence, ownerUnfinished, topicExportName } from "./model.js";
 import { findRepo, knownRoots, loadPurgeRequest, loadRuns, loadReport, loadTasks, loadDiff, loadEvents, loadStopReport, loadHandoff, loadHandoffPrompt, controlRun, handOver, earlierReports, loadStats, loadBg, loadOutput, loadLive, loadQuota, archiveRun, saveAnswer, topicCmd, loadSummary, loadOwnerDraft } from "./loader.js";
@@ -81,6 +81,8 @@ const purgeSources = (entry) => [
   ...entry.plan.topics.map((topic) => ({ repo: topic.repo, id: topic.id })),
   ...entry.plan.runs.map((run) => runTopic({ repo: run.repo, dir: purgeRunDir(run) })),
 ];
+const MODEL_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+const KIND_NAMES = { research: "调研", design: "方案", review: "审查", dev: "开发", fix: "修复", test: "测试", report: "汇报", retro: "复盘" };
 const PURGE_COUNTS = { DELETED_TOPICS: "Topic", DELETED_RUNS: "运行", WORKTREES: "worktree", BRANCHES: "分支", SESSIONS: "session", SPACES: "空间", TABS: "标签页" };
 const purgeResult = (r) => {
   const counts = Object.fromEntries(Object.keys(PURGE_COUNTS).map((key) => [key, Number(outputValue(r.out, key)) || 0]));
@@ -432,6 +434,21 @@ export default class Dispatch extends View {
       this.approvalResult = null; this.decidedNote = null;
       this.noteBox = TextareaState.new({ rows: 3, placeholder: "写给申请方的附言；其他回复必须填写" });
       this.noteBox.on("change", (_e, cx) => cx.notify());
+      return;
+    }
+    if (this.role === "models") {
+      const p = blockProps() ?? {};
+      this.sending = false; this.failed = null; this.choiceOpen = null;
+      this.models = JSON.parse(JSON.stringify(p.data?.table ?? {})); this.modelsVersion = p.data?.version ?? null;
+      this.modelBoxes = new Map();
+      const box = (key, value, placeholder) => {
+        const state = InputState.new({ value: value ?? "", placeholder });
+        state.on("change", (_e, cx) => { this.failed = null; cx.notify(); });
+        this.modelBoxes.set(key, state);
+      };
+      for (const [name, a] of Object.entries(this.models.agents ?? {})) box(`agent:${name}`, a.model, "模型名");
+      for (const [kind, spec] of Object.entries(this.models.tasks ?? {}))
+        for (const [role, r] of Object.entries(spec.roles ?? {})) box(`role:${kind}:${role}`, r.model, "默认");
       return;
     }
     if (this.role === "tidy") {
@@ -1048,18 +1065,109 @@ export default class Dispatch extends View {
         openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 560, height: 390,
           props: { role: "topicimport", repo: this.repo, hd: this.topicHD(null), on: null } });
       }],
+      this.ctx?.on == null && ["models", "子 agent 模型", "bot", (cx) => this.openModels(cx)],
     ].filter(Boolean);
     const menu = v_flex().id("more-menu").w(180).p(4).gap(1).bg(t.background).border_1().border_color(t.border).rounded(8).shadow_lg();
     if (!entries.length) menu.child(div().px(8).py(8).text_size(S().small).text_color(t.muted).child("先打开一个仓库的空间"));
     menu.children(entries.map(([id, text, name, fn]) => h_flex().id(id).h(30).px(8).gap(8).flex_none().items_center().rounded(6)
       .cursor_pointer().hover((s) => s.bg(t.hover)).text_size(S().body)
-      .on_click((_e, cx) => { close(cx); fn(); })
+      .on_click((_e, cx) => { close(cx); fn(cx); })
       .child(icon(name, 13, t.muted)).child(text)));
     return Popover.new("more-popover").anchor("top_right")
       .open(this.headerMenu === "more").on_open_change((open, cx) => { this.headerMenu = open ? "more" : null; cx.notify(); })
       .trigger(h_flex().id("more").size(24).justify_center().items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
         .tooltip("更多操作").child(icon("more", 14, t.muted)))
       .content(menu);
+  }
+
+  // The dispatch table's models: read through `hd_dispatch.py table`, edited in a dialog, saved over the version read.
+  openModels(cx) {
+    const hd = this.topicHD(null);
+    cx.spawn(async () => {
+      const res = await topicCmd(io(null), hd, ["table"]).catch((e) => ({ ok: false, out: String(e?.message ?? e) }));
+      const data = res.ok ? parseJSON(res.out) : null;
+      if (!data?.table) {
+        notify({ title: "读不到派发表", level: "error", body: commandError(res.out) });
+        return;
+      }
+      openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 760, height: 680, props: { role: "models", hd, data } });
+    });
+  }
+
+  renderModels(t, p, close) {
+    const z = S(), table = this.models, agents = Object.keys(table.agents ?? {});
+    const agentOptions = agents.map((a) => [a, agentLabel(a)]);
+    const efforts = MODEL_EFFORTS.map((e) => [e, e]);
+    const pick = (id, value, options, onPick) => Popover.new(`${id}-pop`).anchor("top_left")
+      .open(this.choiceOpen === id).on_open_change((open, cx) => { this.choiceOpen = open ? id : null; cx.notify(); })
+      .trigger(h_flex().id(id).h(28).w(112).px(8).gap(4).flex_none().items_center().rounded(6).border_1().border_color(t.input)
+        .bg(t.raised).cursor_pointer().hover((s) => s.bg(t.hover))
+        .child((() => { const shown = options.find(([v]) => v === value)?.[1] ?? String(value);
+          return div().flex_1().min_w(0).truncate().tooltip(shown).text_size(z.small).child(shown); })())
+        .child(icon("chevron-down", 11, t.muted)))
+      .content(v_flex().id(`${id}-menu`).w(130).p(4).gap(1).bg(t.background).border_1().border_color(t.border).rounded(8).shadow_lg()
+        .children(options.map(([v, label]) => h_flex().id(`${id}-${v || "default"}`).h(26).px(8).items_center().rounded(5)
+          .cursor_pointer().hover((s) => s.bg(t.hover)).text_size(z.small).text_color(v === value ? t.foreground : t.muted)
+          .when(v === value, (el) => el.font_semibold())
+          .on_click((_e, cx) => { onPick(v); this.choiceOpen = null; this.failed = null; cx.notify(); }).child(label))));
+    const field = (key) => div().flex_1().min_w(0).child(Input.new(this.modelBoxes.get(key)).h(28).w_full());
+    const head = (...labels) => h_flex().flex_none().gap(8).text_size(z.small).text_color(t.muted)
+      .children(labels.map(([text, width]) => width ? div().w(width).flex_none().child(text) : div().flex_1().child(text)));
+    const body = v_flex().id("models-body").flex_1().min_h(0).gap(8).pr(6).overflow_y_scrollbar()
+      .child(div().flex_none().font_semibold().child("各 agent 默认"))
+      .child(head(["agent", 112], ["模型"], ["档位", 112]))
+      .children(agents.map((name) => h_flex().id(`agent-${name}`).flex_none().gap(8).items_center()
+        .child(div().w(112).flex_none().child(agentLabel(name)))
+        .child(field(`agent:${name}`))
+        .child(pick(`agent-${name}-effort`, table.agents[name].effort, efforts, (v) => { table.agents[name].effort = v; }))));
+    for (const [kind, spec] of Object.entries(table.tasks ?? {})) {
+      body.child(div().flex_none().pt(8).font_semibold().child(`${KIND_NAMES[kind] ?? kind}（${kind}）`))
+        .child(head(["角色", 112], ["派给", 112], ["不可用时", 112], ["模型"], ["档位", 112]));
+      for (const [role, r] of Object.entries(spec.roles ?? {})) {
+        const id = `role-${kind}-${role}`;
+        const fallbacks = [...agentOptions.filter(([a]) => a !== r.agent), ["skip", "跳过"], ["ask", "问我"]];
+        body.child(h_flex().id(id).flex_none().gap(8).items_center()
+          .child(div().w(112).flex_none().truncate().tooltip(role).child(role))
+          .child(pick(`${id}-agent`, r.agent, agentOptions, (v) => { r.agent = v; if (r.fallback === v) r.fallback = "ask"; }))
+          .child(pick(`${id}-fallback`, r.fallback, fallbacks, (v) => { r.fallback = v; }))
+          .child(field(`role:${kind}:${role}`))
+          .child(pick(`${id}-effort`, r.effort ?? "", [["", "默认"], ...efforts], (v) => { if (v) r.effort = v; else delete r.effort; })));
+      }
+    }
+    const save = (_e, cx) => {
+      if (this.sending) return;
+      const edited = JSON.parse(JSON.stringify(table));
+      for (const name of agents) edited.agents[name].model = this.modelBoxes.get(`agent:${name}`).value().trim();
+      for (const [kind, spec] of Object.entries(edited.tasks))
+        for (const [role, r] of Object.entries(spec.roles)) {
+          const model = this.modelBoxes.get(`role:${kind}:${role}`).value().trim();
+          if (model) r.model = model; else delete r.model;
+        }
+      const empty = agents.find((name) => !edited.agents[name].model);
+      if (empty) { this.failed = `${agentLabel(empty)} 的默认模型不能为空。`; cx.notify(); return; }
+      this.sending = true; this.failed = null; cx.notify();
+      cx.spawn(async (cx) => {
+        const res = await topicCmd(io(null), p.hd, ["table", "--save", JSON.stringify(edited), "--base", this.modelsVersion])
+          .catch((e) => ({ ok: false, out: String(e?.message ?? e) }));
+        this.sending = false;
+        if (res.ok) {
+          notify({ title: "子 agent 模型已保存", level: "success", body: "下一次派发起生效。" });
+          close();
+          return;
+        }
+        this.failed = outputValue(res.out, "FAILURE") === "TABLE_CHANGED"
+          ? "派发表在你编辑时被别处改过了，关掉后重新打开再改。" : `保存失败：${commandError(res.out)}`;
+        cx.notify();
+      });
+    };
+    return dialogFrame(t, "models", "子 agent 模型", [
+      note(t, "“模型”留空、“档位”选默认的角色用这个 agent 的默认设置。"),
+      body,
+      this.failed && note(t, this.failed, t.ansi1),
+    ], [
+      dialogButton("cancel", "取消", t, close),
+      dialogButton("go", this.sending ? "正在保存…" : "保存", t, save, "primary", !this.sending),
+    ], close);
   }
 
   renderTopics(t, cx) {
@@ -3688,6 +3796,7 @@ export default class Dispatch extends View {
     }
     if (p.role === "decide") return this.renderDecide(t, p, close);
     if (p.role === "tidy") return this.renderTidy(t, p, close);
+    if (p.role === "models") return this.renderModels(t, p, close);
     if (p.role === "purge" || p.role === "delete") return this.renderPurge(t, p, close);
     if (p.role === "control") {
       const run = p.run ?? {}, op = p.op;

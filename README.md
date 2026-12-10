@@ -196,6 +196,7 @@ herdr 或机器重启、终端被误关时，没正常结束的子 agent 在面�
 - 派 agy 前检查 agy 是否装了、`agy models` 里有没有该模型（缓存 1 小时）、magpie 读到的 Gemini 额度窗口是否用完；不行就按替补处理，输出 `FALLBACK=<原>→<替补> why=…`、`ROLE_SKIPPED` 或 `AGENT_UNAVAILABLE`。运行中途因额度、登录、模型不可用停下或退出、又没交合格回报的子 agent，替补是另一个 agent 时 `wait`/`collect` 自动移交给它接着做（同一任务和回报，下一轮）。
 - `limits.workers`：所有仓库、所有 Topic 合计同时工作的子 agent 上限（8）。满了时 `run` 排队并输出 `QUEUED=`、`POSITION=`，轮到时 `wait` 输出 `WAIT=slot`、`SLOT=<调用名>`；队列在 `~/.cc-dispatch/queue.json`，面板在该 Task 下显示“排队第 N 位”。
 - `owner`（每类 Task 的主 agent）目前只能是 `claude`；`gate`、`next` 由后续的 Topic 流程使用。
+- 面板标题栏“⋯”菜单里的“子 agent 模型”可直接改各 agent 的默认模型和档位，以及每个角色派给谁、替补、单独的模型和档位；保存时按派发表规则校验，编辑期间文件被别处改过就不覆盖（`hd_dispatch.py table` 读出、`table --save JSON --base 版本` 写回）。
 
 agy 子 agent 没有 Codex 的沙箱（弱隔离），只读调用只靠任务文件的规则约束。
 

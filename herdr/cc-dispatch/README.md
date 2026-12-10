@@ -185,6 +185,8 @@ agent 只能运行 `python3 $HD purge request --repo <仓库路径> --why "<清�
 ## 导出导入 Topic
 
 标题栏“⋯”菜单里有“新建 Topic”，本机空间还有“导入 Topic”，Topic 摘要顶部有“导出 Topic”。
+
+本机空间的“⋯”菜单里还有“子 agent 模型”：编辑派发表 `config/dispatch.json` 里各 agent 的默认模型和档位、各角色派给谁和替补，保存后下一次派发生效。
 导出时选位置，默认文件名为 `<标题>-topic.md`，面板调用
 `topic export --topic <id> --out <file>`，从 `EXPORTED=` 读文件路径、从 `REDACTED=` 读移除数。
 文件包含讨论、结论、未答待决项、backlog 与整理稿，不含项目代码、制品、终端、空间和密钥；

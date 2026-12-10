@@ -31,6 +31,7 @@ usage:
   hd_dispatch.py retire   --run DIR [--keep] [--force]
   hd_dispatch.py topic abandon --repo DIR --topic ID --task ID --reason TEXT [--force]
   hd_dispatch.py ask      --run DIR (--add FILE | --resolve ID --decision TEXT | --list)
+  hd_dispatch.py table    [--save JSON --base VERSION]
 
 freeze stops a helper and keeps what another agent needs: a progress note it is asked to write (to
 $CC_HD_HOME/<tag>/<call>/progress-r<k>.md, up to --ask s), its screen (agents/<call>/screen-r<k>.txt), a
@@ -5993,6 +5994,36 @@ def cmd_gate(a):
         fail(str(e), failure="TABLE", code=3)
 
 
+def cmd_table(a):
+    """The dispatch table as JSON with its version, or (--save) an edited table written over that version."""
+    cfg = config_lib()
+    path = cfg.path()
+    try:
+        text = path.read_text(encoding="utf-8")
+        current = json.loads(text)
+    except (OSError, ValueError) as e:
+        fail(f"cannot read the dispatch table {path}: {e}", failure="TABLE", code=3)
+    version = hashlib.sha256(text.encode()).hexdigest()[:16]
+    if a.save is None:
+        print(json.dumps({"path": str(path), "version": version, "table": current,
+                          "problems": cfg.problems(current)}, ensure_ascii=False))
+        return
+    if a.base != version:
+        fail("the dispatch table changed since it was read; open it again", failure="TABLE_CHANGED", code=3)
+    try:
+        table = json.loads(a.save)
+    except ValueError as e:
+        fail(f"the edited table is not JSON: {e}", failure="TABLE", code=3)
+    bad = cfg.problems(table)
+    if bad:
+        fail("; ".join(bad), failure="TABLE", code=3)
+    text = cfg.dumps(table)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}")
+    temporary.write_text(text, encoding="utf-8")
+    os.replace(temporary, path)
+    out(saved=path, version=hashlib.sha256(text.encode()).hexdigest()[:16])
+
+
 def next_kinds(kind):
     """The kinds the dispatch table suggests after a finished Task of `kind`, limited to kinds a Task can have."""
     cfg = config_lib()
@@ -9378,6 +9409,9 @@ def main():
     g.add_argument("--kind", required=True, choices=TOPIC_KINDS)
     g.add_argument("--point", default="start", choices=("start", "pick", "merge"),
                    help="start (every kind), pick (design: adopting a plan), merge (dev: merging into the base branch)")
+    tb = sub.add_parser("table", help="the dispatch table as JSON, or --save an edited one over --base")
+    tb.add_argument("--save", help="the whole edited table, as JSON")
+    tb.add_argument("--base", help="the version the edit started from (the read's version)")
     sub.add_parser("snapshot").add_argument("--dir", default=".")
     oi = sub.add_parser("owner-input")
     oi.add_argument("--terminal", required=True)
@@ -9530,7 +9564,7 @@ def main():
         if not a.all and a.notes:
             p.error("--notes is for handoff --all")
     try:
-        {"owner-input": cmd_owner_input, "topic": cmd_topic, "purge": cmd_purge, "tidy": cmd_tidy, "sweep": cmd_sweep, "card": cmd_card, "recover": cmd_recover, "adopt": cmd_adopt, "takeover": cmd_takeover, "release": cmd_release, "runs": cmd_runs, "delete": cmd_delete, "retire": cmd_retire, "ask": cmd_ask, "handoff": cmd_handoff, "handover": cmd_handover, "probe": cmd_probe, "gate": cmd_gate, "snapshot": cmd_snapshot, "run": cmd_run, "send": cmd_send, "wait": cmd_wait, "collect": cmd_collect,
+        {"owner-input": cmd_owner_input, "topic": cmd_topic, "purge": cmd_purge, "tidy": cmd_tidy, "sweep": cmd_sweep, "card": cmd_card, "recover": cmd_recover, "adopt": cmd_adopt, "takeover": cmd_takeover, "release": cmd_release, "runs": cmd_runs, "delete": cmd_delete, "retire": cmd_retire, "ask": cmd_ask, "handoff": cmd_handoff, "handover": cmd_handover, "probe": cmd_probe, "gate": cmd_gate, "table": cmd_table, "snapshot": cmd_snapshot, "run": cmd_run, "send": cmd_send, "wait": cmd_wait, "collect": cmd_collect,
          "status": cmd_status, "diagnose": cmd_diagnose, "cleanup": cmd_cleanup, "freeze": cmd_freeze,
          "pause": cmd_pause, "resume": cmd_resume, "stop": cmd_stop}[a.cmd](a)
     except FileUnreadable as e:
