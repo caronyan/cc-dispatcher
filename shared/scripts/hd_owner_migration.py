@@ -16,6 +16,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 _spec = importlib.util.spec_from_file_location("hd_dispatch", Path(__file__).with_name("hd_dispatch.py"))
+assert _spec is not None and _spec.loader is not None
 hd = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(hd)
 
