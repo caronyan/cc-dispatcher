@@ -204,7 +204,9 @@ test("absent owner badge and waiting row expose summon and keep the change-owner
   const badge = byId(root, `owner-${model.topicKey(topic)}`);
   assert.equal(badge.attrs.flex_none, true);
   assert.ok(elements(badge).some((element) => element.attrs.asset === programs[0].icon), "程序别名仍能找到图标");
-  assert.match(texts(badge).join(""), /负责人：不在.*唤起负责人.*换负责人/);
+  assert.match(texts(badge).join(""), /唤起负责人/);
+  assert.doesNotMatch(texts(badge).join(""), /负责人：不在|换负责人/);
+  assert.equal(byId(badge, `change-owner-${model.topicKey(topic)}`).attrs.tooltip, "换负责人");
   assert.match(badge.attrs.tooltip, /负责人：不在/);
   await h.click(byId(badge, `change-owner-${model.topicKey(topic)}`));
   assert.equal(h.overlays.at(-1).props.role, "owner-takeover");

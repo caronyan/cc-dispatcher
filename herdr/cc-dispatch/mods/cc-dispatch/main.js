@@ -268,11 +268,11 @@ const pill = (t, text, color) => h_flex().h(18).px(7).flex_none().items_center()
 
 function action(id, label, iconName, t, onClick, opts = {}) {
   const enabled = opts.enabled !== false, color = enabled ? opts.color ?? t.foreground : t.muted;
-  return h_flex().id(id).h(28).px(10).gap(5).flex_none().items_center().rounded(6).border_1().border_color(t.border)
-    .text_size(S().small).text_color(color).on_mouse_down("left", stop)
+  return h_flex().id(id).h(28).px(opts.iconOnly ? 7 : 10).gap(5).flex_none().items_center().rounded(6).border_1()
+    .border_color(t.border).text_size(S().small).text_color(color).on_mouse_down("left", stop)
     .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(onClick))
-    .when(Boolean(opts.tooltip), (el) => el.tooltip(opts.tooltip))
-    .child(icon(iconName, 12, color)).child(label);
+    .when(Boolean(opts.tooltip ?? (opts.iconOnly && label)), (el) => el.tooltip(opts.tooltip ?? label))
+    .child(icon(iconName, 12, color)).when(!opts.iconOnly, (el) => el.child(label));
 }
 
 const envelope = (color) => div().w(15).h(11).flex_none().rounded(2).border(1).border_color(color)
@@ -1393,11 +1393,11 @@ export default class Dispatch extends View {
       .child(div().size(6).flex_none().rounded_full()
         .when(presence === "absent", (el) => el.border(1).border_color(color))
         .when(presence !== "absent", (el) => el.bg(color)))
-      .child(div().text_size(S().label).text_color(color).child(label))
+      .when(presence !== "absent" || !enabled, (el) => el.child(div().text_size(S().label).text_color(color).child(label)))
       .when(presence === "absent" && enabled, (el) => el.child(action(`summon-owner-${topicKey(topic)}`, "唤起负责人", "send", t,
         (_e, cx) => { cx.stop_propagation(); this.summonOwner(cx, topic); }, { color: t.accent })))
       .when(enabled, (el) => el.child(action(`change-owner-${topicKey(topic)}`, "换负责人", "handover", t,
-        (_e, cx) => { cx.stop_propagation(); this.openOwnerTakeover(topic); })))
+        (_e, cx) => { cx.stop_propagation(); this.openOwnerTakeover(topic); }, { iconOnly: true })))
       .when(Boolean(topic.release), (el) => el
         .child(div().id(`owner-release-${topicKey(topic)}`).flex_none().text_size(S().label).text_color(t.accent)
           .tooltip(`来源：${topic.release.via === "agent" ? "原 agent" : "面板"} · ${topic.release.at != null ? new Date(Number(topic.release.at) * 1000).toLocaleString() : "时间未知"}`)
