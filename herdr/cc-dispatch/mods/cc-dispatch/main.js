@@ -1110,7 +1110,9 @@ export default class Dispatch extends View {
           .cursor_pointer().hover((s) => s.bg(t.hover)).text_size(z.small).text_color(v === value ? t.foreground : t.muted)
           .when(v === value, (el) => el.font_semibold())
           .on_click((_e, cx) => { onPick(v); this.choiceOpen = null; this.failed = null; cx.notify(); }).child(label))));
-    const field = (key) => div().flex_1().min_w(0).child(Input.new(this.modelBoxes.get(key)).h(28).w_full());
+    const field = (key) => div().id(`${key}-box`).flex_1().min_w(0).h(28).px(8).flex().items_center().rounded(6).border_1()
+      .border_color(t.input).bg(t.raised).cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .child(Input.new(this.modelBoxes.get(key)).h_full().w_full().text_size(z.small).text_color(t.foreground));
     const head = (...labels) => h_flex().flex_none().gap(8).text_size(z.small).text_color(t.muted)
       .children(labels.map(([text, width]) => width ? div().w(width).flex_none().child(text) : div().flex_1().child(text)));
     const body = v_flex().id("models-body").flex_1().min_h(0).gap(8).pr(6).overflow_y_scrollbar()
