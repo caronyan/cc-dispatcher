@@ -137,9 +137,9 @@ class RunOwnership(RunFixture):
         original = self.hd.run_topic_guard
 
         @contextlib.contextmanager
-        def adopted_before_lock(run):
+        def adopted_before_lock(run, **kwargs):
             self.hd.set_control(run, state="running", owner="t2")
-            with original(run):
+            with original(run, **kwargs):
                 yield
 
         with mock.patch.object(self.hd, "run_topic_guard", side_effect=adopted_before_lock):

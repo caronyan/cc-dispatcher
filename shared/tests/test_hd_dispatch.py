@@ -83,12 +83,12 @@ class Env:
         st["terminals"][name].update(kv)
         self.state.write_text(json.dumps(st))
 
-    def dispatch(self, call="a", mode="write", prompt="do it"):
+    def dispatch(self, call="a", mode="write", prompt="do it", **env):
         p = self.root / f"prompt-{call}.md"
         p.write_text(prompt)
         r = self.hd("run", "--run", str(self.run_dir), "--call", call, "--mode", mode,
                     *(("--role", "checker" if mode == "read" else "implementer") if self.run_dir.name.startswith("dev-")
-                      else ("--agent", "codex")), "--dir", str(self.repo), "--prompt", str(p), "--schema", str(self.schema))
+                      else ("--agent", "codex")), "--dir", str(self.repo), "--prompt", str(p), "--schema", str(self.schema), **env)
         assert r.returncode == 0, r.stdout + r.stderr
         return self.meta(call)
 

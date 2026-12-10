@@ -74,11 +74,11 @@ class TopicOwner(unittest.TestCase):
             self.hd.save_topic(self.w.repo, self.topic, data)
         return tid, run
 
-    def request_task(self, target="owner", agent=None):
+    def request_task(self, agent=None):
         tid = self.add_task()
         flags = ["--agent", agent] if agent else []
-        request = self.command("request", "--topic", self.topic, "--task", tid,
-                               "--target", target, *flags,
+        request = self.command("dispatch", "--topic", self.topic, "--task", tid,
+                               "--no-launch", *flags,
                                HC_TERMINAL_ID=(self.data().get("owner") or {}).get("terminal") or "")
         return tid, request["REQUEST"]
 
@@ -182,22 +182,20 @@ class TopicOwner(unittest.TestCase):
         self.assertFalse(self.hd.topic_owner_busy(self.w.repo, "t1"))
         self.assertFalse(self.hd.topic_owner_busy(self.w.repo, "t2"))
 
-    def test_dispatch_redelivers_after_owner_change_and_frees_old_and_new_owner(self):
+    def test_dispatch_stays_queued_after_owner_change_without_occupying_either_owner(self):
         tid, rid = self.request_task()
         self.w.patch("parent", status="idle", screen="\u276f ")
-        self.assertEqual(self.command("deliver")["DELIVERED"], f"{self.topic}:{rid}")
+        self.assertEqual(self.command("deliver")["DELIVERED"], "")
         receipt = self.data()["tasks"][tid]["request"]
-        self.assertEqual(receipt["delivered_to"], "t1")
-        self.assertTrue(self.hd.topic_owner_busy(self.w.repo, "t1"))
-        self.assertEqual(self.takeover("--force")["PENDING_REQUESTS"], "1")
+        self.assertEqual((receipt["id"], receipt["target"], receipt["delivered_at"]),
+                         (rid, "new_tab", None))
+        self.assertFalse(self.hd.topic_owner_busy(self.w.repo, "t1"))
+        self.assertEqual(self.takeover("--force")["PENDING_REQUESTS"], "0")
         self.assertEqual(self.data()["tasks"][tid]["request"], receipt)
         self.assertFalse(self.hd.topic_owner_busy(self.w.repo, "t1"))
         self.assertFalse(self.hd.topic_owner_busy(self.w.repo, "t2"))
-        self.assertEqual(self.command("deliver")["DELIVERED"], f"{self.topic}:{rid}")
-        self.assertEqual(self.data()["tasks"][tid]["request"]["delivered_to"], "t2")
-        self.assertTrue(self.hd.topic_owner_busy(self.w.repo, "t2"))
-        self.assertFalse(self.hd.topic_owner_busy(self.w.repo, "t1"))
         self.assertEqual(self.command("deliver")["DELIVERED"], "")
+        self.assertEqual(self.data()["tasks"][tid]["request"], receipt)
 
     def test_refinement_group_redelivers_all_items_without_rewriting_backlog_on_switch(self):
         items, rid = self.request_refine()
@@ -228,10 +226,10 @@ class TopicOwner(unittest.TestCase):
         self.assertEqual(self.takeover("--force")["PENDING_REQUESTS"], "0")
         self.assertEqual(self.command("deliver")["DELIVERED"], "")
         self.assertFalse(self.hd.topic_owner_busy(self.w.repo, "t1"))
-        self.assertTrue(self.hd.topic_owner_busy(self.w.repo, "t2"))
+        self.assertFalse(self.hd.topic_owner_busy(self.w.repo, "t2"))
 
     def test_new_tab_requests_are_never_delivered_or_counted_busy_for_owner(self):
-        tid, _ = self.request_task("new_tab", "codex")
+        tid, _ = self.request_task("codex")
         data = self.data()
         data["tasks"][tid]["request"].update(delivered_at=0, delivered_to="t1")
         self.hd.save_topic(self.w.repo, self.topic, data)
@@ -320,14 +318,14 @@ class TopicOwner(unittest.TestCase):
         reads = [line.removeprefix("READ=") for line in output.splitlines() if line.startswith("READ=")]
         self.assertEqual(reads, [notes["file"], imported["file"], str(self.folder / "summary.md"),
                                  str(self.folder / "decisions.md")])
-        self.assertIn("PENDING_REQUESTS=2", output)
+        self.assertIn("PENDING_REQUESTS=1", output)
         self.assertIn("UNACKED_MESSAGES=2", output)
         self.assertIn("NOTES_PENDING=" + notes["file"], output)
         self.assertNotIn("owner_notes", self.data())
         self.assertEqual((self.hd.MSG_DIR(self.w.repo) / f"{self.topic}.json").read_bytes(), previous)
 
     def test_new_tab_keeps_absent_owner_and_retry_is_idempotent(self):
-        tid, rid = self.request_task("new_tab", "codex")
+        tid, rid = self.request_task("codex")
         self.alter(owner_notes={"file": "old.md", "at": 0, "state": "ready"})
         self.absent()
         before = self.data()
@@ -347,7 +345,7 @@ class TopicOwner(unittest.TestCase):
         for state in ("paused", "handoff"):
             self.stub_task(state=state)
         self.stub_task(controller=None)
-        tid, rid = self.request_task("new_tab", "codex")
+        tid, rid = self.request_task("codex")
         owner = self.data()["owner"]
         self.absent()
         result = self.start(tid, rid, HC_TERMINAL_ID="t2")
@@ -357,7 +355,7 @@ class TopicOwner(unittest.TestCase):
         self.nudge.assert_not_called()
 
     def test_new_tab_does_not_replace_a_live_owner(self):
-        tid, rid = self.request_task("new_tab", "codex")
+        tid, rid = self.request_task("codex")
         owner = self.data()["owner"]
         result = self.start(tid, rid, HC_TERMINAL_ID="t2")
         self.assertNotIn("OWNER", result)
@@ -369,7 +367,7 @@ class TopicOwner(unittest.TestCase):
         independent, run = self.stub_task(controller="t3")
         self.hd.write_json(run / "control.json", {
             "state": "running", "owner": "t3", "adopted": {"from": "t9"}})
-        tid, rid = self.request_task("new_tab", "codex")
+        tid, rid = self.request_task("codex")
         self.absent()
         self.assertNotIn("OWNER", self.start(tid, rid, HC_TERMINAL_ID="t2"))
         self.assertEqual(self.data()["tasks"][independent]["run"], run.name)
@@ -378,7 +376,7 @@ class TopicOwner(unittest.TestCase):
 
     def test_pending_dependencies_prevent_new_tab_start(self):
         upstream, _ = self.stub_task()
-        tid, rid = self.request_task("new_tab", "codex")
+        tid, rid = self.request_task("codex")
         data = self.data()
         data["tasks"][tid]["depends_on"] = [upstream]
         self.hd.save_topic(self.w.repo, self.topic, data)
@@ -388,7 +386,7 @@ class TopicOwner(unittest.TestCase):
         self.assertEqual(self.data(), data)
 
     def test_invalid_new_tab_start_leaves_topic_unchanged(self):
-        tid, rid = self.request_task("new_tab", "codex")
+        tid, rid = self.request_task("codex")
         self.absent()
         before = self.data()
         for request, terminal, run, failure in (
@@ -417,7 +415,7 @@ class TopicOwner(unittest.TestCase):
         folder.mkdir(parents=True)
         self.hd.write_json(folder / "meta.json", {"call": "helper", "agent_dir": str(folder),
                                                  "parent": "t3", "started_at": 1})
-        _, rid = self.request_task()
+        _, rid = self.request_refine()
         self.assertTrue(self.hd.topic_deliverable(self.w.repo, self.topic)[0])
         self.w.patch("parent", status="idle", screen="\u276f ")
         self.assertEqual(self.command("deliver")["DELIVERED"], f"{self.topic}:{rid}")
@@ -588,6 +586,8 @@ class TopicOwner(unittest.TestCase):
         package = next(line.split("=", 1)[1] for line in package_output.splitlines() if line.startswith("HANDOFF="))
         for action, flags in (("adopt", ["--from", package]), ("takeover", ["--force"]), ("recover", [])):
             with self.subTest(action=action):
+                if action == "recover":
+                    self.hd.write_json(self.w.run_dir / "control.json", {"state": "running"})
                 before = self.records()
                 output = self.invoke(action, "--run", self.w.run_dir, *flags, code=3)
                 self.assertIn("FAILURE=OWNER_COORDINATES", output)

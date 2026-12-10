@@ -1345,8 +1345,6 @@ def run_topic_held(fn):
     @functools.wraps(fn)
     def wrapped(a):
         run = Path(a.run).resolve()
-        if fn.__name__ == "cmd_recover":
-            role_guard(os.environ.get("HC_TERMINAL_ID") or "", "task", run=run)
         refuse_if_adopted(run)
         call = getattr(a, "call", None)
         if call is not None:
@@ -2532,17 +2530,17 @@ def cmd_recover(a):
     one on the same task and folder), all idle, with the run paused and them held; if the main agent's terminal
     is gone too, leave a package for whoever takes over (the main agent's own session reopened, or another)."""
     run = Path(a.run).resolve()
-    role_guard(os.environ.get("HC_TERMINAL_ID") or "", "task", run=run)
-    refuse_if_adopted(run)
-    if a.call:
-        refuse_if_tidied(load(run, a.call))
     if not run.is_dir():
         fail(f"NO_RUN: {run}")
+    if a.call:
+        refuse_if_tidied(load(run, a.call))
+    refuse_if_adopted(run)
     c = control(run)
     if c["state"] in ("stopping", "stopped", "handoff"):
         out(run_control=c["state"])
         print(f"RUN_{c['state'].upper()}: recover only a running or paused run")
         sys.exit(3)
+    role_guard(os.environ.get("HC_TERMINAL_ID") or "", "task", run=run)
     ensure_home()
     hold = topic_hold(run)
     if hold:

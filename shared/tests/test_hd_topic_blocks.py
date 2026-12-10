@@ -337,22 +337,22 @@ class TopicBlocks(unittest.TestCase):
         self.assertEqual(self.data()["tasks"]["k5"]["depends_on"], ["k4"])
         self.assertEqual(self.data("B")["tasks"]["k1"]["depends_on"], ["A:k4"])
 
-    def test_refined_new_terminal_requests_each_remote_edge_once(self):
-        rid = self.refine_request(target="new_tab")
+    def test_refined_owner_requests_each_remote_edge_once(self):
+        rid = self.refine_request()
         drafts = [
             {"title": "One", "kind": "dev", "blocks": ["k1", "B:k1"]},
             {"title": "Two", "kind": "dev", "blocks": ["B:k1"]}]
         before = self.path("B").read_bytes()
-        result = self.refine(rid, drafts, terminal="t3")
+        result = self.refine(rid, drafts, terminal="t1")
         self.assertEqual(result, {"TASKS": "k4,k5", "APPROVAL": "B:a1,B:a2"})
         self.assertEqual(self.data()["tasks"]["k1"]["depends_on"], ["k4"])
         self.assertEqual(self.path("B").read_bytes(), before)
         approvals = self.hd.load_approvals(self.w.repo, "B")["items"]
         self.assertEqual([a["args"] for a in approvals], [
             {"task": "k1", "add_depends": "A:k4"}, {"task": "k1", "add_depends": "A:k5"}])
-        self.assertTrue(all(a["from"]["terminal"] == "t3" for a in approvals))
+        self.assertTrue(all(a["from"]["terminal"] == "t1" for a in approvals))
         snapshot = self.snapshot()
-        self.assertEqual(self.refine(rid, drafts, terminal="t3"), result)
+        self.assertEqual(self.refine(rid, drafts, terminal="t1"), result)
         self.assertEqual(self.snapshot(), snapshot)
 
     def test_refined_rejects_invalid_blocks_shapes_before_writing(self):

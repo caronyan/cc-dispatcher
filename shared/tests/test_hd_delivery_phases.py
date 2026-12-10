@@ -59,8 +59,12 @@ class DeliveryPhases(unittest.TestCase):
         return tid
 
     def request(self, rid, kind="dispatch", **fields):
-        return {"id": rid, "at": 1, "type": kind, "target": "owner", "agent": None,
-                "delivered_at": None, **fields}
+        request = {"id": rid, "at": 1, "type": kind,
+                   "target": "new_tab" if kind == "dispatch" else "owner", "agent": None,
+                   "delivered_at": None, **fields}
+        if kind == "dispatch":
+            request["approved"] = {"by": "user"}
+        return request
 
     def refine(self, topic="A", count=2):
         request = self.request(f"r-{topic}-refine", kind="refine", at=2)
@@ -137,6 +141,7 @@ class DeliveryPhases(unittest.TestCase):
             "    args=types.SimpleNamespace(run=str(repo/'.cc-dispatch'/'dev-x'),"
             "frm=sys.argv[6],force=True)\n"
             "    (hd.cmd_adopt if operation=='adopt' else hd.cmd_takeover)(args)\n"
+            "    hd.deliver_topics(repo,report=False)\n"
             "else:\n"
             "    hd.cmd_topic_notes(types.SimpleNamespace(repo=str(repo),topic=topic,"
             "ready=False,as_user=False))\n"
@@ -207,49 +212,48 @@ class DeliveryPhases(unittest.TestCase):
 
     def test_request_sender_uses_explicit_info_without_observation(self):
         self.new_topic()
-        tid = self.task()
+        self.refine(count=1)
         data = self.data()
+        request = self.hd.delivery_backlog(self.w.repo, "A")["items"][0]["request"]
         info, _ = self.hd.terminal_delivery_status("t1", "claude")
         with mock.patch.object(self.hd, "terminal_delivery_check",
                                side_effect=AssertionError("unexpected observation")):
             self.assertEqual(self.hd.deliver_topic_request(
-                self.w.repo, data, data["tasks"][tid]["request"], tid, None, info=info), "t1")
+                self.w.repo, data, request, None, ["b1"], info=info), "t1")
         call = self.w.hc_state()["calls"][-1]
-        self.assertEqual(call[:2], ["keys", "t1"])
-        self.assertEqual(call[-1], "enter")
-        self.assertIsNone(self.data()["tasks"][tid]["request"]["delivered_at"])
+        self.assertEqual(call[:2], ["send", "t1"])
+        self.assertEqual(call[-3:], ["--if", "idle", "--json"])
+        self.assertIsNone(self.hd.delivery_backlog(self.w.repo, "A")["items"][0]["request"]["delivered_at"])
         for reply in ('{"started":false}', '{"error":"refused"}'):
             with self.subTest(reply=reply), mock.patch.object(
                     self.hd, "hc", return_value=subprocess.CompletedProcess([], 0, reply, "")):
                 self.assertIsNone(self.hd.deliver_topic_request(
-                    self.w.repo, data, data["tasks"][tid]["request"], tid, None, info=info))
+                    self.w.repo, data, request, None, ["b1"], info=info))
 
     def test_request_observation_releases_topic_lock_and_keeps_concurrent_data(self):
         self.new_topic()
-        self.task()
+        self.refine(count=1)
         with self.observing() as (process, release):
             self.writer("A", "data['concurrent']={'kept':True}; hd.save_topic(repo,topic,data)")
             expected = self.data()
             release.touch()
-            self.assertEqual(self.result(self.finish(process))[0], [])
+            self.assertEqual(self.result(self.finish(process))[0], ["A:r-A-refine"])
         self.assertEqual(self.data(), expected)
-        self.assertFalse(self.sent())
-        self.assertEqual(self.deliver()[0], ["A:r-A-k1"])
+        self.assertEqual(len(self.sent()), 1)
+        self.assertEqual(self.deliver()[0], [])
         self.assertEqual(self.data()["concurrent"], {"kept": True})
 
     def test_request_revalidates_identity_content_binding_and_lifecycle(self):
         changes = {
             "owner_terminal": "data['owner'].update(terminal='t3',agent='codex')",
             "owner_session": "data['owner']['session']='new-session'",
-            "cancel": "data['tasks']['k1']['request']=None",
-            "replace": "data['tasks']['k1']['request']['id']='new-request'",
-            "target": "data['tasks']['k1']['request']['target']='new_tab'",
-            "resend": "data['tasks']['k1']['request']['delivered_at']=None",
-            "kind": "data['tasks']['k1']['kind']='review'",
-            "detail": "data['tasks']['k1']['detail']='new work'",
-            "binding": "data['tasks']['k1']['run']='dev-bound'",
-            "finished": "data['tasks']['k1']['finished_at']=0",
-            "abandoned": "data['tasks']['k1']['abandoned_at']=0",
+            "cancel": "backlog['items'][0]['request']=None",
+            "replace": "backlog['items'][0]['request']['id']='new-request'",
+            "target": "backlog['items'][0]['request']['target']='new_tab'",
+            "resend": "backlog['items'][0]['request']['delivered_at']=None",
+            "kind": "backlog['items'][0]['request']['type']='dispatch'",
+            "detail": "backlog['items'][0]['text']='new work'",
+            "membership": "backlog['items'].append(dict(backlog['items'][0],id='b2'))",
             "archived": "data['archived']=0",
             "paused": "data['paused_at']=0",
             "deleting": "data['deleting']=0",
@@ -259,18 +263,21 @@ class DeliveryPhases(unittest.TestCase):
             with self.subTest(change=name):
                 self.clear_topics()
                 self.new_topic()
-                self.task()
+                self.refine(count=1)
                 with self.observing() as (process, release):
-                    self.writer("A", change + "; hd.save_topic(repo,topic,data)")
+                    self.writer("A", "backlog=hd.delivery_backlog(repo,topic); " + change
+                                + "; hd.save_topic(repo,topic,data); hd.save_backlog(repo,topic,backlog)")
                     expected = self.data()
+                    backlog = self.hd.delivery_backlog(self.w.repo, "A")
                     release.touch()
                     self.assertEqual(self.result(self.finish(process))[0], [])
                 self.assertEqual(self.data(), expected)
+                self.assertEqual(self.hd.delivery_backlog(self.w.repo, "A"), backlog)
                 self.assertFalse(self.sent())
 
     def test_deleted_request_topic_is_not_recreated(self):
         self.new_topic()
-        self.task()
+        self.refine(count=1)
         with self.observing() as (process, release):
             self.writer("A", "shutil.rmtree(hd.topic_dir(repo,topic))")
             release.touch()
@@ -278,35 +285,39 @@ class DeliveryPhases(unittest.TestCase):
         self.assertFalse(self.hd.topic_dir(self.w.repo, "A").exists())
         self.assertFalse(self.sent())
 
-    def test_dependency_facts_are_rechecked_after_observation(self):
+    def test_dispatch_rechecks_dependency_facts_before_queuing(self):
         for was_done in (False, True):
             with self.subTest(was_done=was_done):
                 self.clear_topics()
                 self.new_topic()
                 self.new_topic("P", terminal="t3", agent="codex")
                 self.task("P", request=False, **({"finished_at": 0} if was_done else {}))
-                self.task(depends_on=["P:k1"])
-                with self.observing() as (process, release):
-                    change = ("data['tasks']['k1'].pop('finished_at')" if was_done else
-                              "data['tasks']['k1']['finished_at']=0")
-                    self.writer("P", change + "; hd.save_topic(repo,topic,data)")
-                    release.touch()
-                    delivered = self.result(self.finish(process))[0]
-                self.assertEqual(delivered, [] if was_done else ["A:r-A-k1"])
-                self.assertEqual(self.data()["tasks"]["k1"]["request"]["delivered_at"] is None,
-                                 was_done)
+                self.task(request=False, depends_on=["P:k1"])
+                for done in (was_done, not was_done):
+                    self.writer("P", "data['tasks']['k1']['finished_at']=" + ("0" if done else "None")
+                                + "; hd.save_topic(repo,topic,data)")
+                    result = self.w.hd("topic", "dispatch", "--repo", str(self.w.repo),
+                                       "--topic", "A", "--task", "k1", "--no-launch")
+                    self.assertEqual(result.returncode, 0 if done else 3, result.stdout + result.stderr)
+                    if done:
+                        self.assertEqual(self.data()["tasks"]["k1"]["request"]["target"], "new_tab")
+                    else:
+                        self.assertEqual(self.w.kv(result)["FAILURE"], "DEPENDS_PENDING")
+                    self.assertEqual(self.deliver()[0], [])
+                self.assertFalse(self.sent())
 
     def test_dependency_failure_is_reported_even_when_terminal_is_busy(self):
         self.new_topic()
         self.new_topic("P", terminal="t3", agent="codex")
         self.task("P", request=False)
-        self.task(depends_on=["P:k1"])
+        self.task(request=False, depends_on=["P:k1"])
         self.w.patch("parent", status="working")
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            self.assertEqual(self.deliver()[0], [])
-        self.assertIn("DEPENDS=P:k1", output.getvalue())
-        self.assertIn("FAILURE=DEPENDS_PENDING", output.getvalue())
+        result = self.w.hd("topic", "dispatch", "--repo", str(self.w.repo), "--topic", "A",
+                           "--task", "k1", "--no-launch")
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn("DEPENDS=P:k1", result.stdout)
+        self.assertEqual(self.w.kv(result)["FAILURE"], "DEPENDS_PENDING")
+        self.assertIsNone(self.data()["tasks"]["k1"]["request"])
 
     def test_refine_rechecks_members_and_updates_only_pending_member_receipts(self):
         self.new_topic()
@@ -355,12 +366,12 @@ class DeliveryPhases(unittest.TestCase):
                 self.w.patch("parent", state="live", status="idle", address="t1",
                              argv=["claude"], app="claude-code")
                 self.new_topic(terminal="parent")
-                self.task()
+                self.refine(count=1)
                 with self.observing() as (process, release):
                     self.w.patch("parent", **changes)
                     release.touch()
                     self.assertEqual(self.result(self.finish(process))[0], [])
-                self.assertIsNone(self.data()["tasks"]["k1"]["request"]["delivered_at"])
+                self.assertIsNone(self.hd.delivery_backlog(self.w.repo, "A")["items"][0]["request"]["delivered_at"])
                 self.assertFalse(self.sent())
 
     def test_notices_reload_outbox_and_keep_appended_events_and_latest_source(self):
@@ -429,12 +440,10 @@ class DeliveryPhases(unittest.TestCase):
         self.assertIsNone(json.loads(path.read_text())["events"][0]["delivered_at"])
         self.assertFalse(self.sent())
 
-    def test_notes_recheck_owner_tasks_and_competing_requested_or_ready_notes(self):
+    def test_notes_recheck_owner_and_competing_requested_or_ready_notes(self):
         changes = {
             "owner": "data['owner']['terminal']='t3'",
             "session": "data['owner']['session']='changed'",
-            "unknown_controller_task":
-                "data['tasks']['k1']={'title':'New task','run':'dev-unknown'}",
             "requested":
                 "data['owner_notes']={'state':'requested','at':123,'file':'competing.md'}",
             "ready": "data['owner_notes']={'state':'ready','at':123,'file':'competing.md'}",
@@ -495,10 +504,11 @@ class DeliveryPhases(unittest.TestCase):
                 self.new_topic()
                 self.new_topic("B", terminal="t2")
                 self.new_topic("Z", terminal="t3", agent="codex")
-                self.task()
-                self.task("B")
+                self.refine(count=1)
+                self.refine("B", count=1)
                 _, run = self.bound_task("Z", finished_at=None if starts_busy else 0)
                 events = []
+                indexes = []
                 real_index = self.hd.topic_busy_owners
 
                 def observe(terminal):
@@ -513,7 +523,8 @@ class DeliveryPhases(unittest.TestCase):
                 def index(repo):
                     self.assertFalse(any(lock["depth"] for lock in self.hd.store._LOCKS.values()))
                     events.append("index")
-                    return real_index(repo)
+                    indexes.append(real_index(repo))
+                    return indexes[-1]
 
                 with mock.patch.object(self.hd, "styled_screen", side_effect=observe), \
                         mock.patch.object(self.hd, "topic_busy_owners", side_effect=index) as indexed, \
@@ -522,7 +533,8 @@ class DeliveryPhases(unittest.TestCase):
                     delivered = self.hd.deliver_topics(self.w.repo, report=False)[0]
                 self.assertEqual(events, ["observe:t1", "observe:t2", "index"])
                 indexed.assert_called_once_with(self.w.repo)
-                self.assertEqual(delivered, ["A:r-A-k1", "B:r-B-k1"] if starts_busy else ["B:r-B-k1"])
+                self.assertEqual(indexes, [set() if starts_busy else {"t1"}])
+                self.assertEqual(delivered, ["A:r-A-refine", "B:r-B-refine"])
                 self.assertEqual(self.hd.control(run)["owner"], "t1")
 
     def test_busy_index_preserves_receipt_controller_fallback_and_completion_rules(self):
@@ -556,15 +568,15 @@ class DeliveryPhases(unittest.TestCase):
             (ended / "state.json").write_text("{damaged")
         _, finished = self.bound_task("B", controller=True)
         self.hd.write_json(finished / "state.json", {"finished": 0})
-        expected = {"receipt", "controller", "new-parent"}
+        expected = {"controller", "new-parent"}
         self.assertEqual(self.hd.topic_busy_owners(self.w.repo), expected)
-        for terminal in (*expected, "old", "old-parent", "ended", "stopped", "retired", None):
+        for terminal in (*expected, "receipt", "old", "old-parent", "ended", "stopped", "retired", None):
             self.assertEqual(self.hd.topic_owner_busy(self.w.repo, terminal), terminal in expected)
 
     def test_deduplicated_observation_and_aliases_allow_one_send_per_round(self):
         for topic, terminal in (("A", "t1"), ("B", "t1"), ("C", "parent")):
             self.new_topic(topic, terminal=terminal)
-            self.task(topic)
+            self.refine(topic, count=1)
         self.notice(source="C", terminal="parent")
         request_checks = []
         real_notices = self.hd.deliver_terminal_notices
@@ -578,7 +590,7 @@ class DeliveryPhases(unittest.TestCase):
                 mock.patch.object(self.hd, "styled_screen", return_value="\u276f "), \
                 mock.patch.object(self.hd, "deliver_terminal_notices", side_effect=terminal_notices):
             delivered, notices, _ = self.hd.deliver_topics(self.w.repo, report=False)
-        self.assertEqual(delivered, ["A:r-A-k1"])
+        self.assertEqual(delivered, ["A:r-A-refine"])
         self.assertEqual(notices, [])
         self.assertEqual(request_checks,
                          [mock.call("t1", "claude"), mock.call("parent", "claude")])
@@ -586,7 +598,8 @@ class DeliveryPhases(unittest.TestCase):
 
     def assert_adoption_observes_without_topic_lock(self, command):
         self.w.dispatch()
-        self.new_topic()
+        self.w.patch("third", app="claude-code", argv=["claude"], screen="\u276f suggested")
+        self.new_topic(terminal="t3")
         self.task(request=False, run=self.w.run_dir.name)
         self.hd.set_control(self.w.run_dir, state="running", owner="t1")
         self.hd.write_json(self.w.run_dir / "state.json", {"topic": "A", "task": "k1"})
@@ -599,16 +612,17 @@ class DeliveryPhases(unittest.TestCase):
             release.touch()
             output = self.finish(process)
         self.assertIn("ADOPTED=dev-x", output)
-        self.assertEqual(self.data()["owner"]["terminal"], "t2")
+        self.assertEqual(self.data()["owner"]["terminal"], "t3")
+        self.assertEqual(self.hd.control(self.w.run_dir)["owner"], "t2")
         self.assertEqual(self.data()["concurrent"], "kept")
-        self.assertEqual(len(self.sent("next")), 1)
-        self.assertTrue(all(item["request"]["delivered_to"] == "t2"
+        self.assertEqual(len(self.sent("third")), 1)
+        self.assertTrue(all(item["request"]["delivered_to"] == "t3"
                             for item in self.hd.delivery_backlog(self.w.repo, "A")["items"]))
 
-    def test_adopt_nudge_observes_after_releasing_the_outer_topic_and_run_locks(self):
+    def test_adopt_allows_delivery_after_releasing_the_outer_topic_and_run_locks(self):
         self.assert_adoption_observes_without_topic_lock("adopt")
 
-    def test_takeover_nudge_observes_after_releasing_the_outer_topic_and_run_locks(self):
+    def test_takeover_allows_delivery_after_releasing_the_outer_topic_and_run_locks(self):
         self.assert_adoption_observes_without_topic_lock("takeover")
 
     def test_unreadable_busy_facts_defer_dispatch_but_keep_refine_and_notices(self):
@@ -702,9 +716,10 @@ class DeliveryPhases(unittest.TestCase):
         repaired = json.loads(original)
         repaired[field] = "t3"
         self.hd.write_json(bad, repaired)
-        self.assertEqual(self.deliver(), (["A:r-A-k1"], [], []))
-        self.assertIsNotNone(self.data()["tasks"]["k1"]["request"]["delivered_at"])
-        self.assertEqual(len(self.sent()), len(sent_before) + 1)
+        self.assertEqual(self.deliver(), ([], [], []))
+        self.assertEqual(self.data()["tasks"]["k1"]["request"]["target"], "new_tab")
+        self.assertIsNone(self.data()["tasks"]["k1"]["request"]["delivered_at"])
+        self.assertEqual(self.sent(), sent_before)
         self.assertEqual(self.sent("next"), [*notices_before, "e1 result"])
 
     def test_invalid_control_owner_defers_dispatch_and_sends_independent_notice(self):

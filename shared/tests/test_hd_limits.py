@@ -1,5 +1,6 @@
 """Dev dispatch allowances use temporary runs and fake hc only."""
 import json
+import os
 from pathlib import Path
 from unittest import mock
 
@@ -209,11 +210,15 @@ class DispatchLimits(RunFixture):
                 self.w.run_dir = self.w.run_dir.parent / name
                 self.w.run_dir.mkdir()
                 self.hd.write_json(self.w.run_dir / "state.json", {"tasks": {"T1": {}}})
-                self.dispatch("T1", mode="write")
-                self.round("T1", 20)
-                self.assertIn("SENT=yes", self.send("T1"))
-                for index in range(5):
-                    self.dispatch(f"T1-check-r{index}", status="working")
+                terminal = f"worker-{name}"
+                self.w.set_terminals({terminal: {"address": terminal, "status": "working",
+                                                "app": "claude-code", "argv": ["claude"]}})
+                with mock.patch.dict(os.environ, HC_TERMINAL_ID=terminal):
+                    self.dispatch("T1", mode="write")
+                    self.round("T1", 20)
+                    self.assertIn("SENT=yes", self.send("T1"))
+                    for index in range(5):
+                        self.dispatch(f"T1-check-r{index}", status="working")
                 self.assertFalse((self.w.run_dir / "asks.json").exists())
 
     def test_dev_runs_without_a_prefix_are_limited(self):

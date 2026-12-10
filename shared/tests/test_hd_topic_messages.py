@@ -22,6 +22,8 @@ class Messages(unittest.TestCase):
             self.hd = module()
         self.a = self.command("init", "--title", "First\nTopic")["TOPIC"]
         self.b = self.command("init", "--title", "Second", HC_TERMINAL_ID="t2")["TOPIC"]
+        self.command("takeover", "--topic", self.a)
+        self.command("takeover", "--topic", self.b, HC_TERMINAL_ID="t2")
 
     def raw(self, command, *args, code=0, **env):
         if command in self.hd.TOPIC_WRITER_COMMANDS and "--topic" in args:
@@ -75,6 +77,13 @@ class Messages(unittest.TestCase):
 
     def bind(self, topic, run, terminal):
         task = self.command("task-add", "--topic", topic, "--title", "Bound task", "--kind", "dev")["TASK"]
+        data = self.hd.load_topic(self.w.repo, topic)
+        if data["owner"]["terminal"] == terminal:
+            coordinator = f"owner-{terminal}"
+            agent = data["owner"]["agent"]
+            self.w.set_terminals({coordinator: {"address": coordinator, "status": "idle",
+                                               "app": agent, "argv": [agent]}})
+            self.alter(topic, owner=dict(data["owner"], terminal=coordinator))
         self.command("start", "--run", run, "--topic", topic, "--task", task, HC_TERMINAL_ID=terminal)
         return task
 
@@ -451,8 +460,7 @@ class Messages(unittest.TestCase):
 
     def test_task_end_notices_wait_while_a_follower_topic_is_unreadable(self):
         self.command("follow", "--topic", self.b, "--target", self.a, HC_TERMINAL_ID="t2")
-        task = self.command("task-add", "--topic", self.a, "--title", "Watched", "--kind", "dev")["TASK"]
-        self.command("start", "--run", self.w.run_dir, "--topic", self.a, "--task", task)
+        task = self.bind(self.a, self.w.run_dir, "t1")
         path, read = self.topic_path(self.b), self.hd.Path.read_text
 
         def unreadable(current, *args, **kwargs):
@@ -486,14 +494,14 @@ class Messages(unittest.TestCase):
     def test_reopening_a_run_finishes_archive_cleanup_before_new_questions_are_sent(self):
         self.bind(self.a, self.w.run_dir, "t1")
         self.command("finish", "--run", self.w.run_dir, "--line", "Done")
-        first = self.send()
+        first = self.send(HC_TERMINAL_ID="owner-t1")
         with mock.patch.object(self.hd, "close_topic_messages", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
-                self.invoke("archive", "--topic", self.a)
+                self.invoke("archive", "--topic", self.a, HC_TERMINAL_ID="owner-t1")
         self.hd.activate_run(self.w.run_dir)
         with mock.patch.object(self.hd, "nudge"):
             self.invoke("msg", "--topic", self.a, "--to", self.b,
-                        "--kind", "question", "--text=After reopening")
+                        "--kind", "question", "--text=After reopening", HC_TERMINAL_ID="owner-t1")
         self.command("deliver")
         self.assertEqual(self.messages(self.b)["items"][0]["id"], first)
         self.assertEqual([self.hd.question_state(item) for item in self.messages(self.b)["items"]],
@@ -513,8 +521,9 @@ class Messages(unittest.TestCase):
     def test_dispatched_run_terminal_can_message_without_an_explicit_control_owner(self):
         task = self.bind(self.b, self.w.run_dir, "t2")
         self.hd.write_json(self.w.run_dir / "control.json", {"state": "running"})
-        self.w.dispatch()
-        result = self.command("msg", "--run", self.w.run_dir, "--to", self.a, "--text=From run")
+        self.w.dispatch(HC_TERMINAL_ID="task-main")
+        result = self.command("msg", "--run", self.w.run_dir, "--to", self.a, "--text=From run",
+                              HC_TERMINAL_ID="task-main")
         item = next(item for item in self.messages(self.a)["items"] if item["id"] == result["MESSAGE"])
         self.assertEqual((item["from"]["run"], item["from"]["task"]), (self.w.run_dir.name, task))
         self.hd.write_json(self.w.run_dir / "control.json", {"state": "running", "owner": "t2"})

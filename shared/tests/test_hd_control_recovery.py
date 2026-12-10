@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import select
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -166,16 +167,20 @@ class TakeoverPresence(RunFixture):
             '"status":{"state":"idle","app":null}}', ""),
     )
 
-    def setup_owner(self, suffix):
+    def setup_owner(self, suffix, owner_terminal="t3"):
+        shutil.rmtree(self.w.repo / ".cc-dispatch", ignore_errors=True)
         self.w.run_dir = self.w.repo / ".cc-dispatch" / f"dev-presence-{suffix}"
-        self.w.run_dir.mkdir()
+        self.w.run_dir.mkdir(parents=True)
         self.w.dispatch(mode="read")
         self.hd.set_control(self.w.run_dir, state="running", owner="t1")
-        self.w.set_terminals({"next": {"address": "t2", "status": "idle",
-                                      "app": "codex", "argv": ["codex"]}})
+        self.w.set_terminals({name: {"address": terminal, "status": "idle",
+                                    "app": "codex", "argv": ["codex"]}
+                              for name, terminal in (("next", "t2"), ("coordinator", "t3"),
+                                                     ("replacement", "t4"))})
         topic = f"presence-{suffix}"
         self.hd.save_topic(self.w.repo, topic, self.hd.new_topic_data(
-            topic, "Presence", {"terminal": "t1", "agent": "claude"}))
+            topic, "Presence", {"terminal": owner_terminal,
+                                "agent": "claude" if owner_terminal == "t1" else "codex"}))
         return topic
 
     @contextlib.contextmanager
@@ -183,7 +188,7 @@ class TakeoverPresence(RunFixture):
         original = self.hd.hc
 
         def queried(*args, **kwargs):
-            if args[:2] == ("get", "t1"):
+            if args[:2] in (("get", "t1"), ("get", "t3")):
                 code, stdout, stderr = response
                 return subprocess.CompletedProcess(args, code, stdout=stdout, stderr=stderr)
             return original(*args, **kwargs)
@@ -206,7 +211,7 @@ class TakeoverPresence(RunFixture):
     def test_topic_takeover_keeps_ownership_when_the_previous_owner_cannot_be_observed(self):
         for index, response in enumerate(self.UNKNOWN):
             with self.subTest(response=response):
-                topic = self.setup_owner(f"topic-{index}")
+                topic = self.setup_owner(f"topic-{index}", owner_terminal="t1")
                 before = self.files(self.w.repo / ".cc-dispatch")
                 with self.owner_query(response), mock.patch.dict(os.environ, HC_TERMINAL_ID="t2"):
                     self.direct("topic_takeover", repo=str(self.w.repo), topic=topic,
@@ -219,10 +224,11 @@ class TakeoverPresence(RunFixture):
                 topic = self.setup_owner(f"absent-{index}")
                 with self.owner_query(response), mock.patch.dict(os.environ, HC_TERMINAL_ID="t2"):
                     self.direct("takeover", run=str(self.w.run_dir), force=False)
-                    self.direct("topic_takeover", repo=str(self.w.repo), topic=topic, force=False)
+                    with mock.patch.dict(os.environ, HC_TERMINAL_ID="t4"):
+                        self.direct("topic_takeover", repo=str(self.w.repo), topic=topic, force=False)
                 self.assertEqual(self.hd.control(self.w.run_dir)["owner"], "t2")
                 self.assertEqual(self.w.meta()["parent"], "t2")
-                self.assertEqual(self.hd.load_topic(self.w.repo, topic)["owner"]["terminal"], "t2")
+                self.assertEqual(self.hd.load_topic(self.w.repo, topic)["owner"]["terminal"], "t4")
 
     def test_unknown_owner_still_allows_self_recovery_handoff_and_explicit_force(self):
         for mode in ("self", "handoff", "force"):
@@ -234,8 +240,9 @@ class TakeoverPresence(RunFixture):
                 with self.owner_query(self.UNKNOWN[0]), mock.patch.dict(os.environ, HC_TERMINAL_ID=terminal):
                     output = self.direct("takeover", run=str(self.w.run_dir), force=mode == "force")
                     if mode != "handoff":
-                        self.direct("topic_takeover", repo=str(self.w.repo), topic=topic,
-                                    force=mode == "force")
+                        with mock.patch.dict(os.environ, HC_TERMINAL_ID="t3" if mode == "self" else "t4"):
+                            self.direct("topic_takeover", repo=str(self.w.repo), topic=topic,
+                                        force=mode == "force")
                 self.assertIn(f"TAKEOVER={'self' if mode == 'self' else 'adopted'}", output)
                 self.assertEqual(self.hd.control(self.w.run_dir)["owner"], terminal)
 
@@ -251,15 +258,23 @@ class RetirementPresence(RunFixture):
     )
 
     def setup_owner(self, suffix, bound):
+        shutil.rmtree(self.w.repo / ".cc-dispatch", ignore_errors=True)
         self.w.run_dir = self.w.repo / ".cc-dispatch" / f"dev-retirement-{suffix}"
-        self.w.run_dir.mkdir()
+        self.w.run_dir.mkdir(parents=True)
         meta = self.w.dispatch(mode="read")
         if bound:
             started = self.command("topic", "start", "--run", self.w.run_dir)
             other = self.w.run_dir.with_name(self.w.run_dir.name + "-other")
             other.mkdir()
-            self.command("topic", "start", "--run", other, "--topic", started["TOPIC"])
+            self.w.set_terminals({"other-task": {"address": "t3", "status": "working",
+                                                 "app": "codex", "argv": ["codex"]}})
+            self.command("topic", "start", "--run", other, "--topic", started["TOPIC"],
+                         HC_TERMINAL_ID="t3")
         self.new_owner()
+        if bound:
+            data = self.hd.load_topic(self.w.repo, started["TOPIC"])
+            data["owner"] = self.hd.topic_owner()
+            self.hd.save_topic(self.w.repo, started["TOPIC"], data)
         self.w.patch(meta["name"], status="idle")
         self.assertEqual(self.hd.control(self.w.run_dir)["owner"], "t2")
         self.assertEqual(self.w.meta()["parent"], "t2")

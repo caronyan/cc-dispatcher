@@ -18,6 +18,16 @@ class TopicAbandon(unittest.TestCase):
         self.folder = self.w.repo / ".cc-dispatch" / "topics" / self.topic
 
     def command(self, name, *args, code=0, **env):
+        if name == "abandon":
+            topic = args[args.index("--topic") + 1]
+            task_id = args[args.index("--task") + 1]
+            data = self.hd.read_json(self.hd.topic_dir(self.w.repo, topic) / "topic.json", {})
+            task = data.get("tasks", {}).get(task_id, {})
+            run = self.w.repo / ".cc-dispatch" / (task.get("run") or "missing")
+            if task.get("run") and not self.hd.topic_task_done(task, run):
+                env.setdefault("HC_TERMINAL_ID", self.hd.run_message_controller(run) or "")
+        if name in self.hd.TOPIC_WRITER_COMMANDS:
+            env.setdefault("HC_TERMINAL_ID", "")
         result = self.w.hd("topic", name, "--repo", str(self.w.repo), *map(str, args), **env)
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return self.w.kv(result)
@@ -47,8 +57,11 @@ class TopicAbandon(unittest.TestCase):
     def test_missing_run_records_reason_and_unblocks_delivery_stop_archive_and_delete(self):
         self.bind()
         shutil.rmtree(self.w.run_dir)
+        self.command("takeover", "--topic", self.topic)
         queued = self.add_task("Next task")
-        request = self.command("request", "--topic", self.topic, "--task", queued)
+        self.command("dispatch", "--topic", self.topic, "--task", queued, "--no-launch")
+        item = self.command("backlog-add", "--topic", self.topic, "--text", "Next question")["ITEM"]
+        request = self.command("request", "--topic", self.topic, "--items", item)
         self.w.patch("parent", status="idle", screen="previous output\n\u276f ")
         self.assertFalse(self.hd.topic_owner_busy(self.w.repo, "t1"))
         self.assertEqual(self.command("deliver")["DELIVERED"], f"{self.topic}:{request['REQUEST']}")
@@ -65,7 +78,8 @@ class TopicAbandon(unittest.TestCase):
                          f"## {self.task} Task\uff08dev\uff09\n\u5df2\u653e\u5f03\uff1aNo one will continue\n\n")
         self.assertTrue(self.hd.topic_task_done(task, self.w.run_dir))
         # A missing controller does not keep the owner busy; the queued request was already delivered.
-        self.assertIsNotNone(self.data()["tasks"][queued]["request"]["delivered_at"])
+        self.assertIsNone(self.data()["tasks"][queued]["request"]["delivered_at"])
+        self.assertIsNotNone(self.hd.load_backlog(self.w.repo, self.topic)["items"][0]["request"]["delivered_at"])
         self.assertEqual(self.command("deliver")["DELIVERED"], "")
         self.assertEqual(self.command("stop", "--topic", self.topic)["STOPPED"], "")
         self.assertEqual(self.command("archive", "--topic", self.topic)["ARCHIVED"], self.topic)

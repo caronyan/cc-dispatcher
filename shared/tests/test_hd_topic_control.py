@@ -32,15 +32,25 @@ class TopicControl(unittest.TestCase):
             topic = args[args.index("--topic") + 1]
             data = self.hd.read_json(self.hd.topic_dir(self.w.repo, topic) / "topic.json", {})
             env["HC_TERMINAL_ID"] = (data.get("owner") or {}).get("terminal") or ""
+        if name == "start":
+            run = self.hd.Path(args[args.index("--run") + 1])
+            parent = self.hd.Path(args[args.index("--parent") + 1]) if "--parent" in args else run
+            terminal = self.hd.run_message_controller(parent) or f"task-{run.name}"
+            self.w.set_terminals({terminal: {"address": terminal, "status": "idle",
+                                            "app": "claude-code", "argv": ["claude"]}})
+            env["HC_TERMINAL_ID"] = terminal
+        if name == "finish":
+            run = self.hd.Path(args[args.index("--run") + 1])
+            env["HC_TERMINAL_ID"] = self.hd.run_message_controller(run) or ""
         result = self.w.hd("topic", name, "--repo", str(self.w.repo), *map(str, args), **env)
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return self.w.kv(result)
 
     def init(self, owner=None):
-        args = ["--title", "Topic"]
-        if owner:
-            args += ["--owner", owner]
-        return self.command("init", *args)["TOPIC"]
+        topic = self.command("init", "--title", "Topic")["TOPIC"]
+        with mock.patch.dict(os.environ, self.w.env(HC_TERMINAL_ID=owner or "t1")):
+            self.alter(topic, owner=self.hd.topic_owner())
+        return topic
 
     def task(self, topic=None):
         return self.command("task-add", "--topic", topic or self.topic, "--title", "Task",
@@ -58,6 +68,9 @@ class TopicControl(unittest.TestCase):
         run.mkdir(exist_ok=True)
         self.command("start", "--run", run, "--topic", topic or self.topic, "--task", task)
         return run
+
+    def dispatch(self):
+        return self.w.dispatch(HC_TERMINAL_ID=self.hd.run_message_controller(self.w.run_dir))
 
     def data(self, topic=None):
         return self.hd.load_topic(self.w.repo, topic or self.topic)
@@ -126,26 +139,25 @@ class TopicControl(unittest.TestCase):
                 self.assertIn("invalid value", result.stderr)
                 self.assertEqual(self.w.hc_state(), before)
 
-    def test_claude_dispatch_keys_and_resend_do_not_duplicate_delivery(self):
-        task = self.task()
-        request = self.request(task=task)
+    def test_claude_refinement_send_and_resend_do_not_duplicate_delivery(self):
+        item = self.item()
+        request = self.request(items=[item])
         expected = f"{self.topic}:{request['REQUEST']}"
         self.assertEqual(self.delivery(), expected)
         message = json.loads(request["MESSAGE"])
         self.assertEqual(self.owner_sent(), [message])
-        keys = [call for call in self.w.hc_state()["calls"] if call[0] == "keys"]
-        self.assertEqual(keys, [["keys", "t1", *("space" if c == " " else c for c in message), "enter"]])
-        at = self.data()["tasks"][task]["request"]["delivered_at"]
+        sends = [call for call in self.w.hc_state()["calls"] if call[0] == "send"]
+        self.assertEqual(sends, [["send", "t1", message, "--if", "idle", "--json"]])
+        at = self.backlog()["items"][0]["request"]["delivered_at"]
         self.assertIsInstance(at, (float, int))
         self.assertEqual(self.delivery(), "")
-        self.assertEqual(self.data()["tasks"][task]["request"]["delivered_at"], at)
-        self.command("request", "--topic", self.topic, "--task", task, "--resend")
+        self.assertEqual(self.backlog()["items"][0]["request"]["delivered_at"], at)
+        self.command("request", "--topic", self.topic, "--items", item, "--resend")
         self.assertEqual(self.delivery(), expected)
         self.assertEqual(self.owner_sent(), [message, message])
 
     def test_claude_checks_only_the_last_prompt_and_allows_done(self):
-        task = self.task()
-        self.request(task=task)
+        self.request(items=[self.item()])
         self.w.patch("parent", screen="❯ earlier\noutput\n│ ❯ draft still being typed")
         self.assertEqual(self.delivery(), "")
         self.assertFalse(self.owner_sent())
@@ -157,7 +169,7 @@ class TopicControl(unittest.TestCase):
         task = self.task()
         self.request(task=task, *("--target", "new_tab"))
         self.assertEqual(self.delivery(), "")
-        self.request(task=task)
+        self.request(items=[self.item()])
         for field in ("archived", "paused_at", "deleting"):
             with self.subTest(field=field):
                 self.alter(**{field: 0})
@@ -177,6 +189,7 @@ class TopicControl(unittest.TestCase):
 
     def test_refine_groups_items_into_one_conditional_send_even_with_active_task(self):
         self.start(self.task())
+        self.dispatch()
         items = [self.item(), self.item()]
         request = self.request(items=items)
         self.assertEqual(self.delivery(), f"{self.topic}:{request['REQUEST']}")
@@ -188,36 +201,32 @@ class TopicControl(unittest.TestCase):
         self.assertEqual(len(set(delivered)), 1)
         self.assertEqual(self.delivery(), "")
 
-    def test_non_claude_dispatch_uses_owner_agent_and_conditional_send(self):
+    def test_non_claude_refinement_uses_owner_agent_and_conditional_send(self):
         owner = dict(self.data()["owner"], agent="codex")
         self.alter(owner=owner)
         self.w.patch("parent", app="codex", argv=["codex"], screen="❯ user draft")
-        task = self.task()
-        request = self.request(task=task, *("--agent", "claude"))
+        request = self.request(items=[self.item()], *("--agent", "claude"))
         self.assertTrue(self.delivery())
-        self.assertEqual(self.owner_sent(),
-                         [f"按 cc-herdr-dispatch-dev skill 执行，参数：--topic {self.topic} --task {task}"
-                          f" --request {request['REQUEST']}"])
+        self.assertEqual(self.owner_sent(), [json.loads(request["MESSAGE"])])
+        self.assertIn("请细化 Topic", self.owner_sent()[0])
         self.assertFalse(any(call[0] in ("keys", "read") for call in self.w.hc_state()["calls"]))
         self.assertEqual(self.w.hc_state()["calls"][-1][-3:], ["--if", "idle", "--json"])
 
-    def test_done_owner_receives_dispatch_and_refinement_without_a_condition(self):
-        for agent, request_type in (("codex", "dispatch"), ("agy", "dispatch"),
-                                    ("codex", "refine"), ("agy", "refine"), ("claude", "refine")):
-            with self.subTest(agent=agent, request_type=request_type):
+    def test_done_owner_receives_refinement_without_a_condition(self):
+        for agent in ("codex", "agy", "claude"):
+            with self.subTest(agent=agent):
                 self.alter(owner=dict(self.data()["owner"], agent=agent))
                 self.w.patch("parent", app=agent, argv=[agent], status="done")
-                task = self.task() if request_type == "dispatch" else None
-                item = self.item() if request_type == "refine" else None
-                request = self.request(task=task, items=[item] if item else None)
+                item = self.item()
+                request = self.request(items=[item])
                 try:
                     self.assertEqual(self.delivery(), f"{self.topic}:{request['REQUEST']}")
                     call = self.w.hc_state()["calls"][-1]
                     self.assertEqual(call, ["send", "t1", json.loads(request["MESSAGE"]), "--json"])
-                    saved = (self.data()["tasks"][task] if task else self.backlog()["items"][-1])
+                    saved = self.backlog()["items"][-1]
                     self.assertIsNotNone(saved["request"]["delivered_at"])
                 finally:
-                    self.request(task=task, items=[item] if item else None, *("--cancel",))
+                    self.request(items=[item], *("--cancel",))
 
     def test_delivery_requires_the_current_recognized_owner_agent(self):
         task = self.task()
@@ -238,14 +247,13 @@ class TopicControl(unittest.TestCase):
             self.request(task=task if request_type == "dispatch" else None,
                          items=[item] if request_type == "refine" else None, *("--cancel",))
 
-    def test_delivery_normalizes_owner_agent_names_before_selecting_claude_keys(self):
+    def test_delivery_normalizes_owner_agent_names_before_sending_refinement(self):
         self.alter(owner=dict(self.data()["owner"], agent="claude-code"))
         self.w.patch("parent", app="claude-code", argv=["/usr/local/bin/claude"])
-        task = self.task()
-        request = self.request(task=task)
+        request = self.request(items=[self.item()])
         self.assertEqual(self.delivery(), f"{self.topic}:{request['REQUEST']}")
-        self.assertTrue(self.owner_sent()[0].startswith("/cc-herdr-dispatch-dev "))
-        self.assertEqual(self.w.hc_state()["calls"][-1][0], "keys")
+        self.assertEqual(self.owner_sent(), [json.loads(request["MESSAGE"])])
+        self.assertEqual(self.w.hc_state()["calls"][-1][0], "send")
 
     def test_refinement_title_replaces_line_breaks_and_controls_with_spaces(self):
         title = "First\nSecond\r\t\x1b\x7f\x85\u2028\u2029\u200bLast"
@@ -261,35 +269,26 @@ class TopicControl(unittest.TestCase):
         self.assertEqual(self.owner_sent(), [message])
         self.assertEqual(self.data()["title"], title)
 
-    def test_failed_send_keys_or_read_leave_request_undelivered(self):
-        task = self.task()
-        self.request(task=task)
+    def test_failed_send_or_observation_leaves_request_undelivered(self):
+        self.request(items=[self.item()])
         self.w.patch("parent", refuse=True)
         self.assertEqual(self.delivery(), "")
-        self.assertIsNone(self.data()["tasks"][task]["request"]["delivered_at"])
+        self.assertIsNone(self.backlog()["items"][0]["request"]["delivered_at"])
         self.alter(owner=dict(self.data()["owner"], agent="codex"))
         self.w.patch("parent", app="codex", argv=["codex"])
         self.assertEqual(self.delivery(), "")
-        self.assertIsNone(self.data()["tasks"][task]["request"]["delivered_at"])
+        self.assertIsNone(self.backlog()["items"][0]["request"]["delivered_at"])
         self.alter(owner=dict(self.data()["owner"], agent="claude"))
         self.w.patch("parent", app="claude-code", argv=["claude"])
-        real_hc = self.hd.hc
-
-        def failed_read(*args, **kwargs):
-            if args[0] == "read":
-                return subprocess.CompletedProcess(args, 1, "", "read failed")
-            return real_hc(*args, **kwargs)
-
-        self.w.patch("parent", refuse=False)
-        with mock.patch.object(self.hd, "hc", side_effect=failed_read):
+        self.w.patch("parent", refuse=False, screen="❯ draft")
+        with mock.patch.object(self.hd, "styled_screen", return_value=None):
             self.assertEqual(self.direct("deliver")["DELIVERED"], "")
-        self.assertIsNone(self.data()["tasks"][task]["request"]["delivered_at"])
+        self.assertIsNone(self.backlog()["items"][0]["request"]["delivered_at"])
 
     def test_conditional_send_closes_the_status_change_race(self):
         self.alter(owner=dict(self.data()["owner"], agent="codex"))
         self.w.patch("parent", app="codex", argv=["codex"])
-        task = self.task()
-        self.request(task=task)
+        self.request(items=[self.item()])
         real_hc = self.hd.hc
 
         def change_status(*args, **kwargs):
@@ -299,11 +298,11 @@ class TopicControl(unittest.TestCase):
 
         with mock.patch.object(self.hd, "hc", side_effect=change_status):
             self.assertEqual(self.direct("deliver")["DELIVERED"], "")
-        self.assertIsNone(self.data()["tasks"][task]["request"]["delivered_at"])
+        self.assertIsNone(self.backlog()["items"][0]["request"]["delivered_at"])
         self.assertFalse(self.owner_sent())
         self.assertFalse(any(call[0] == "send" for call in self.w.hc_state()["calls"]))
 
-    def test_dispatch_waits_for_active_tasks_in_same_or_other_topic(self):
+    def test_dispatch_stays_in_new_tab_queue_while_active_tasks_change_state(self):
         task = self.task()
         request = self.request(task=task)
         other = self.init()
@@ -311,13 +310,13 @@ class TopicControl(unittest.TestCase):
         run = self.start(active, topic=other)
         self.assertEqual(self.delivery(), "")
         self.set_task(active, topic=other, finished_at=0)
-        self.assertEqual(self.delivery(), f"{self.topic}:{request['REQUEST']}")
+        self.assertEqual(self.delivery(), "")
         self.command("request", "--topic", self.topic, "--task", task, "--resend")
         self.set_task(active, topic=other, finished_at=None)
         state = self.hd.read_json(run / "state.json", {})
         state["finished"] = 0
         self.hd.write_json(run / "state.json", state)
-        self.assertTrue(self.delivery())
+        self.assertEqual(self.delivery(), "")
         self.command("request", "--topic", self.topic, "--task", task, "--resend")
         state.pop("finished")
         self.hd.write_json(run / "state.json", state)
@@ -326,30 +325,39 @@ class TopicControl(unittest.TestCase):
             self.assertEqual(self.delivery(), "")
         for control in ({"state": "stopped"}, {"state": "running", "retired": {"at": 0}}):
             self.hd.set_control(run, **control)
-            self.assertTrue(self.delivery())
+            self.assertEqual(self.delivery(), "")
             self.command("request", "--topic", self.topic, "--task", task, "--resend")
         self.set_task(active, topic=other, run=None)
         self.hd.set_control(run, state="running")
         local = self.task()
         self.start(local, run=run)
         self.assertEqual(self.delivery(), "")
+        self.assertEqual(self.data()["tasks"][task]["request"]["id"], request["REQUEST"])
+        self.assertIsNone(self.data()["tasks"][task]["request"]["delivered_at"])
+        self.assertFalse(self.owner_sent())
+        self.assertFalse(self.hd.topic_owner_busy(self.w.repo, "t1"))
 
-    def test_delivered_unbound_dispatch_keeps_owner_busy_across_topics_until_cancelled(self):
+    def test_unbound_dispatch_keeps_both_topics_owner_available_until_cancelled(self):
         first_task = self.task()
         first_request = self.request(task=first_task)["REQUEST"]
-        self.assertEqual(self.delivery(), f"{self.topic}:{first_request}")
+        self.assertEqual(self.delivery(), "")
+        self.assertFalse(self.hd.topic_owner_busy(self.w.repo, "t1"))
         other = self.init()
         second_task = self.task(other)
         second_request = self.request(task=second_task, topic=other)["REQUEST"]
         self.assertEqual(self.delivery(), "")
         self.assertIsNone(self.data(other)["tasks"][second_task]["request"]["delivered_at"])
-        self.assertEqual(len(self.owner_sent()), 1)
+        self.assertEqual(self.data()["tasks"][first_task]["request"]["id"], first_request)
+        self.assertFalse(self.owner_sent())
         self.request(task=first_task, *("--cancel",))
-        self.assertEqual(self.delivery(), f"{other}:{second_request}")
-        self.assertEqual(len(self.owner_sent()), 2)
+        self.assertEqual(self.delivery(), "")
+        self.assertEqual(self.data(other)["tasks"][second_task]["request"]["id"], second_request)
+        self.assertFalse(self.owner_sent())
+        self.assertFalse(self.hd.topic_owner_busy(self.w.repo, "t1"))
 
     def test_refinement_bypasses_a_dispatch_blocked_by_an_active_task(self):
         self.start(self.task())
+        self.dispatch()
         queued = self.task()
         self.request(task=queued)
         refined = self.request(items=[self.item()])
@@ -357,10 +365,10 @@ class TopicControl(unittest.TestCase):
         self.assertIsNone(self.data()["tasks"][queued]["request"]["delivered_at"])
         self.assertEqual(self.owner_sent(), [json.loads(refined["MESSAGE"])])
 
-    def test_refinement_bypasses_a_dispatch_blocked_by_a_delivered_request(self):
+    def test_refinement_bypasses_queued_new_tab_dispatch_requests(self):
         delivered = self.task()
         self.request(task=delivered)
-        self.assertTrue(self.delivery())
+        self.assertEqual(self.delivery(), "")
         queued = self.task()
         self.request(task=queued)
         refined = self.request(items=[self.item()])
@@ -378,8 +386,8 @@ class TopicControl(unittest.TestCase):
         self.request(task=other_task, topic=other)
         self.w.set_terminals({"another": {"address": "t9", "status": "idle", "argv": ["codex"]}})
         separate = self.init("t9")
-        separate_task = self.task(separate)
-        separate_request = self.request(task=separate_task, topic=separate)["REQUEST"]
+        separate_item = self.item(separate)
+        separate_request = self.request(items=[separate_item], topic=separate)["REQUEST"]
         delivered = self.delivery().split(",")
         owner_topics = {entry.split(":")[0] for entry in delivered} - {separate}
         self.assertEqual(len(owner_topics), 1)
@@ -389,7 +397,7 @@ class TopicControl(unittest.TestCase):
         self.assertEqual(len(self.owner_sent()), 1)
 
     def test_repository_delivery_lock_does_not_wait_or_send(self):
-        self.request(task=self.task())
+        self.request(items=[self.item()])
         path = self.w.repo / ".cc-dispatch" / "topics" / ".deliver.lock"
         with path.open("a") as stream:
             fcntl.flock(stream, fcntl.LOCK_EX)
@@ -399,10 +407,12 @@ class TopicControl(unittest.TestCase):
 
     def test_pause_resume_preserves_independently_paused_runs_and_is_idempotent(self):
         run = self.start(self.task())
-        meta = self.w.dispatch()
+        meta = self.dispatch()
         separate = self.start(self.task(), run=run.parent / "dev-separate")
         independent = self.start(self.task(), run=run.parent / "dev-independent")
-        self.w.hd("pause", "--run", str(independent))
+        paused = self.w.hd("pause", "--run", str(independent),
+                           HC_TERMINAL_ID=self.hd.run_message_controller(independent))
+        self.assertEqual(paused.returncode, 0, paused.stdout + paused.stderr)
         before = self.hd.control(independent)
         result = self.command("pause", "--topic", self.topic)
         self.assertEqual(set(result["PAUSED"].split(",")), {run.name, separate.name})
@@ -433,7 +443,8 @@ class TopicControl(unittest.TestCase):
 
     def test_pause_blocks_start_and_queued_requests_deliver_after_resume(self):
         task = self.task()
-        request = self.request(task=task)["REQUEST"]
+        self.request(task=task)
+        request = self.request(items=[self.item()])["REQUEST"]
         self.command("pause", "--topic", self.topic)
         self.assertEqual(self.delivery(), "")
         self.assertEqual(self.command("start", "--run", self.w.run_dir, "--topic", self.topic,
@@ -562,7 +573,7 @@ class TopicControl(unittest.TestCase):
 
     def test_stop_cancels_delivered_and_queued_requests_keeps_drafts_and_notifies(self):
         run = self.start(self.task())
-        meta = self.w.dispatch()
+        meta = self.dispatch()
         self.w.patch(meta["name"], status="idle", on_send={"status": "done", "turn": 1,
                      "write": [meta["report"], '{"status": "partial"}']})
         item = self.item()
@@ -585,7 +596,8 @@ class TopicControl(unittest.TestCase):
         self.assertIsNone(self.data()["tasks"][draft]["request"])
         self.assertEqual((self.backlog()["items"][0]["status"],
                           self.backlog()["items"][0]["request"]), ("open", None))
-        self.assertTrue(any("终止了运行" in text for text in self.owner_sent()))
+        self.assertIn(self.hd.STOP_NOTE.format(run=run.name, report=run / "stop.md"),
+                      self.w.hc_state()["terminals"][meta["parent"]].get("sent", []))
 
     def test_archive_reports_all_unfinished_tasks_and_unanswered_items_without_changes(self):
         task = self.task()
@@ -692,7 +704,7 @@ class TopicControl(unittest.TestCase):
     def test_delete_blocks_live_working_helpers_using_retire_rule(self):
         task = self.task()
         self.start(task)
-        meta = self.w.dispatch()
+        meta = self.dispatch()
         self.set_task(task, finished_at=1)
         self.command("archive", "--topic", self.topic)
         result = self.w.hd("topic", "delete", "--repo", str(self.w.repo), "--topic", self.topic,
@@ -734,7 +746,8 @@ class TopicControl(unittest.TestCase):
         self.assertIsNotNone(deleting)
         prompt = self.w.root / "send.md"
         prompt.write_text("Continue")
-        result = self.w.hd("send", "--run", str(second), "--call", "missing", "--prompt", str(prompt))
+        result = self.w.hd("send", "--run", str(second), "--call", "missing", "--prompt", str(prompt),
+                           HC_TERMINAL_ID=self.hd.run_message_controller(second))
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
         self.assertEqual(self.w.kv(result)["FAILURE"], "TOPIC_DELETING")
         self.assertEqual(self.data()["deleting"], deleting)

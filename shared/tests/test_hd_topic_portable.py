@@ -365,7 +365,7 @@ class TopicPortable(unittest.TestCase):
         self.assertEqual(self.directories(), before | {topic})
         self.assertEqual(list(self.folder.parent.parent.glob(".topic-import-*")), [])
 
-    def test_first_started_task_receives_import_record_and_claims_the_empty_owner(self):
+    def test_first_started_task_receives_import_record_and_preserves_the_empty_owner(self):
         self.task("稍后开工")
         self.task("先开工")
         self.export()
@@ -375,11 +375,11 @@ class TopicPortable(unittest.TestCase):
         detail = json.loads(result["DETAIL"])
         self.assertIn(IMPORT_HINT, detail)
         self.assertIn(self.load(topic)["imported"]["file"], detail)
-        self.assertEqual(result["OWNER"], "claimed")
-        self.assertEqual(self.load(topic)["owner"]["terminal"], "t1")
+        self.assertNotIn("OWNER", result)
+        self.assertEqual(self.load(topic)["owner"], self.hd.EMPTY_OWNER)
         run = self.w.repo / ".cc-dispatch" / "dev-second"
         run.mkdir()
-        second = self.command("start", "--run", run, "--topic", topic, "--task", "k1", HC_TERMINAL_ID="t1")
+        second = self.command("start", "--run", run, "--topic", topic, "--task", "k1", HC_TERMINAL_ID="t2")
         self.assertNotIn(IMPORT_HINT, json.loads(second["DETAIL"]))
         again = self.command("start", "--run", self.w.run_dir, "--topic", topic, "--task", "k2",
                              HC_TERMINAL_ID="t1")

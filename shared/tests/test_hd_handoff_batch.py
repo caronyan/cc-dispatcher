@@ -637,8 +637,15 @@ class HandoffBatch(unittest.TestCase):
                        imported={"file": f"/{topic}/import.md"})
             data = self.data(topic)
             tid = self.hd.add_topic_task(data, "Waiting", "dev")
-            data["tasks"][tid]["request"] = {"id": topic, "type": "dispatch", "target": "owner", "at": 1}
+            data["tasks"][tid]["request"] = {"id": topic, "type": "dispatch", "target": "new_tab",
+                                             "agent": "codex", "at": 1, "delivered_at": None,
+                                             "approved": {"by": "user"}}
             self.hd.save_topic(self.w.repo, topic, data)
+            self.hd.save_backlog(self.w.repo, topic, {"next_item": 2, "items": [{
+                "id": "b1", "text": "Refine", "status": "refining", "task_ids": [],
+                "request": {"id": f"refine-{topic}", "type": "refine", "target": "owner",
+                            "agent": None, "at": 1, "delivered_at": None},
+            }]})
             messages = self.hd.load_messages(self.w.repo, topic)
             messages["items"].append(self.hd.new_message(topic, {"terminal": "t1"}, "note", "Needs ack", []))
             self.hd.save_messages(self.w.repo, topic, messages)
