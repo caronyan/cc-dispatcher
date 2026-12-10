@@ -37,6 +37,10 @@ def path() -> Path:
     return Path(os.environ.get("CC_HD_TABLE") or TABLE)
 
 
+def claude_argv() -> list[str]:
+    return ["claude"]
+
+
 def problems(t: Any) -> list[str]:
     """Everything wrong with a table, as lines naming the field and the fix; [] when it is sound."""
     if not isinstance(t, dict):

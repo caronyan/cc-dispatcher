@@ -190,7 +190,7 @@ class Topics(unittest.TestCase):
             self.assertEqual(result["FAILURE"], "TASK_BOUND")
         self.assertEqual(self.snapshot(topic), before)
 
-    def test_dispatch_messages_select_owner_agent_or_explicit_agent(self):
+    def test_dispatch_messages_select_table_agent_or_explicit_agent(self):
         topic = self.init()
         self.alter(topic, owner={"agent": "claude"})
         task = self.task(topic, kind="research")
@@ -203,12 +203,13 @@ class Topics(unittest.TestCase):
                          f"按 cc-herdr-dispatch-research skill 执行，参数：--topic {topic} --task {task}"
                          f" --request {other['REQUEST']}")
         saved = self.data(topic)["tasks"][task]["request"]
-        self.assertEqual(set(saved), {"id", "type", "target", "agent", "at", "delivered_at"})
+        self.assertEqual(set(saved), {"id", "type", "target", "agent", "at", "delivered_at", "approved"})
         self.assertEqual((saved["type"], saved["target"], saved["agent"]), ("dispatch", "new_tab", "codex"))
+        self.assertEqual(saved["approved"], {"by": "user"})
         owner = self.data(topic)["owner"]
         owner["agent"] = "agy"
         self.alter(topic, owner=owner)
-        self.assertTrue(json.loads(self.request(topic, task)["MESSAGE"]).startswith("按 "))
+        self.assertTrue(json.loads(self.request(topic, task)["MESSAGE"]).startswith("/cc-herdr-dispatch-"))
 
     def test_request_cancel_and_resend_preserve_request_identity(self):
         topic = self.init()
@@ -790,6 +791,8 @@ class Topics(unittest.TestCase):
         self.command("start", *args, **real)  # the bound run starts again without asking twice
         fix = self.task(topic, "修复", kind="fix")
         rid = self.request(topic, fix)["REQUEST"]
+        self.w.set_terminals({"fix-worker": {"address": "t2", "status": "working", "app": "claude-code",
+                                            "argv": ["claude"]}})
         self.command("start", "--run", self.new_run("fix-a"), "--topic", topic, "--task", fix, "--request", rid,
                      HC_TERMINAL_ID="t2", **real)
         self.assertNotIn("approved", self.data(topic)["tasks"][fix], "面板请求本身就是批准")

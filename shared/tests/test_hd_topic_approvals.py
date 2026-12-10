@@ -20,6 +20,7 @@ WRITES = {
     "backlog-edit": ("--item", "b1", "--text", "Changed"),
     "backlog-rm": ("--item", "b1"),
     "request": ("--task", "k1"),
+    "dispatch": ("--task", "k1", "--no-launch"),
     "abandon": ("--task", "k2", "--reason", "Removed"),
     "pause": (), "resume": (), "stop": (), "archive": (), "unarchive": (),
 }
@@ -419,10 +420,10 @@ class TopicApprovals(unittest.TestCase):
 
     def test_refined_and_requested_start_allow_a_new_terminal(self):
         result, _ = self.invoke("request", "--topic", self.target, "--items", "b1",
-                                "--target", "new_tab", terminal="t2")
+                                "--target", "owner", terminal="t2")
         result, _ = self.invoke("refined", "--topic", self.target, "--ack", result["REQUEST"],
                                 "--drafts", '[{"title":"Refined","kind":"dev","detail":"work"}]',
-                                terminal="t4")
+                                terminal="t2")
         task = result["TASKS"]
         result, _ = self.invoke("request", "--topic", self.target, "--task", task,
                                 "--target", "new_tab", "--agent", "codex", terminal="t2")
@@ -438,6 +439,9 @@ class TopicApprovals(unittest.TestCase):
         self.invoke("deliver", terminal="t4")
 
     def test_existing_topic_authorizes_start_before_binding(self):
+        source = self.hd.load_topic(self.w.repo, self.source)
+        source["owner"]["agent"] = "claude"
+        self.hd.save_topic(self.w.repo, self.source, source)
         run = self.w.run_dir.parent / "dev-new"
         run.mkdir()
         rid = self.invoke("request", "--topic", self.target, "--task", "k1", terminal="t2")[0]["REQUEST"]
@@ -446,7 +450,7 @@ class TopicApprovals(unittest.TestCase):
                 with self.subTest(flags=flags):
                     result, _ = self.invoke("start", "--run", run, "--topic", self.target,
                                             *flags, terminal="t1", code=3)
-                    self.assertEqual(result["FAILURE"], "NOT_OWNER")
+                    self.assertEqual(result["FAILURE"], "OWNER_COORDINATES")
                     save.assert_not_called()
 
     def test_new_tab_controller_can_start_a_child_of_its_dispatched_run(self):
@@ -552,17 +556,20 @@ class TopicApprovals(unittest.TestCase):
                                          "--drafts", "[]", terminal=terminal)[0], original)
 
     def test_new_tab_refinement_receipts_preserve_unrestricted_retries(self):
-        rid, original = self.completed_refinement("new_tab", terminal="t4")
+        rid, original = self.completed_refinement()
         path = self.hd.topic_dir(self.w.repo, self.target) / "refinements.json"
-        self.assertEqual(self.hd.read_json(path, {})[rid].get("target"), "new_tab")
+        journal = self.hd.read_json(path, {})
+        journal[rid]["target"] = "new_tab"
+        self.hd.write_json(path, journal)
         self.assertEqual(self.invoke("refined", "--topic", self.target, "--ack", rid,
                                      "--drafts", "[]oops", terminal="t1")[0], original)
 
-    def test_approval_parser_excludes_reverse_edits_and_new_tab_requests(self):
+    def test_approval_parser_excludes_reverse_edits_and_invalid_request_targets(self):
         for op, args, hint in (
                 ("task-add", {"title": "Draft", "kind": "dev", "blocks": ""}, "blocks"),
                 ("task-edit", {"task": "k1", "blocks": ""}, "blocks"),
-                ("request", {"items": "b1", "target": "new_tab"}, "owner")):
+                ("request", {"items": "b1", "target": "new_tab"}, "owner"),
+                ("request", {"task": "k1", "target": "owner"}, "new_tab")):
             with self.subTest(op=op), mock.patch.object(self.hd, "topic_approval_request",
                                                        return_value=("a1", False)) as store:
                 result, output = self.invoke("approval-request", "--topic", self.target,
@@ -815,6 +822,23 @@ class TopicApprovals(unittest.TestCase):
         self.assertEqual(result, {"TASK": "k3", "STATE": "approved"})
         self.assertEqual(self.data()["next_task"], 4)
         self.assertEqual(len(self.notices()), 1)
+
+    def test_user_approval_dispatches_to_a_new_tab_with_user_approval_and_no_launch(self):
+        self.request("request", {"task": "k1", "type": "dispatch", "target": "new_tab",
+                                 "agent": "claude-code"})
+        with mock.patch.object(self.hd, "herdr_app") as app, \
+                mock.patch.object(self.hd, "cmd_topic_dispatch", wraps=self.hd.cmd_topic_dispatch) as dispatch:
+            result, _ = self.decide()
+        app.assert_not_called()
+        dispatch.assert_called_once()
+        self.assertTrue(dispatch.call_args.args[0].as_user)
+        self.assertTrue(dispatch.call_args.args[0].no_launch)
+        self.assertEqual(result["STATE"], "approved")
+        self.assertEqual(result["AGENT"], "claude")
+        self.assertNotIn("LAUNCH", result)
+        request = self.data()["tasks"]["k1"]["request"]
+        self.assertEqual((request["id"], request["target"], request["agent"], request["approved"]),
+                         (result["REQUEST"], "new_tab", "claude", {"by": "user"}))
 
     def test_recovering_a_receipt_does_not_report_a_new_note_as_sent(self):
         self.request()

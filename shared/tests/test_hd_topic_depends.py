@@ -38,6 +38,13 @@ class TopicDepends(unittest.TestCase):
             env.setdefault("HC_TERMINAL_ID", self.hd.run_message_controller(run))
         result = self.w.hd("topic", name, "--repo", str(self.w.repo), *map(str, args), **env)
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        if name == "init" and result.returncode == 0:
+            topic = self.w.kv(result)["TOPIC"]
+            with mock.patch.dict(os.environ, self.w.env(**env)):
+                owner = self.hd.topic_owner()
+            data = self.data(topic)
+            data["owner"] = owner
+            self.hd.save_topic(self.w.repo, topic, data)
         return result
 
     def command(self, name, *args, code=0, **env):
@@ -79,9 +86,20 @@ class TopicDepends(unittest.TestCase):
         return self.command("task-edit", "--topic", topic or self.a, "--task", tid or self.ka,
                             "--depends", refs if refs is not None else f"{self.b}:{self.kb}", code=code)
 
-    def start(self, topic=None, tid=None, run=None):
+    def start(self, topic=None, tid=None, run=None, *, keep_owner=True):
+        """Keep historical owner/run fixtures for dependency and notice recovery."""
         run = run or self.w.run_dir
-        self.command("start", "--run", run, "--topic", topic or self.b, "--task", tid or self.kb)
+        topic = topic or self.b
+        data = self.data(topic)
+        terminal = data["owner"]["terminal"]
+        if not keep_owner:
+            data["owner"] = self.hd.EMPTY_OWNER.copy()
+            self.hd.save_topic(self.w.repo, topic, data)
+        guard = mock.patch.object(self.hd, "role_guard") if keep_owner else contextlib.nullcontext()
+        with guard:
+            self.invoke("topic", "start", "--repo", self.w.repo, "--run", run,
+                        "--topic", topic, "--task", tid or self.kb,
+                        HC_TERMINAL_ID=terminal)
         return run
 
     def new_run(self, name):
@@ -255,7 +273,8 @@ class TopicDepends(unittest.TestCase):
                 self.assertEqual(output.getvalue(), "")
         self.assertEqual(self.hd.dependency_cycle(self.w.repo, self.a, self.ka, {}, []), [])
         self.w.patch("parent", status="idle", screen="\u276f ")
-        self.assertTrue(self.command("deliver")["DELIVERED"])
+        self.assertEqual(self.command("deliver")["DELIVERED"], "")
+        self.assertIn("REQUEST", self.request())
         self.assertEqual(self.depend(refs="broken:k0", code=3)["FAILURE"], "DEPENDS_INVALID")
 
     def test_task_state_is_committed_before_any_end_notice_is_queued(self):
@@ -395,7 +414,7 @@ class TopicDepends(unittest.TestCase):
         self.w.patch("other", status="idle")
         result = self.command("deliver")
         self.assertEqual(result["DELIVERED"], "")
-        self.assertEqual(result["FAILURE"], "DEPENDS_PENDING")
+        self.assertNotIn("FAILURE", result)
         for topic, tid, request in ((self.a, self.ka, ra), (self.b, self.kb, rb)):
             self.assertEqual(self.data(topic)["tasks"][tid]["request"]["id"], request["REQUEST"])
             self.assertIsNone(self.data(topic)["tasks"][tid]["request"]["delivered_at"])
@@ -403,10 +422,9 @@ class TopicDepends(unittest.TestCase):
     def test_pending_dependency_blocks_requests_and_binding_until_finish(self):
         self.depend()
         before = self.topic_path(self.a).read_bytes()
-        for target in ("owner", "new_tab"):
-            result = self.request(None, None, "--kind", "dispatch", "--target", target, code=3)
-            self.assertEqual(result["FAILURE"], "DEPENDS_PENDING")
-            self.assertEqual(result["DEPENDS"], f"{self.b}:{self.kb}\tpending\tProducer")
+        result = self.request(None, None, "--kind", "dispatch", "--target", "new_tab", code=3)
+        self.assertEqual(result["FAILURE"], "DEPENDS_PENDING")
+        self.assertEqual(result["DEPENDS"], f"{self.b}:{self.kb}\tpending\tProducer")
         result = self.command("start", "--run", self.w.run_dir, "--topic", self.a,
                               "--task", self.ka, code=3)
         self.assertEqual(result["FAILURE"], "DEPENDS_PENDING")
@@ -437,23 +455,24 @@ class TopicDepends(unittest.TestCase):
         self.assertEqual(self.request(None, None, "--cancel")["CANCELLED"], rid)
         self.assertIsNone(self.data(self.a)["tasks"][self.ka]["request"])
 
-    def test_delivery_skips_blocked_requests_and_later_delivers_them(self):
+    def test_new_tab_dispatch_stays_queued_before_and_after_dependencies_finish(self):
         blocked = self.request()["REQUEST"]
         self.depend()
         ready = self.task(self.a, "Ready task")
         deliverable = self.request(self.a, ready)["REQUEST"]
         self.w.patch("parent", status="idle", screen="previous output\n\u276f ")
         result = self.command("deliver")
-        self.assertEqual(result["DELIVERED"], f"{self.a}:{deliverable}")
-        self.assertEqual(result["FAILURE"], "DEPENDS_PENDING")
+        self.assertEqual(result["DELIVERED"], "")
+        self.assertNotIn("FAILURE", result)
+        self.assertEqual(self.data(self.a)["tasks"][ready]["request"]["id"], deliverable)
         pending = self.data(self.a)["tasks"][self.ka]["request"]
         self.assertEqual(pending["id"], blocked)
         self.assertIsNone(pending["delivered_at"])
         self.request(self.a, ready, "--cancel")
         self.start()
         self.finish()
-        # Finishing the dependency hands the unblocked request over right away.
-        self.assertIsNotNone(self.data(self.a)["tasks"][self.ka]["request"]["delivered_at"])
+        self.assertIsNone(self.data(self.a)["tasks"][self.ka]["request"]["delivered_at"])
+        self.assertEqual(self.request()["REQUEST"], self.data(self.a)["tasks"][self.ka]["request"]["id"])
         self.w.patch("parent", status="idle", screen="\u276f ")
         self.assertNotIn(f"{self.a}:{blocked}", self.command("deliver").get("DELIVERED", ""))
 
@@ -548,7 +567,7 @@ class TopicDepends(unittest.TestCase):
 
     def test_stop_blocks_dependents_until_reopened_and_finished(self):
         self.depend()
-        self.start()
+        self.start(keep_owner=False)
         for _ in range(2):
             result = self.w.hd("stop", "--run", self.w.run_dir, "--wait", "0", HC_TERMINAL_ID="t2")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -568,7 +587,7 @@ class TopicDepends(unittest.TestCase):
 
     def test_retirement_is_stopped_despite_its_finished_timestamp_and_can_reopen(self):
         self.depend()
-        self.start()
+        self.start(keep_owner=False)
         with mock.patch.dict(os.environ, self.w.env(HC_TERMINAL_ID="t2")):
             self.hd.retire_run(self.w.run_dir, keep=True)
             self.hd.retire_run(self.w.run_dir, keep=True)
@@ -668,7 +687,7 @@ class TopicDepends(unittest.TestCase):
                 finally:
                     held.pop()
 
-        self.start()
+        self.start(keep_owner=False)
         with mock.patch.object(self.hd, "topic_lock", side_effect=checked):
             self.invoke("topic", "task-edit", "--repo", self.w.repo, "--topic", self.a,
                         "--task", self.ka, "--depends", f"{self.b}:{self.kb}")

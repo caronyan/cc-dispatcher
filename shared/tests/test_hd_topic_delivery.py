@@ -34,6 +34,11 @@ class TopicDelivery(unittest.TestCase):
             env.setdefault("HC_TERMINAL_ID", (data.get("owner") or {}).get("terminal") or "")
         result = self.w.hd("topic", name, "--repo", str(self.w.repo), *map(str, args), **env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        if name == "init":
+            topic = self.w.kv(result)["TOPIC"]
+            with mock.patch.dict(os.environ, self.w.env(**env)):
+                owner = self.hd.topic_owner()
+            self.alter(topic, owner=owner)
         return result
 
     def command(self, name, *args, **env):
@@ -78,6 +83,7 @@ class TopicDelivery(unittest.TestCase):
         return self.w.hc_state()["terminals"][name].get("sent", [])
 
     def bind(self, topic=None, run=None, terminal="t2"):
+        """Create a historical owner/run binding to exercise delivery compatibility."""
         run = run or self.w.run_dir
         run.mkdir(exist_ok=True)
         topic = topic or self.b
@@ -85,10 +91,14 @@ class TopicDelivery(unittest.TestCase):
                             "--kind", "dev")["TASK"]
         flags = []
         if self.hd.load_topic(self.w.repo, topic)["owner"]["terminal"] != terminal:
-            request = self.command("request", "--topic", topic, "--task", task, "--target", "new_tab")
+            with mock.patch.dict(os.environ, self.w.env(HC_TERMINAL_ID=terminal)):
+                agent = self.hd.dispatcher()["dispatcher_agent"]
+            request = self.command("request", "--topic", topic, "--task", task,
+                                   "--target", "new_tab", "--agent", agent)
             flags = ["--request", request["REQUEST"]]
-        self.command("start", "--run", run, "--topic", topic, "--task", task, *flags,
-                     HC_TERMINAL_ID=terminal)
+        with mock.patch.object(self.hd, "role_guard"):
+            self.invoke("topic", "start", "--repo", self.w.repo, "--run", run,
+                        "--topic", topic, "--task", task, *flags, HC_TERMINAL_ID=terminal)
         return run, task
 
     def run_command(self, name, run=None, **env):
@@ -99,12 +109,13 @@ class TopicDelivery(unittest.TestCase):
         return result
 
     def dispatch(self, run, terminal):
+        """Populate helpers for a historical run before checking delivery behavior."""
         prompt = self.w.root / "prompt.md"
         prompt.write_text("Work")
-        result = self.w.hd("run", "--run", str(run), "--call", "helper", "--mode", "write",
-                           "--agent", "codex", "--dir", str(self.w.repo), "--prompt", str(prompt),
-                           "--schema", str(self.w.schema), HC_TERMINAL_ID=terminal)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with mock.patch.object(self.hd, "role_guard"):
+            self.invoke("run", "--run", run, "--call", "helper", "--mode", "write",
+                        "--agent", "codex", "--dir", self.w.repo, "--prompt", prompt,
+                        "--schema", self.w.schema, HC_TERMINAL_ID=terminal)
 
     def process(self, script, args, terminal):
         process = subprocess.Popen([sys.executable, "-c", script, str(HD.parent), *map(str, args)],
@@ -414,7 +425,7 @@ class TopicDelivery(unittest.TestCase):
                 self.alter(**{key: None})
         self.assertEqual(self.deliver()["MESSAGE_DELIVERED"], self.b)
 
-    def test_handoff_blocks_until_adopt_then_redelivers_items_and_external_answers(self):
+    def test_handoff_and_adopt_keep_notices_queued_until_owner_is_deliverable(self):
         run, _ = self.bind()
         incoming = self.send()
         question = self.send(source=self.b, target=self.a, terminal="t2")
@@ -431,12 +442,14 @@ class TopicDelivery(unittest.TestCase):
         self.w.patch("next", status="idle")
         result = self.w.hd("adopt", "--run", str(run), "--from", package, HC_TERMINAL_ID="t3")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.deliver()["MESSAGE_DELIVERED"], "", "adopt already nudged the new owner")
-        self.assertEqual(len(self.sent("next")), 1)
-        self.assertIn(" 3 ", self.sent("next")[0])
+        self.assertEqual(self.deliver()["MESSAGE_DELIVERED"], "")
+        self.assertEqual(self.hd.load_topic(self.w.repo, self.b)["owner"]["terminal"], "t2")
+        self.assertEqual(len(self.sent("next")), 0)
+        self.assertIsNone(self.item(late)["delivered"])
+        self.command("finish", "--run", run, "--line", "Ready", HC_TERMINAL_ID="t3")
         for mid in (incoming, late):
-            self.assertEqual(self.item(mid)["delivered"]["terminal"], "t3")
-        self.assertEqual(self.item(question, self.a)["answer"]["delivered"]["terminal"], "t3")
+            self.assertEqual(self.item(mid)["delivered"]["terminal"], "t2")
+        self.assertEqual(self.item(question, self.a)["answer"]["delivered"]["terminal"], "t2")
         self.assertEqual(self.deliver()["MESSAGE_DELIVERED"], "")
 
     def test_owner_control_mismatch_blocks_the_transfer_window(self):
@@ -453,8 +466,8 @@ class TopicDelivery(unittest.TestCase):
         self.assertEqual(self.deliver()["MESSAGE_DELIVERED"], self.b)
 
     def test_requests_take_priority_over_reminders_for_the_same_owner(self):
-        task = self.command("task-add", "--topic", self.b, "--title", "Queued", "--kind", "dev")["TASK"]
-        request = self.command("request", "--topic", self.b, "--task", task)["REQUEST"]
+        item = self.command("backlog-add", "--topic", self.b, "--text", "Queued")["ITEM"]
+        request = self.command("request", "--topic", self.b, "--items", item)["REQUEST"]
         self.send()
         self.w.patch("other", status="idle")
         first = self.deliver()
@@ -629,7 +642,7 @@ class TopicDelivery(unittest.TestCase):
             self.assertEqual(json.loads(outbox.read_text())["events"], [])
         self.assertEqual(self.deliver()["MESSAGE_DELIVERED"], self.b)
 
-    def test_finish_nudge_prioritizes_queued_dispatch_over_its_notice(self):
+    def test_finish_nudge_delivers_notice_while_dispatch_stays_queued_for_a_new_tab(self):
         run, producer = self.bind()
         consumer = self.command("task-add", "--topic", self.a, "--title", "Consumer",
                                 "--kind", "dev")["TASK"]
@@ -639,14 +652,14 @@ class TopicDelivery(unittest.TestCase):
         self.w.patch("parent", status="idle", screen="\u276f ")
         self.command("finish", "--run", run, "--line", "Ready", HC_TERMINAL_ID="t2")
         task = self.hd.load_topic(self.w.repo, self.a)["tasks"][consumer]
-        self.assertIsNotNone(task["request"]["delivered_at"])
+        self.assertIsNone(task["request"]["delivered_at"])
         self.assertEqual(task["request"]["id"], request)
         self.assertEqual(len(self.sent("parent")), 1)
         notice, = self.hd.load_messages(self.w.repo, self.a)["items"]
-        self.assertIsNone(notice["delivered"])
+        self.assertIsNotNone(notice["delivered"])
         next_round = self.deliver()
-        self.assertEqual((next_round["DELIVERED"], next_round["MESSAGE_DELIVERED"]), ("", self.a))
-        self.assertEqual(len(self.sent("parent")), 2)
+        self.assertEqual((next_round["DELIVERED"], next_round["MESSAGE_DELIVERED"]), ("", ""))
+        self.assertEqual(len(self.sent("parent")), 1)
 
     def test_nudge_errors_do_not_change_successful_message_or_finish_results(self):
         with mock.patch.object(self.hd, "deliver_topics", side_effect=OSError("unavailable")):

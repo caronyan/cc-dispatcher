@@ -4331,6 +4331,80 @@ def topic_message(repo, data, request, task_id=None, item_ids=None):
             "--drafts '<json>' 一次提交。只建草稿，不要派发。")
 
 
+def topic_dispatch_request(repo, data, task_id, identity, agent=None, approved=None, *, reuse=False):
+    task = topic_task(data, task_id)
+    if task.get("run"):
+        fail(f"task already taken: {task_id}", failure="TASK_TAKEN", code=3)
+    require_task_depends(repo, data["id"], task)
+    words = (approved or "").strip()
+    if not identity["user"] and task_gate(task["kind"]) == "ask" and not words:
+        fail("GATE_ASK: ask the person first, then dispatch with --approved '<their words>'.",
+             failure="GATE_ASK", code=3)
+    request = task.get("request") or {}
+    if reuse and request.get("type") == "dispatch" and request.get("target") == "new_tab":
+        return request, False
+    cfg = config_lib()
+    if agent is None:
+        try:
+            agent = cfg.load()["tasks"][task["kind"]]["owner"]
+        except cfg.TableError as error:
+            fail(str(error), failure="TABLE", code=3)
+    agent = main_key(agent)
+    if agent is None:
+        fail("--agent must name a main agent", failure="AGENT_UNAVAILABLE", code=3)
+    request = {"id": "r" + secrets.token_hex(3), "type": "dispatch", "target": "new_tab",
+               "agent": agent, "at": time.time(), "delivered_at": None,
+               "approved": {"by": "user"} if identity["user"] else {"by": "owner", "words": words}}
+    task["request"] = request
+    return request, True
+
+
+def launch_topic_dispatch(repo, space, request, message):
+    if request["agent"] != "claude":
+        out(launch="panel")
+        return
+    try:
+        space = space or dispatcher()["space"]
+        result = herdr_app("ls")
+        layout = json.loads(result.stdout) if result.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        layout = None
+    spaces = layout.get("spaces") if isinstance(layout, dict) else None
+    selected = next((item for item in spaces if isinstance(item, dict) and item.get("id") == space), None) \
+        if space and isinstance(spaces, list) else None
+    if not selected or selected.get("machine"):
+        out(launch="panel")
+        return
+    params = {"space": space, "folder": str(repo), "argv": config_lib().claude_argv(), "task": message}
+    try:
+        result = herdr_app("do", "tab.new", json.dumps(params, ensure_ascii=False))
+        reply = json.loads(result.stdout) if result.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        reply = None
+    terminal = reply.get("terminal") if isinstance(reply, dict) and not reply.get("error") else None
+    if isinstance(terminal, str) and terminal:
+        out(launch="opened", terminal=terminal)
+    else:
+        out(launch="unknown")
+
+
+def cmd_topic_dispatch(args):
+    repo = topic_repo(args)
+    with topic_lock(repo, args.topic):
+        require_topic_writer(args, repo, args.topic)
+        identity = caller(args, repo)
+        data = load_topic(repo, args.topic)
+        topic_writable(data, active=True)
+        request, changed = topic_dispatch_request(repo, data, args.task, identity,
+                                                  args.agent, args.approved, reuse=True)
+        if changed:
+            save_topic(repo, args.topic, data)
+        message = topic_message(repo, data, request, args.task)
+    out(request=request["id"], agent=request["agent"], message=json.dumps(message, ensure_ascii=False))
+    if not args.no_launch:
+        launch_topic_dispatch(repo, args.space, request, message)
+
+
 def cmd_topic_request(a):
     request_type, ids = topic_request_args(a)
     repo = topic_repo(a)
@@ -4356,9 +4430,12 @@ def cmd_topic_request(a):
                 obj["request"]["delivered_at"] = None
             result = {"request": old_ids[0]}
         else:
-            rid = "r" + secrets.token_hex(3)
-            request = {"id": rid, "type": request_type, "target": a.target, "agent": a.agent,
-                       "at": time.time(), "delivered_at": None}
+            if request_type == "dispatch":
+                request, _ = topic_dispatch_request(repo, data, a.task, caller(a, repo), a.agent, a.approved)
+            else:
+                request = {"id": "r" + secrets.token_hex(3), "type": request_type,
+                           "target": a.target, "agent": a.agent, "at": time.time(), "delivered_at": None}
+            rid = request["id"]
             for obj in objects:
                 obj["request"] = dict(request)
                 if backlog is not None:
@@ -4386,6 +4463,10 @@ def topic_request_args(a):
     ids = topic_ids(a.items) if a.items is not None else None
     if ids == []:
         a.topic_parser.error("--items must contain at least one item")
+    if a.target is None:
+        a.target = "new_tab" if request_type == "dispatch" else "owner"
+    if a.target != ("new_tab" if request_type == "dispatch" else "owner"):
+        a.topic_parser.error("dispatch requires --target new_tab; refine requires --target owner")
     return request_type, ids
 
 
@@ -4439,11 +4520,12 @@ def bind_topic_run(repo, topic_id, task_id, data, run, request_id, agent, kind, 
     allowed = task.get("consumed_request") if bound else current
     if request_id is not None and request_id != allowed:
         fail(f"request is stale: {request_id}", failure="REQUEST_STALE", code=3)
-    if not bound and request_id is None and task_gate(task["kind"]) == "ask" and not (approved or "").strip():
+    request_approved = bool(request_id is not None and (task.get("request") or {}).get("approved"))
+    if not bound and not request_approved and task_gate(task["kind"]) == "ask" and not (approved or "").strip():
         fail(f"GATE_ASK: {task['kind']} Tasks start only with the person's approval (config/dispatch.json gate). "
              "Ask first (a decision in the panel and AskUserQuestion); once they agree, or when they asked for "
              "this themselves, start again with --approved '<their words or the option they chose>'. "
-             "A start the person sent from the panel carries --request and needs no --approved",
+             "A start with --request also needs approval recorded on that request.",
              failure="GATE_ASK", code=3)
     terminal = os.environ.get("HC_TERMINAL_ID")
     if terminal:
@@ -4923,7 +5005,7 @@ def outbox_add(repo, S, events):
 
 TOPIC_WRITER_COMMANDS = {
     "task-add", "task-edit", "task-rm", "backlog-add", "backlog-edit", "backlog-rm",
-    "request", "abandon", "pause", "resume", "stop", "archive", "unarchive", "edit",
+    "request", "dispatch", "abandon", "pause", "resume", "stop", "archive", "unarchive", "edit",
 }
 APPROVAL_OPS = (
     "task-add", "task-edit", "task-rm", "backlog-add", "backlog-edit", "backlog-rm",
@@ -4981,8 +5063,6 @@ def approval_command(repo, topic, op, args):
             raise ValueError("--blocks may change another Topic; request an edit to the waiting Task instead")
         if op == "request":
             topic_request_args(parsed)
-            if parsed.target != "owner":
-                raise ValueError("approval requests only support --target owner")
         return parsed, normalized
     except (ValueError, TypeError) as e:
         fail(f"invalid approval: {e}", failure="APPROVAL_INVALID", code=3)
@@ -5252,7 +5332,14 @@ def cmd_topic_approval_decide(a):
                                 fail("旧版自动阻挡申请保存的是依赖全集，请来源方重新设置阻挡。",
                                      failure="APPROVAL_INVALID", code=3)
                             command, _ = approval_command(repo, a.topic, item["op"], item["args"])
-                            cmd_topic(command)
+                            if (item["op"] == "request" and topic_request_args(command)[0] == "dispatch"
+                                    and not command.cancel and not command.resend):
+                                command.as_user = True
+                                command.no_launch = True
+                                command.space = None
+                                cmd_topic_dispatch(command)
+                            else:
+                                cmd_topic(command)
                         except SystemExit as e:
                             ok = e.code in (None, 0)
                         except FileUnreadable as e:
@@ -6431,12 +6518,6 @@ def topic_pending_requests(data, backlog):
                 or req.get("delivered_to", terminal) != terminal)
 
     requests = []
-    for tid, task in data["tasks"].items():
-        req = task.get("request")
-        if (not task.get("run") and task.get("finished_at") is None
-                and task.get("abandoned_at") is None and req and req.get("type") == "dispatch"
-                and req.get("target") == "owner" and pending(req)):
-            requests.append((req, tid, None))
     refining = {}
     for item in backlog["items"]:
         req = item.get("request")
@@ -6523,13 +6604,6 @@ def topic_busy_owners(repo) -> set[str]:
                             except (OSError, ValueError, UnicodeError, TypeError, AttributeError) as error:
                                 raise FileUnreadable(f"cannot read controller of {run}: {error}",
                                                      damaged=True) from error
-                request = task.get("request") or {}
-                terminal = (data.get("owner") or {}).get("terminal")
-                if (not task.get("run") and request.get("type") == "dispatch"
-                        and request.get("target") == "owner" and request.get("delivered_at") is not None
-                        and terminal
-                        and request.get("delivered_to", (data.get("owner") or {}).get("terminal")) == terminal):
-                    busy.add(terminal)
     return busy
 
 
@@ -6682,12 +6756,8 @@ def deliver_topic_request(repo, data, request, task_id, item_ids, *, info):
     agent = main_key(agent_on(info))
     # Delivery always uses the actual owner; --agent also serves requests for a new tab.
     message = topic_message(repo, data, {**request, "agent": agent}, task_id, item_ids)
-    if agent == "claude" and request["type"] == "dispatch":
-        result = hc("keys", terminal, *("space" if ch == " " else ch for ch in message), "enter")
-    else:
-        # hc only accepts idle/working conditions; done was checked immediately above.
-        condition = ("--if", "idle") if status == "idle" else ()
-        result = hc("send", terminal, message, *condition, "--json")
+    condition = ("--if", "idle") if status == "idle" else ()
+    result = hc("send", terminal, message, *condition, "--json")
     if result.returncode:
         return None
     try:
@@ -6976,7 +7046,8 @@ def cmd_topic_deliver(a):
 def cmd_topic(a):
     if a.topic_cmd == "delete":
         require_purge_user()
-    handlers = {"init": cmd_topic_init, "request": cmd_topic_request, "start": cmd_topic_start,
+    handlers = {"init": cmd_topic_init, "request": cmd_topic_request, "dispatch": cmd_topic_dispatch,
+                "start": cmd_topic_start,
                 "finish": cmd_topic_finish, "abandon": cmd_topic_abandon, "list": cmd_topic_list,
                 "takeover": cmd_topic_takeover, "notes": cmd_topic_notes,
                 "export": cmd_topic_export, "import": cmd_topic_import,
@@ -7008,7 +7079,7 @@ def register_topic_parser(sub):
     topic.add_argument("--repo")
     commands = topic.add_subparsers(dest="topic_cmd", required=True)
     for name in ("init", "task-add", "task-edit", "task-rm", "backlog-add", "backlog-edit", "backlog-rm",
-                 "request", "deliver", "start", "finish", "abandon", "list", "refined", "pause", "resume", "stop",
+                 "request", "dispatch", "deliver", "start", "finish", "abandon", "list", "refined", "pause", "resume", "stop",
                  "archive", "unarchive", "delete", "peers", "follow", "msg", "msg-withdraw", "inbox", "msg-ack",
                  "msg-reject", "approval-request", "approval-decide", "approval-withdraw", "takeover", "notes",
                  "export", "import", "edit", "inputs"):
@@ -7064,11 +7135,20 @@ def register_topic_parser(sub):
             targets.add_argument("--task")
             targets.add_argument("--items")
             c.add_argument("--type", "--kind", choices=("dispatch", "refine"))
-            c.add_argument("--target", choices=("owner", "new_tab"), default="owner")
+            c.add_argument("--target", choices=("owner", "new_tab"))
             c.add_argument("--agent")
+            c.add_argument("--approved")
+            c.add_argument("--as-user", action="store_true")
             action = c.add_mutually_exclusive_group()
             action.add_argument("--cancel", action="store_true")
             action.add_argument("--resend", action="store_true")
+        elif name == "dispatch":
+            c.add_argument("--task", required=True)
+            c.add_argument("--space")
+            c.add_argument("--agent")
+            c.add_argument("--approved")
+            c.add_argument("--no-launch", action="store_true")
+            c.add_argument("--as-user", action="store_true")
         elif name == "start":
             c.add_argument("--run", required=True)
             for flag in ("--topic", "--task", "--request", "--parent", "--title"):
