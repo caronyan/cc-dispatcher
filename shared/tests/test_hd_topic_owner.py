@@ -372,7 +372,8 @@ class TopicOwner(unittest.TestCase):
         self.assertNotIn("OWNER", self.start(tid, rid, HC_TERMINAL_ID="t2"))
         self.assertEqual(self.data()["tasks"][independent]["run"], run.name)
         self.assertEqual(self.hd.control(run)["owner"], "t3")
-        self.assertFalse(self.hd.topic_deliverable(self.w.repo, self.topic)[0])
+        self.assertEqual(self.hd.topic_deliverable(self.w.repo, self.topic), (True, "t1"))
+        self.assertIsNone(self.hd.topic_delivery_target(self.data()))
 
     def test_pending_dependencies_prevent_new_tab_start(self):
         upstream, _ = self.stub_task()
@@ -409,7 +410,7 @@ class TopicOwner(unittest.TestCase):
         self.assertEqual(self.data()["owner"], self.hd.EMPTY_OWNER)
         self.assertNotIn("owner_changes", self.data())
 
-    def test_independent_call_metadata_allows_delivery_while_handoff_still_blocks(self):
+    def test_independent_task_handoff_does_not_block_topic_delivery(self):
         tid, run = self.stub_task(controller="t3")
         folder = run / "agents" / "helper"
         folder.mkdir(parents=True)
@@ -420,12 +421,12 @@ class TopicOwner(unittest.TestCase):
         self.w.patch("parent", status="idle", screen="\u276f ")
         self.assertEqual(self.command("deliver")["DELIVERED"], f"{self.topic}:{rid}")
         self.hd.write_json(run / "control.json", {"state": "handoff", "owner": "t3"})
-        self.assertFalse(self.hd.topic_deliverable(self.w.repo, self.topic)[0])
+        self.assertTrue(self.hd.topic_deliverable(self.w.repo, self.topic)[0])
         self.assertEqual(self.data()["tasks"][tid]["run"], run.name)
 
-    def test_control_only_owner_mismatch_still_blocks_transfer_window(self):
+    def test_task_controller_mismatch_does_not_block_present_topic_owner(self):
         _, run = self.stub_task(controller="t3")
-        self.assertFalse(self.hd.topic_deliverable(self.w.repo, self.topic)[0])
+        self.assertTrue(self.hd.topic_deliverable(self.w.repo, self.topic)[0])
         self.hd.write_json(run / "control.json", {
             "state": "running", "owner": "t3", "adopted": {"from": "t2"}})
         self.assertTrue(self.hd.topic_deliverable(self.w.repo, self.topic)[0])

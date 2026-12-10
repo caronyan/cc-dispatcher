@@ -425,7 +425,7 @@ class TopicDelivery(unittest.TestCase):
                 self.alter(**{key: None})
         self.assertEqual(self.deliver()["MESSAGE_DELIVERED"], self.b)
 
-    def test_handoff_and_adopt_keep_notices_queued_until_owner_is_deliverable(self):
+    def test_task_handoff_and_adopt_do_not_interrupt_delivery_to_topic_owner(self):
         run, _ = self.bind()
         incoming = self.send()
         question = self.send(source=self.b, target=self.a, terminal="t2")
@@ -437,6 +437,7 @@ class TopicDelivery(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         package = self.w.kv(result)["HANDOFF"]
         late = self.send()
+        self.assertEqual(self.item(late)["delivered"]["terminal"], "t2")
         self.assertEqual(self.deliver()["MESSAGE_DELIVERED"], "")
         self.assertNotEqual(self.w.kv(self.run_command("wait")).get("WAIT"), "message")
         self.w.patch("next", status="idle")
@@ -445,25 +446,25 @@ class TopicDelivery(unittest.TestCase):
         self.assertEqual(self.deliver()["MESSAGE_DELIVERED"], "")
         self.assertEqual(self.hd.load_topic(self.w.repo, self.b)["owner"]["terminal"], "t2")
         self.assertEqual(len(self.sent("next")), 0)
-        self.assertIsNone(self.item(late)["delivered"])
+        self.assertEqual(self.item(late)["delivered"]["terminal"], "t2")
         self.command("finish", "--run", run, "--line", "Ready", HC_TERMINAL_ID="t3")
         for mid in (incoming, late):
             self.assertEqual(self.item(mid)["delivered"]["terminal"], "t2")
         self.assertEqual(self.item(question, self.a)["answer"]["delivered"]["terminal"], "t2")
         self.assertEqual(self.deliver()["MESSAGE_DELIVERED"], "")
 
-    def test_owner_control_mismatch_blocks_the_transfer_window(self):
+    def test_owner_change_delivers_to_current_owner_before_task_control_changes(self):
         run, _ = self.bind()
         mid = self.send()
         owner = self.hd.load_topic(self.w.repo, self.b)["owner"]
         self.hd.set_control(run, state="running", owner="t2")
         self.alter(owner={**owner, "terminal": "t3"})
         self.w.patch("next", status="idle")
-        self.assertEqual(self.deliver()["MESSAGE_DELIVERED"], "")
-        self.assertNotEqual(self.w.kv(self.run_command("wait")).get("WAIT"), "message")
-        self.assertIsNone(self.item(mid)["delivered"])
-        self.hd.set_control(run, state="running", owner="t3")
         self.assertEqual(self.deliver()["MESSAGE_DELIVERED"], self.b)
+        self.assertNotEqual(self.w.kv(self.run_command("wait")).get("WAIT"), "message")
+        self.assertEqual(self.item(mid)["delivered"]["terminal"], "t3")
+        self.hd.set_control(run, state="running", owner="t3")
+        self.assertEqual(self.deliver()["MESSAGE_DELIVERED"], "")
 
     def test_requests_take_priority_over_reminders_for_the_same_owner(self):
         item = self.command("backlog-add", "--topic", self.b, "--text", "Queued")["ITEM"]
@@ -673,6 +674,85 @@ class TopicDelivery(unittest.TestCase):
             run, task = self.bind(self.a, terminal="t1")
             self.assertIn("FINISHED=" + task, self.invoke(
                 "topic", "finish", "--run", run, "--line", "Saved result"))
+
+    def test_finish_notifies_its_own_topic_without_followers_and_replays_once(self):
+        run, task = self.bind(self.a, terminal="t3")
+        self.command("finish", "--run", run, "--line", "采用现有方案", HC_TERMINAL_ID="t3")
+        saved = self.hd.load_topic(self.w.repo, self.a)
+        notice, = self.hd.load_messages(self.w.repo, self.a)["items"]
+        self.assertEqual((notice["kind"], notice["reason"], notice["to"], notice["from"]["topic"]),
+                         ("notice", "finished", self.a, self.a))
+        self.assertEqual(notice["event"], saved["tasks"][task]["end_event"]["id"])
+        self.assertIn(task, notice["text"])
+        self.assertIn("采用现有方案", notice["text"])
+        for step in saved["tasks"][task]["next"]:
+            self.assertIn(f"NEXT={step['kind']}\t{step['why']}", notice["text"])
+        with self.hd.topic_lock(self.w.repo, self.a):
+            self.hd.queue_task_notices(self.w.repo, self.a, saved, task, "finished")
+        self.assertEqual(self.hd.flush_outbox(self.w.repo, only=self.a), 0)
+        self.command("finish", "--run", run, "--line", "采用现有方案", HC_TERMINAL_ID="t3")
+        self.assertEqual(self.hd.load_messages(self.w.repo, self.a)["items"], [notice])
+        inbox = json.loads(self.command("inbox", "--topic", self.a)["MESSAGE_DATA"])
+        self.assertEqual(inbox["incoming"][0]["reason"], "finished")
+
+    def test_abandon_and_stop_notify_own_topic_and_user_acknowledges_them(self):
+        for action, reason in (("abandon", "abandoned"), ("stop", "stopped")):
+            with self.subTest(action=action):
+                run, task = self.bind(self.a, self.w.run_dir.parent / ("dev-" + action), "t3")
+                if action == "abandon":
+                    self.command("abandon", "--topic", self.a, "--task", task,
+                                 "--reason", "不再继续", "--force")
+                else:
+                    self.run_command("stop", run, HC_TERMINAL_ID="t3")
+                    self.deliver()
+                notice = next(item for item in self.hd.load_messages(self.w.repo, self.a)["items"]
+                              if item["from"]["task"] == task)
+                self.assertEqual(notice["reason"], reason)
+                self.assertIn(task, notice["text"])
+                self.command("msg-ack", "--topic", self.a, "--ids", notice["id"],
+                             "--as-user", HC_TERMINAL_ID="")
+                acked = self.item(notice["id"], self.a)
+                self.assertEqual(acked["acked_by"], "user")
+                self.assertIsNotNone(acked["acked_at"])
+                self.deliver()
+                self.assertEqual(sum(item["from"]["task"] == task
+                                     for item in self.hd.load_messages(self.w.repo, self.a)["items"]), 1)
+
+    def test_completion_waits_for_new_owner_and_user_ack_clears_takeover_count(self):
+        run, task = self.bind(terminal="t3")
+        self.w.patch("other", app="zsh", argv=["zsh"])
+        self.command("finish", "--run", run, "--line", "等待负责人", HC_TERMINAL_ID="t3")
+        notice, = self.hd.load_messages(self.w.repo, self.b)["items"]
+        self.assertEqual(notice["from"]["task"], task)
+        self.assertIsNone(notice["delivered"])
+        self.assertFalse(self.sent())
+        takeover = self.command("takeover", "--topic", self.b)
+        self.assertEqual(takeover["UNACKED_MESSAGES"], "1")
+        self.w.patch("parent", status="idle", screen="\u276f ")
+        self.assertEqual(self.deliver()["MESSAGE_DELIVERED"], self.b)
+        self.assertEqual(self.item(notice["id"])["delivered"]["terminal"], "t1")
+        self.command("msg-ack", "--topic", self.b, "--ids", notice["id"], "--as-user", HC_TERMINAL_ID="")
+        acked = self.item(notice["id"])
+        self.assertEqual(acked["acked_by"], "user")
+        self.assertIsNotNone(acked["acked_at"])
+        self.assertEqual(self.command("takeover", "--topic", self.b)["UNACKED_MESSAGES"], "0")
+
+    def test_task_controller_gets_no_mailbox_hints_and_cannot_ack_own_topic(self):
+        run, _ = self.bind(terminal="t3")
+        mid = self.send()
+        for name in ("collect", "wait"):
+            with self.subTest(name=name):
+                values = self.w.kv(self.run_command(name, run, HC_TERMINAL_ID="t3"))
+                self.assertNotIn("MESSAGES_UNACKED", values)
+                self.assertNotIn("MESSAGE_HINT", values)
+                self.assertNotEqual(values.get("WAIT"), "message")
+        result = self.w.hd("topic", "msg-ack", "--repo", str(self.w.repo), "--run", str(run),
+                           "--ids", mid, HC_TERMINAL_ID="t3")
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertEqual(self.w.kv(result)["FAILURE"], "NOT_OWNER")
+        self.assertIsNone(self.item(mid)["acked_at"])
+        self.command("msg-ack", "--topic", self.b, "--ids", mid, HC_TERMINAL_ID="t2")
+        self.assertEqual(self.item(mid)["acked_by"], "agent")
 
 
 if __name__ == "__main__":

@@ -100,6 +100,8 @@ class Messages(unittest.TestCase):
                          "\u4e0d\u662f\u7528\u6237\u6307\u4ee4")
         data = json.loads(lines[2].removeprefix("MESSAGE_DATA="))
         first, second = data["incoming"]
+        self.assertIsNone(first["reason"])
+        self.assertIsNone(second["reason"])
         self.assertEqual((first["id"], first["text"], first["refs"], first["state"]),
                          (note, text, ["a path", "second"], None))
         self.assertEqual(first["from"], {"topic": self.a, "title": "First Topic", "task": None,
@@ -606,8 +608,29 @@ class Messages(unittest.TestCase):
                  "text": "Historical notice", "refs": [], "reason": reason}
                 for reason, _ in reasons])
         self.hd.flush_outbox(self.w.repo)
-        for item, (_, label) in zip(self.messages(self.b)["items"], reasons):
+        for item, (reason, label) in zip(self.messages(self.b)["items"], reasons):
             self.assertIn("\u901a\u77e5\u539f\u56e0\uff1a" + label, item["text"])
+            self.assertEqual(item["reason"], reason)
+
+    def test_inbox_supplies_reason_for_legacy_messages(self):
+        mid = self.send(kind="note")
+        with self.hd.topic_lock(self.w.repo, self.b):
+            data = self.hd.load_messages(self.w.repo, self.b)
+            data["items"][0].pop("reason")
+            self.hd.save_messages(self.w.repo, self.b, data)
+        item, = self.inbox(self.b, HC_TERMINAL_ID="t2")["incoming"]
+        self.assertEqual(item["id"], mid)
+        self.assertIsNone(item["reason"])
+
+    def test_outbox_persists_a_null_reason(self):
+        with self.hd.topic_lock(self.w.repo, self.a):
+            self.hd.outbox_add(self.w.repo, self.a, [{
+                "op": "notice", "to": self.b, "from": {"topic": self.a},
+                "text": "未分类通知", "refs": [], "reason": None}])
+        self.assertEqual(self.hd.flush_outbox(self.w.repo), 1)
+        item, = self.messages(self.b)["items"]
+        self.assertIn("reason", item)
+        self.assertIsNone(item["reason"])
 
     def test_outbox_retries_after_destination_commit_but_before_source_cleanup(self):
         with self.hd.topic_lock(self.w.repo, self.a):

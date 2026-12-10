@@ -4031,12 +4031,14 @@ def topic_portable_data(repo, data, backlog):
         path = Path(notes["file"]).resolve()
         if path.is_relative_to((topic_dir(repo, data["id"]) / "notes").resolve()) and path.is_file():
             notes_md = path.read_text(encoding="utf-8")
+    decisions = topic_dir(repo, data["id"]) / "decisions.md"
     return topic_portable_redact({
         "version": 1, "title": data.get("title", ""), "purpose": data.get("purpose"),
         "done_when": data.get("done_when"), "exported_at": time.time(),
         "excluded": list(TOPIC_PORTABLE_EXCLUDED), "tasks": tasks, "asks": asks,
         "backlog": [{key: item.get(key, "") for key in ("text", "status")} for item in backlog["items"]],
         "notes_md": notes_md,
+        "decisions_md": decisions.read_text(encoding="utf-8") if decisions.is_file() else "",
     })
 
 
@@ -4077,6 +4079,7 @@ def topic_portable_markdown(data):
     for item in data["backlog"]:
         lines.extend(["", f"- [{clean_line(item['status'])}] {clean_line(item['text'])}"])
     lines.extend(["", "## 负责人整理稿", "", prose(data["notes_md"])])
+    lines.extend(["", "## 决定记录", "", prose(data.get("decisions_md", ""))])
     body = "\n".join(lines).rstrip()
     payload = json.dumps(data, ensure_ascii=False, indent=2)
     fence = "`" * max(3, 1 + max((len(m[0]) for m in re.finditer(r"`+", body + payload)), default=0))
@@ -4108,6 +4111,7 @@ def topic_portable_parse(text):
     data = json.loads(content[:closing.start()], parse_constant=invalid_constant)
     if (not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1
             or not isinstance(data.get("title"), str) or not isinstance(data.get("notes_md"), str)
+            or not isinstance(data.get("decisions_md", ""), str)
             or data.get("excluded") != TOPIC_PORTABLE_EXCLUDED
             or any(not isinstance(data.get(key), list) for key in ("tasks", "asks", "backlog"))):
         raise ValueError("invalid Topic payload")
@@ -4967,9 +4971,10 @@ def message_id(prefix):
     return f"{prefix}{int(time.time() * 1000)}-{secrets.token_hex(2)}"
 
 
-def new_message(topic, sender, kind, text, refs, event=None, at=None):
+def new_message(topic, sender, kind, text, refs, event=None, at=None, reason=None):
     return {"id": message_id("m"), "event": event, "to": topic, "from": sender,
-            "kind": kind, "text": text, "refs": list(refs), "at": at if at is not None else time.time(),
+            "kind": kind, "reason": reason, "text": text, "refs": list(refs),
+            "at": at if at is not None else time.time(),
             "claiming": None, "delivered": None, "acked_at": None, "withdrawn_at": None,
             "dropped": None, "answer": None}
 
@@ -5453,13 +5458,13 @@ def flush_outbox(repo, only=None, updates=None):
                     elif ((event.get("reason") == "approval"
                            or topic and topic.get("archived") is None and topic.get("deleting") is None)
                           and not any(item.get("event") == event["id"] for item in data["items"])):
-                        reasons = set(event.get("reason", "").split(","))
+                        reasons = set((event.get("reason") or "").split(","))
                         label = " + ".join(label for key, label in (("follow", "关注"), ("depends", "依赖"))
                                            if key in reasons)
                         text = event["text"] + (f"\n通知原因：{label}" if label else "")
                         notice = new_message(
                             target, event["from"], "notice", text, event.get("refs", []),
-                            event=event["id"], at=event["at"])
+                            event=event["id"], at=event["at"], reason=event.get("reason"))
                         if event.get("user_seen") is True:
                             notice["user_seen"] = True
                         data["items"].append(notice)
@@ -5642,25 +5647,6 @@ def topic_deliverable(repo, T):
     if not data or any(data.get(key) is not None
                        for key in ("archived", "deleting", "paused_at", "stopping_at")):
         return False, terminal
-    for task in data.get("tasks", {}).values():
-        if not task.get("run"):
-            continue
-        run = Path(repo) / ".cc-dispatch" / task["run"]
-        if not topic_task_done(task, run):
-            c = control(run)
-            if c["state"] == "handoff":
-                return False, terminal
-            if not c.get("owner") or c["owner"] == terminal:
-                continue
-            run_calls = calls(run)
-            related = {(c.get("adopted") or {}).get("from")}
-            for name in run_calls:
-                meta = load(run, name)
-                related.update((meta.get("parent"), (meta.get("adopted") or {}).get("from")))
-                related.update(main.get("terminal") for main in meta.get("mains") or [])
-            related.discard(None)
-            if terminal in related or not related:
-                return False, terminal
     return bool(terminal), terminal
 
 
@@ -5748,8 +5734,8 @@ def wait_messages(run):
     if not bound:
         return []
     ready, owner = topic_deliverable(repo, bound[0])
-    terminal = os.environ.get("HC_TERMINAL_ID") or owner
-    if not ready or terminal != owner:
+    terminal = os.environ.get("HC_TERMINAL_ID")
+    if not ready or not terminal or terminal != owner:
         return []
     entries, _ = claim_messages(repo, bound[0], terminal, "wait")
     return [mid for _, mid, _ in entries]
@@ -5765,7 +5751,7 @@ def messages_check(run):
         return
     owner = (read_json(topic_dir(repo, bound[0]) / "topic.json", {}).get("owner") or {}).get("terminal")
     terminal = os.environ.get("HC_TERMINAL_ID")
-    if not terminal or terminal != (run_message_controller(run, c) or owner):
+    if not terminal or terminal != owner:
         return
     ids = []
     for _, item, slot in topic_message_entries(repo, bound[0]):
@@ -5834,7 +5820,8 @@ def cmd_topic_inbox(a):
     for item in own["items"]:
         if a.all or (item.get("acked_at") is None and item.get("withdrawn_at") is None
                      and item.get("dropped") is None):
-            incoming.append({**item, "state": question_state(item) if item["kind"] == "question" else None})
+            incoming.append({**item, "reason": item.get("reason"),
+                             "state": question_state(item) if item["kind"] == "question" else None})
     for path in message_files(repo):
         if path.stem == topic:
             continue
@@ -5844,7 +5831,7 @@ def cmd_topic_inbox(a):
             if (item.get("from") or {}).get("topic") != topic:
                 continue
             state = question_state(item) if item["kind"] == "question" else None
-            entry = {**item, "state": state}
+            entry = {**item, "reason": item.get("reason"), "state": state}
             if a.all:
                 if item["kind"] in ("question", "note"):
                     answers.append(entry)
@@ -5874,13 +5861,20 @@ def cmd_topic_msg_ack(a):
                     continue  # A run's binding moved while waiting; release and sort its new locks.
                 data = load_messages(repo, topic)
                 item = next(item for item in data["items"] if item["id"] == mid)
+                owner = (read_json(topic_dir(repo, source) / "topic.json", {}).get("owner") or {})
+                if (topic == source and not identity["user"]
+                        and identity["terminal"] != owner.get("terminal")):
+                    fail("only the topic owner or user can acknowledge its messages", failure="NOT_OWNER", code=3)
                 if sent_by(item, identity) and item.get("answer") is not None:
                     record = item["answer"]
                 elif topic == identity["topic"]:
                     record = item
                 else:
                     fail("cannot acknowledge another topic's message", failure="NOT_OWNER", code=3)
-                if identity["user"] and record is item:
+                completion = (item["kind"] == "notice" and item.get("reason") in
+                              ("finished", "abandoned", "stopped")
+                              and item.get("to") == (item.get("from") or {}).get("topic"))
+                if identity["user"] and record is item and not completion:
                     # The person has seen it; handling it stays with the main agent, which still receives it.
                     if item.get("user_seen") is not True:
                         item["user_seen"] = True
@@ -6004,7 +5998,15 @@ def queue_task_notices(repo, topic, data, tid, kind, reason=None):
     refs = list(task.get("artifacts") or [])
     if refs:
         text += "\n产物：" + "、".join(map(clean_line, refs))
+    for step in task.get("next") or []:
+        text += f"\nNEXT={step['kind']}\t{clean_line(step.get('why'))}"
     events = []
+    marker = task.get("end_event") or {}
+    if kind in ("finished", "abandoned", "stopped"):
+        event = {"op": "notice", "to": topic, "from": sender, "text": text, "refs": refs, "reason": kind}
+        if marker.get("id"):
+            event.update(id=marker["id"], at=marker["at"])
+        events.append(event)
     for path in sorted((Path(repo) / ".cc-dispatch" / "topics").glob("*/topic.json")):
         target = path.parent.name
         if target == topic:
@@ -6019,7 +6021,6 @@ def queue_task_notices(repo, topic, data, tid, kind, reason=None):
         if reasons:
             event = {"op": "notice", "to": target, "from": sender, "text": text, "refs": refs,
                      "reason": "deleted" if kind == "deleted" else ",".join(reasons)}
-            marker = task.get("end_event") or {}
             if kind != "deleted" and marker.get("id"):
                 event.update(id=marker["id"], at=marker["at"])
             elif kind == "deleted" and data.get("deleting"):
@@ -6187,6 +6188,9 @@ def cmd_topic_inputs(a):
         fail("run has no topic", failure="NO_TOPIC", code=3)
     topic_id, task_id = bound
     task = topic_task(load_topic(repo, topic_id), task_id)
+    decisions = topic_dir(repo, topic_id) / "decisions.md"
+    if decisions.is_file():
+        out(read=decisions)
     shown = 0
     for ref in task.get("depends_on", []):
         target = parse_ref(topic_id, ref, strict=False)
@@ -6213,6 +6217,35 @@ def cmd_topic_inputs(a):
               f"\t{clean_line(upstream.get('summary_line'))}\t{','.join(copied) or '-'}")
         shown += 1
     out(inputs=shown)
+
+
+def cmd_topic_decide(args):
+    repo = topic_repo(args)
+    text = args.text.strip()
+    if not text:
+        args.topic_parser.error("--text cannot be empty")
+    with topic_lock(repo, args.topic):
+        identity = caller(args, repo)
+        data = load_topic(repo, args.topic)
+        topic_writable(data)
+        if identity["user"]:
+            source = "用户"
+        elif identity["terminal"] == (data.get("owner") or {}).get("terminal"):
+            source = "负责人"
+        else:
+            task = next((tid for tid, item in data["tasks"].items()
+                         if item.get("run") and not topic_task_done(item, Path(repo) / ".cc-dispatch" / item["run"])
+                         and run_message_controller(Path(repo) / ".cc-dispatch" / item["run"]) == identity["terminal"]), None)
+            if task is None:
+                fail("caller does not control an unfinished task", failure="NOT_OWNER", code=3)
+            source = f"Task {task}"
+        path = topic_dir(repo, args.topic) / "decisions.md"
+        separator = "\n" if path.exists() and path.stat().st_size else ""
+        stamp = datetime.now().astimezone().isoformat(timespec="seconds")
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(f"{separator}## {stamp} · {source}\n\n{text}\n")
+        count = sum(line.startswith("## ") for line in path.read_text(encoding="utf-8").splitlines())
+    out(decided=count)
 
 
 def cmd_topic_abandon(a):
@@ -7047,7 +7080,7 @@ def cmd_topic(a):
     handlers = {"init": cmd_topic_init, "request": cmd_topic_request, "dispatch": cmd_topic_dispatch,
                 "start": cmd_topic_start,
                 "finish": cmd_topic_finish, "abandon": cmd_topic_abandon, "list": cmd_topic_list,
-                "takeover": cmd_topic_takeover, "notes": cmd_topic_notes,
+                "takeover": cmd_topic_takeover, "notes": cmd_topic_notes, "decide": cmd_topic_decide,
                 "export": cmd_topic_export, "import": cmd_topic_import,
                 "peers": cmd_topic_peers, "follow": cmd_topic_follow, "msg": cmd_topic_msg,
                 "msg-withdraw": cmd_topic_msg_withdraw, "inbox": cmd_topic_inbox,
@@ -7080,7 +7113,7 @@ def register_topic_parser(sub):
                  "request", "dispatch", "deliver", "start", "finish", "abandon", "list", "refined", "pause", "resume", "stop",
                  "archive", "unarchive", "delete", "peers", "follow", "msg", "msg-withdraw", "inbox", "msg-ack",
                  "msg-reject", "approval-request", "approval-decide", "approval-withdraw", "takeover", "notes",
-                 "export", "import", "edit", "inputs"):
+                 "export", "import", "edit", "inputs", "decide"):
         c = commands.add_parser(name)
         c.set_defaults(topic_parser=c)
         c.add_argument("--repo", default=argparse.SUPPRESS)
@@ -7097,6 +7130,9 @@ def register_topic_parser(sub):
             c.add_argument("--done-when", help="when the Topic counts as done")
         elif name == "export":
             c.add_argument("--out", required=True)
+        elif name == "decide":
+            c.add_argument("--text", required=True)
+            c.add_argument("--as-user", action="store_true")
         elif name == "delete":
             c.add_argument("--plan")
         elif name == "import":

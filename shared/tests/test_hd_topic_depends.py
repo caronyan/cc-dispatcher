@@ -476,13 +476,15 @@ class TopicDepends(unittest.TestCase):
         self.w.patch("parent", status="idle", screen="\u276f ")
         self.assertNotIn(f"{self.a}:{blocked}", self.command("deliver").get("DELIVERED", ""))
 
-    def test_same_topic_dependencies_gate_dispatch_without_self_notices(self):
+    def test_same_topic_dependencies_gate_dispatch_with_one_completion_notice(self):
         consumer = self.task(self.b, "Local consumer", depends=self.kb)
         result = self.request(self.b, consumer, code=3)
         self.assertEqual(result["FAILURE"], "DEPENDS_PENDING")
         self.start()
         self.finish()
-        self.assertEqual(self.messages(self.b), [])
+        notice, = self.messages(self.b)
+        self.assertEqual((notice["kind"], notice["reason"], notice["from"]["topic"], notice["from"]["task"]),
+                         ("notice", "finished", self.b, self.kb))
         self.assertIn("REQUEST", self.request(self.b, consumer))
         self.start(self.b, consumer, self.new_run("dev-local"))
 
@@ -498,13 +500,17 @@ class TopicDepends(unittest.TestCase):
             self.invoke("topic", "finish", "--run", self.w.run_dir, "--line", "API ready",
                         "--artifact", self.artifact("api.md"))
         events = self.events()
-        self.assertEqual({e["to"]: e["reason"] for e in events},
+        self.assertEqual({event["to"]: event["reason"] for event in events if event["to"] != self.b},
                          {self.a: "depends,follow", follower: "follow"})
+        local_event, = [event for event in events if event["to"] == self.b]
+        self.assertEqual(local_event["reason"], "finished")
         marker = self.data(self.b)["tasks"][self.kb]["end_event"]
         self.assertEqual(marker["kind"], "finished")
         self.assertIsInstance(marker["at"], float)
+        self.assertTrue(all(event["id"] == marker["id"] for event in events))
         self.hd.flush_outbox(self.w.repo)
-        self.assertEqual(self.messages(self.b), [])
+        local_notice, = self.messages(self.b)
+        self.assertEqual((local_notice["reason"], local_notice["event"]), ("finished", marker["id"]))
         for topic in (self.a, follower):
             notice, = self.messages(topic)
             self.assertEqual((notice["kind"], notice["refs"], notice["from"]["task"]),
@@ -515,6 +521,7 @@ class TopicDepends(unittest.TestCase):
         self.assertEqual(self.data(self.b)["tasks"][self.kb]["end_event"], marker)
         self.assertEqual(len(self.messages()), 1)
         self.assertEqual(len(self.messages(follower)), 1)
+        self.assertEqual(self.messages(self.b), [local_notice])
 
     def test_finish_retries_after_interruption_before_flush_without_duplicate_notices(self):
         self.depend()
@@ -525,13 +532,17 @@ class TopicDepends(unittest.TestCase):
                             "--line", "Durable", "--artifact", self.artifact("durable.md"))
         self.assertEqual(self.state()["state"], "done")
         self.assertEqual(self.messages(), [])
-        event, = self.events()
+        event, = [event for event in self.events() if event["to"] != self.b]
+        local_event, = [event for event in self.events() if event["to"] == self.b]
+        self.assertEqual((local_event["reason"], local_event["id"]), ("finished", event["id"]))
         self.assertRegex(event["id"], r"^e\d+-[0-9a-f]{4}$")
         self.finish(line="Durable", artifact="durable.md")
         self.assertEqual(self.messages()[0]["event"], event["id"])
         self.assertEqual(self.hd.flush_outbox(self.w.repo), 0)
         self.finish()
         self.assertEqual(len(self.messages()), 1)
+        local_notice, = self.messages(self.b)
+        self.assertEqual((local_notice["reason"], local_notice["event"]), ("finished", event["id"]))
         self.assertEqual(self.events(), [])
 
     def test_abandon_notifies_once_and_allows_dispatch(self):
@@ -559,10 +570,15 @@ class TopicDepends(unittest.TestCase):
         with mock.patch.object(self.hd, "flush_outbox", return_value=0):
             self.invoke("topic", "abandon", "--repo", self.w.repo, "--topic", self.b,
                         "--task", self.kb, "--reason", "Run missing", HC_TERMINAL_ID="t2")
-        self.assertEqual(self.events()[0]["reason"], "depends")
+        event, = [event for event in self.events() if event["to"] != self.b]
+        local_event, = [event for event in self.events() if event["to"] == self.b]
+        self.assertEqual(event["reason"], "depends")
+        self.assertEqual((local_event["reason"], local_event["id"]), ("abandoned", event["id"]))
         self.assertEqual(self.state()["state"], "abandoned")
         self.command("abandon", "--topic", self.b, "--task", self.kb, "--reason", "Retry")
         self.assertEqual(len(self.messages()), 1)
+        local_notice, = self.messages(self.b)
+        self.assertEqual((local_notice["reason"], local_notice["event"]), ("abandoned", event["id"]))
         self.assertEqual(self.events(), [])
 
     def test_stop_blocks_dependents_until_reopened_and_finished(self):
@@ -729,8 +745,12 @@ class TopicDepends(unittest.TestCase):
                 if process.poll() is None:
                     process.kill()
                     process.communicate()
-        self.assertEqual(len(self.messages(self.a)), 1)
-        self.assertEqual(len(self.messages(self.b)), 1)
+        for topic in (self.a, self.b):
+            notices = self.messages(topic)
+            local_notice, = [notice for notice in notices if notice["from"]["topic"] == topic]
+            cross_notice, = [notice for notice in notices if notice["from"]["topic"] != topic]
+            self.assertEqual((local_notice["reason"], cross_notice["reason"]), ("finished", "depends"))
+            self.assertNotEqual(local_notice["event"], cross_notice["event"])
         self.assertEqual(self.events(self.a), [])
         self.assertEqual(self.events(self.b), [])
 

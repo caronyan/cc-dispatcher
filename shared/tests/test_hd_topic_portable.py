@@ -71,6 +71,34 @@ class TopicPortable(unittest.TestCase):
     def import_file(self):
         return self.command("import", "--file", self.export_file)["TOPIC"]
 
+    def test_decisions_are_exported_in_markdown_and_payload_after_redaction(self):
+        decisions = self.folder / "decisions.md"
+        original = ("## 2026-12-10T10:00:00+08:00 · 用户\n\n"
+                    "选择 /Users/previous/private/decision.txt；token=private-secret\n")
+        decisions.write_text(original, encoding="utf-8")
+        result = self.export()
+        payload = self.payload()
+        self.assertEqual(payload["decisions_md"],
+                         "## 2026-12-10T10:00:00+08:00 · 用户\n\n选择 decision.txt；[已移除]\n")
+        text = self.export_file.read_text()
+        self.assertIn("## 决定记录", text)
+        self.assertIn("选择 decision.txt；[已移除]", text)
+        self.assertNotIn("/Users/previous/private", text)
+        self.assertNotIn("private-secret", text)
+        self.assertEqual(result["REDACTED"], "2")
+        self.assertEqual(decisions.read_text(), original)
+        self.assertEqual(self.hd.topic_portable_parse(text)["decisions_md"], payload["decisions_md"])
+
+    def test_legacy_exports_without_decisions_remain_readable(self):
+        self.export()
+        payload = self.payload()
+        payload.pop("decisions_md")
+        text = self.hd.topic_portable_markdown(payload)
+        self.assertNotIn("decisions_md", self.hd.topic_portable_parse(text))
+        payload["decisions_md"] = []
+        with self.assertRaisesRegex(ValueError, "invalid Topic payload"):
+            self.hd.topic_portable_parse("```cc-dispatch-topic-v1\n" + json.dumps(payload) + "\n```\n")
+
     def directories(self):
         return {path.name for path in self.folder.parent.iterdir() if path.is_dir()}
 
@@ -147,7 +175,7 @@ class TopicPortable(unittest.TestCase):
                              for path in read_paths))
         payload = self.payload()
         self.assertEqual(set(payload), {"version", "title", "purpose", "done_when", "exported_at", "excluded",
-                                        "tasks", "asks", "backlog", "notes_md"})
+                                        "tasks", "asks", "backlog", "notes_md", "decisions_md"})
         self.assertEqual(payload["excluded"], ["code", "artifacts", "terminals", "spaces", "secrets"])
         task = payload["tasks"][0]
         self.assertEqual(set(task), {"id", "title", "kind", "detail", "depends_on", "status",
