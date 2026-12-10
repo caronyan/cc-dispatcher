@@ -4,8 +4,8 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, TextareaState, Textarea, InputState, Input, ScrollHandle, Popover } from "gpui-base";
 import { exec, hc, run, spaces, agents, terminals, panes, focused, theme, settings, layout, openOverlay, closeOverlay, readTextFile, knownAgents, checking, notify, props as blockProps } from "herdr";
-import { statsKey, callTags, callStage, groupCalls, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, runSpace, repoSpaces, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, mainLive, taskHandoff, canTakeOverTask, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicRepo, topicKey, findTopic, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, parsePurgePlan, parseTidyPlan, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice, mainKey, ownerPresence, ownerUnfinished, topicExportName } from "./model.js";
-import { findRepo, knownRoots, loadPurgeRequest, loadRuns, loadReport, loadTasks, loadDiff, loadEvents, loadStopReport, loadHandoff, loadHandoffPrompt, controlRun, handOver, earlierReports, loadStats, loadBg, loadOutput, loadLive, loadQuota, archiveRun, saveAnswer, topicCmd, loadSummary, loadOwnerDraft } from "./loader.js";
+import { statsKey, callTags, callStage, groupCalls, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, runSpace, repoSpaces, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, mainLive, taskHandoff, canTakeOverTask, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicRepo, topicKey, findTopic, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, parsePurgePlan, parseTidyPlan, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, completionNotice, decisionCount, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice, mainKey, ownerPresence, topicExportName } from "./model.js";
+import { findRepo, knownRoots, loadPurgeRequest, loadRuns, loadReport, loadTasks, loadDiff, loadEvents, loadStopReport, loadHandoff, loadHandoffPrompt, controlRun, handOver, earlierReports, loadStats, loadBg, loadOutput, loadLive, loadQuota, archiveRun, saveAnswer, topicCmd, loadSummary, loadDecisions, loadOwnerDraft } from "./loader.js";
 import { assignTasks, bgView, bgSummary, liveMarkdown, BG_MORE } from "./bg.js";
 import { topicTotals, callSpend, fmtTok, fmtDur } from "./stats.js";
 
@@ -54,6 +54,21 @@ const sourcePeer = (topics, topic, id) => {
 };
 const outputValue = (out, key) => (out ?? "").split("\n").find((line) => line.startsWith(`${key}=`))?.slice(key.length + 1) ?? null;
 const commandError = (out) => (out || "hd_dispatch.py 运行失败").split("\n").filter((line) => line && !line.startsWith("FAILURE=")).slice(-2).join(" ");
+const dispatchTable = async (files, hd) => {
+  const res = await topicCmd(files, hd, ["table"]);
+  const table = res.ok ? parseJSON(res.out)?.table : null;
+  if (!table?.topic?.owner || !table.tasks) throw new Error(`读不到派发表：${commandError(res.out)}`);
+  return table;
+};
+const launchDispatch = async (out, p, programs, preferred = null) => {
+  let message;
+  try { message = JSON.parse(outputValue(out, "MESSAGE")); } catch { throw new Error("派发请求已保存，但返回的 MESSAGE 无法读取。"); }
+  if (typeof message !== "string" || !message) throw new Error("派发请求已保存，但没有返回首条消息。");
+  const agent = outputValue(out, "AGENT");
+  const program = preferred ?? programs.find((program) => mainKey(program.key) === mainKey(agent));
+  if (!program?.installed || !program.run?.length) throw new Error("派发请求已保存，但找不到可启动的程序。请安装后点击打开标签页。");
+  await run("tab.new", { space: p.space, folder: sourceRepo(p), argv: program.run, task: message });
+};
 const sourceOn = (topic, fallback) => topic?.on !== undefined ? topic.on : fallback ?? null;
 const tidiedCall = (c) => Boolean(c.tidied) && !c.tidyFailed?.length;
 const canTidyCall = (c) => !tidiedCall(c) && !c.retry && !c.offline && !c.handingTo
@@ -537,7 +552,13 @@ export default class Dispatch extends View {
       this.detailBox = field(p.task?.detail ?? p.next?.detail, 6, "说明要做什么、期望结果和限制");
       this.backlogBox = field(p.item?.text, 8, "记录想法或待办，可以写多行");
       this.programs = p.programs ?? []; this.programsAt = 0; this.programsBusy = false; this.programsRequest = null;
-      this.pick = p.ownerLive ? "owner" : null;
+      this.pick = null;
+      this.dispatchTable = null; this.tableBusy = this.role === "dispatch"; this.tableError = null;
+      if (this.role === "dispatch") cx.spawn(async (cx) => {
+        try { this.dispatchTable = await dispatchTable(io(p.on ?? null), p.hd); }
+        catch (e) { this.tableError = String(e?.message ?? e); }
+        finally { this.tableBusy = false; cx.notify(); }
+      });
       // Discussions attached to the Task: { path } kept in the Topic folder, or { source } picked but not yet copied.
       this.attached = (p.task?.context ?? []).map((path) => ({ path, name: baseName(path), preview: null }));
       this.picking = false;
@@ -622,12 +643,7 @@ export default class Dispatch extends View {
         const warnings = dependencies.filter((dep) => dep.state !== "done")
           .map((dep) => ({ dep, text: dependencyText(this.topics, topic, dep) }));
         const blockers = dependencies.filter((dep) => ["pending", "stopped", "cycle"].includes(dep.state));
-        const working = requestState(task, topic) === "queued" && task.request?.target === "owner" && topic.owner?.terminal
-          ? this.topics.filter((peer) => this.topicRepo(peer) === this.topicRepo(topic)).flatMap((peer) => peer.tasks.filter((item) => item.runDir
-            && (item.run?.control?.owner || item.run?.owner || item.run?.parent) === topic.owner.terminal
-            && item.abandonedAt == null && item.finishedAt == null && this.states[item.runDir]?.finished == null
-            && item.run?.control?.state !== "stopped" && !item.run?.control?.retired)) : [];
-        this.taskViews.set(task, { dependencies, warnings, blockers, working,
+        this.taskViews.set(task, { dependencies, warnings, blockers,
           dependencyHint: blockers.map((dep) => dependencyText(this.topics, topic, dep)).join("；") });
       }
     }
@@ -898,14 +914,16 @@ export default class Dispatch extends View {
     return topic ? { id: topic.id, title: topic.title, implicit: topic.implicit, archived: topic.archived, pausedAt: topic.pausedAt,
       deleting: topic.deleting, follows: topic.follows ?? [], messages: topic.messages, repo: topicRepo(topic), dir: topicDir(topic), on: this.ctx?.on ?? null,
       owner: topic.owner, presence: ownerPresence(topic.owner, agents()), ownerNotes: topic.ownerNotes, release: topic.release,
-      unfinished: ownerUnfinished(topic, this.runs),
-      tasks: topic.tasks.map((task) => ({ id: task.id, title: task.title, run: task.runDir, dependsOn: [...(task.dependsOn ?? [])] })),
+      tasks: topic.tasks.map((task) => ({ id: task.id, title: task.title, kind: task.kind, detail: task.detail,
+        run: task.runDir, request: task.request, createdAt: task.createdAt, finishedAt: task.finishedAt, abandonedAt: task.abandonedAt,
+        summaryLine: task.summaryLine, next: task.next, artifacts: task.artifacts, dependsOn: [...(task.dependsOn ?? [])] })),
       runs: topic.runs.map((r) => ({ id: r.id, dir: r.dir, repo: topicRepo(runTopic(r)), hd: r.hd })) } : null;
   }
 
   communicationProps(topic) {
     const repo = this.topicRepo(topic), legacy = repo == null && !this.topics.some((peer) => topicRepo(peer) != null);
     return { topic: this.topicProps(topic), repo, hd: this.topicHD(topic), on: this.ctx?.on ?? null,
+      space: this.topicSpace(topic)?.id ?? (spaces() ?? []).find((space) => space.active)?.id, programs: this.programs,
       peers: this.topics.filter((p) => !p.implicit && this.topicRepo(p) === repo && (repo != null || legacy))
         .map((p) => ({ id: p.id, title: p.title, archived: p.archived, deleting: p.deleting,
           repo: topicRepo(p), dir: topicDir(p), on: this.ctx?.on ?? null })) };
@@ -920,7 +938,7 @@ export default class Dispatch extends View {
     const ownerLive = ownerPresence(topic?.owner, agents()) !== "absent";
     openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 560, height: role === "dispatch" ? 760 : role === "task" ? 720 : role === "owner-takeover" ? 620 : role === "abandon" ? 500 : 430,
       props: { role, topic: this.topicProps(topic), repo: this.topicRepo(topic), hd: this.topicHD(topic),
-        on: this.ctx?.on ?? null, space: (spaces() ?? []).find((s) => s.active)?.id,
+        on: this.ctx?.on ?? null, space: topic ? this.topicSpace(topic)?.id ?? (spaces() ?? []).find((s) => s.active)?.id : (spaces() ?? []).find((s) => s.active)?.id,
         ownerLive, programs: this.programs, ...extra } });
   }
 
@@ -1057,10 +1075,7 @@ export default class Dispatch extends View {
   renderMore(t) {
     const close = (cx) => { this.headerMenu = null; cx.notify(); };
     const entries = [
-      this.repo && ["new-topic", "新建 Topic", "task", () => {
-        const owner = this.receiver({});
-        this.openForm("newtopic", null, { owner: owner?.address ?? null, ownerName: owner?.program?.name ?? null });
-      }],
+      this.repo && ["new-topic", "新建 Topic", "task", () => this.openForm("newtopic", null)],
       this.repo && this.ctx?.on == null && ["import-topic", "导入 Topic", "download", () => {
         openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 560, height: 390,
           props: { role: "topicimport", repo: this.repo, hd: this.topicHD(null), on: null } });
@@ -1266,7 +1281,7 @@ export default class Dispatch extends View {
       .when(!topic.implicit, (el) => el.child(this.renderOwner(t, topic)))
       .when(!topic.implicit && (messageCount > 0 || topic.messages?.openOut > 0), (el) => el.child(
         h_flex().id(`messages-${topicKey(topic)}`).min_w(24).h(22).px(4).gap(4).flex_none().justify_center().items_center().rounded(6)
-          .tooltip(messageCount ? `${messageCount} 条未确认消息` : "有问题待回答").cursor_pointer().hover((s) => s.bg(t.hover))
+          .tooltip(messageCount ? `${messageCount} 条未处理通知或消息` : "有问题待回答").cursor_pointer().hover((s) => s.bg(t.hover))
           .on_mouse_down("left", stop).on_click((_e, cx) => {
             cx.stop_propagation(); this.openMessages(this.communicationProps(topic));
           }).child(envelope(messageCount ? t.accent : t.muted))
@@ -1279,11 +1294,11 @@ export default class Dispatch extends View {
           if (topic.implicit) return this.showText(cx, `${topic.title} · 摘要`, () => loadSummary(files, topic), "还没有总结文档。");
           const nodes = topicTimeline(topic), props = this.communicationProps(topic), token = this.token;
           cx.spawn(async () => {
-            const text = await loadSummary(files, topic).catch(() => null);
+            const [text, decisions] = await Promise.all([loadSummary(files, topic).catch(() => null), loadDecisions(files, topic)]);
             if (token !== this.token) return;
             openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 820, height: 680,
               props: { ...props, role: "timeline", title: `${topic.title} · 摘要`,
-                nodes, text: text ?? "", programs: this.programs } });
+                nodes, text: text ?? "", decisions, programs: this.programs } });
           });
         }).child(icon("file", 13, t.muted)))
       .children(pending ? [this.pendingChip(t, `pending-${topicKey(topic)}`, pending)] : [...this.topicControlButtons(t, topic), ...this.archiveButton(t, topic)]);
@@ -1362,24 +1377,73 @@ export default class Dispatch extends View {
 
   renderOwner(t, topic) {
     const presence = ownerPresence(topic.owner, agents()), words = { idle: "空闲", busy: "忙", online: "在线", absent: "不在" };
-    const name = topic.owner?.agent ? agentLabel(mainKey(topic.owner.agent)) : "未设置";
-    const tooltip = `负责人：${name} · ${words[presence]}。面板请求、留言和导出讨论都交给它`;
+    const owner = (agents() ?? []).find((agent) => agent.address === topic.owner?.terminal);
+    const name = owner?.program?.name ?? (topic.owner?.agent ? agentLabel(mainKey(topic.owner.agent)) : "未设置");
+    const label = presence === "absent" ? "负责人：不在" : `${name} · ${words[presence]}`;
+    const tooltip = `${presence === "absent" ? label : `负责人：${label}`}。负责人接收留言和待细化请求`;
     const enabled = !topic.archived && !topic.deleting && !topic.runs.some((r) => r.control?.state === "stopping");
     const color = presence === "idle" ? t.done : presence === "busy" ? t.working : t.muted;
     return h_flex().id(`owner-${topicKey(topic)}`).h(22).px(4).gap(4).flex_none().items_center().rounded(6).tooltip(tooltip)
       .on_mouse_down("left", stop)
-      .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => {
-        cx.stop_propagation(); this.openOwnerTakeover(topic);
+      .when(presence !== "absent", (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => {
+        cx.stop_propagation(); goTo(topic.owner.terminal);
       }))
       .child(div().flex_none().opacity(presence === "absent" ? 0.5 : 1)
         .child(topic.owner?.agent ? this.renderExecutor(t, mainKey(topic.owner.agent)) : icon("handover", 13, t.muted)))
       .child(div().size(6).flex_none().rounded_full()
         .when(presence === "absent", (el) => el.border(1).border_color(color))
         .when(presence !== "absent", (el) => el.bg(color)))
+      .child(div().text_size(S().label).text_color(color).child(label))
+      .when(presence === "absent" && enabled, (el) => el.child(action(`summon-owner-${topicKey(topic)}`, "唤起负责人", "send", t,
+        (_e, cx) => { cx.stop_propagation(); this.summonOwner(cx, topic); }, { color: t.accent })))
+      .when(enabled, (el) => el.child(action(`change-owner-${topicKey(topic)}`, "换负责人", "handover", t,
+        (_e, cx) => { cx.stop_propagation(); this.openOwnerTakeover(topic); })))
       .when(Boolean(topic.release), (el) => el
         .child(div().id(`owner-release-${topicKey(topic)}`).flex_none().text_size(S().label).text_color(t.accent)
           .tooltip(`来源：${topic.release.via === "agent" ? "原 agent" : "面板"} · ${topic.release.at != null ? new Date(Number(topic.release.at) * 1000).toLocaleString() : "时间未知"}`)
           .child("已同意交出")));
+  }
+
+  summonOwner(cx, topic) {
+    const key = topicKey(topic), busy = this.summoning ??= new Set();
+    if (busy.has(key) || ownerPresence(topic.owner, agents()) !== "absent" || topic.archived || topic.deleting) return;
+    const p = this.communicationProps(topic);
+    if (!this.requireSource(cx, p)) return;
+    busy.add(key); cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const [table, programs] = await Promise.all([dispatchTable(io(p.on), p.hd), knownAgents({ on: p.on })]);
+        const program = programs.find((program) => program.installed && program.run?.length && mainKey(program.key) === mainKey(table.topic.owner));
+        if (!program) throw new Error("找不到派发表指定的负责人程序，请先安装后重试。");
+        const args = `--topic ${topic.id} --repo ${sourceRepo(p)}`;
+        const task = mainKey(program.key) === "claude" ? `/cc-herdr-dispatch-topic ${args}`
+          : `按 cc-herdr-dispatch-topic skill 执行，参数：${args}`;
+        await run("tab.new", { space: p.space, folder: sourceRepo(p), argv: program.run, task });
+      } catch (e) { this.error = String(e?.message ?? e); }
+      finally { busy.delete(key); cx.notify(); }
+    });
+  }
+
+  reopenDispatch(cx, topic, task) {
+    if (topic.archived || topic.deleting || topic.pausedAt || task.run || task.runDir
+      || requestState(task, topic) !== "queued" || task.request?.type !== "dispatch" || task.request?.target !== "new_tab") return;
+    const p = this.communicationProps(topic);
+    if (!this.requireSource(cx, p)) return;
+    const key = beginOp(p.on, topic, "request", "task", task.id);
+    if (!key) return;
+    this.error = null; cx.notify();
+    cx.spawn(async (cx) => {
+      let ok = false;
+      try {
+        const res = await topicCmd(io(p.on), p.hd, ["topic", "dispatch", "--repo", sourceRepo(p), "--topic", topic.id,
+          "--task", task.id, "--as-user", "--no-launch"]);
+        if (!res.ok) throw new Error(commandError(res.out));
+        const programs = await knownAgents({ on: p.on });
+        await launchDispatch(res.out, p, programs);
+        ok = true;
+      } catch (e) { this.error = String(e?.message ?? e); }
+      finally { endOp(key, ok); cx.notify(); }
+    });
   }
 
   renderOwnerWaiting(t, topic) {
@@ -1393,7 +1457,8 @@ export default class Dispatch extends View {
       .border_t(1).border_color(t.border).bg(t.surface)
       .child(icon("handover", 11, t.accent))
       .child(div().flex_1().min_w(0).truncate().tooltip(text).text_size(S().label).text_color(t.accent).child(text))
-      .child(action(`change-owner-${topicKey(topic)}`, "换负责人", "handover", t, () => this.openOwnerTakeover(topic), { color: t.accent }));
+      .child(action(`summon-waiting-${topicKey(topic)}`, "唤起负责人", "send", t,
+        (_e, cx) => this.summonOwner(cx, topic), { color: t.accent }));
   }
 
   // A Task handed over: its first executor, an arrow, then the current one; the tooltip says who to whom.
@@ -1418,14 +1483,9 @@ export default class Dispatch extends View {
     const warnings = view?.warnings ?? dependencies.filter((dep) => dep.state !== "done")
       .map((dep) => ({ dep, text: dependencyText(this.topics, topic, dep) }));
     const stage = this.taskStage(topic, task);
-    const working = view?.working ?? (request === "queued" && task.request?.target === "owner" && topic.owner?.terminal
-      ? this.topics.filter((p) => this.topicRepo(p) === this.topicRepo(topic)).flatMap((p) => p.tasks.filter((x) => x.runDir
-        && (x.run?.control?.owner || x.run?.owner || x.run?.parent) === topic.owner.terminal
-        && x.abandonedAt == null && x.finishedAt == null && this.states[x.runDir]?.finished == null
-        && x.run?.control?.state !== "stopped" && !x.run?.control?.retired)) : []);
     const handoff = taskHandoff(task);
     const executor = handoff ? this.renderHandoffExecutor(t, key, handoff)
-      : this.renderExecutor(t, task.agent ?? task.request?.agent ?? (task.request?.target === "owner" ? topic.owner?.agent : null));
+      : this.renderExecutor(t, task.agent ?? task.request?.agent);
     // The main agent's terminal dot, as on a card: it spins while that agent works.
     const main = r && group !== "done" ? this.mainAgentOf(r) : null;
     const running = Boolean(r) && group === "active" && stage === "working";
@@ -1461,7 +1521,12 @@ export default class Dispatch extends View {
           .tooltip("编辑依赖与阻挡").hover((s) => s.text_color(t.accent)).on_mouse_down("left", stop)
           .on_click((_e, cx) => { cx.stop_propagation(); this.openDependencies(topic, task); })));
     }
-    if (working.length) box.child(note(t, `已排队 · 负责人正在做 ${working.map((x) => x.title).join("、")}`).pl(inset).pr(10).pb(5));
+    if (queued && request === "queued" && task.request?.type === "dispatch" && task.request?.target === "new_tab"
+      && !task.runDir && !r && !topic.archived && !topic.deleting && !pending) {
+      box.child(h_flex().pl(inset).pr(10).pb(5).child(action(`open-tab-${key}`, "打开标签页", "send", t,
+        (_e, cx) => this.reopenDispatch(cx, topic, task), { enabled: !topic.pausedAt && !warnings.some(({ dep }) => ["pending", "stopped", "cycle"].includes(dep.state)),
+          color: t.accent })));
+    }
     if (folded) return box;
     const blockers = view?.blockers ?? dependencies.filter((dep) => ["pending", "stopped", "cycle"].includes(dep.state));
     const dependencyHint = view?.dependencyHint ?? blockers.map((dep) => dependencyText(this.topics, topic, dep)).join("；");
@@ -1483,12 +1548,12 @@ export default class Dispatch extends View {
     // computer's, so only a space on this computer offers it.
     if (!topic.implicit && !topic.archived && !topic.deleting && this.ctx?.on == null) {
       const busy = discussionBusy.has(operationKey(this.ctx?.on, topic, "task", task.id)), owner = ownerPresence(topic.owner, agents()) !== "absent";
-      const why = !owner ? "负责人不在，先换负责人" : busy ? "正在处理…" : null;
+      const why = !owner ? "负责人不在，先唤起负责人" : busy ? "正在处理…" : null;
       box.child(h_flex().pl(inset).pr(10).py(6).gap(6).flex_wrap()
         .child(action(`export-${key}`, "导出讨论", "upload", t, (_e, cx) => this.moveDiscussion(cx, topic, task, "export"),
           { enabled: owner && !busy, tooltip: why ?? "选好位置后，负责人把这个 Task 的讨论整理成一份文件写到那里" }))
         .child(action(`import-${key}`, "导入讨论", "download", t, (_e, cx) => this.moveDiscussion(cx, topic, task, "import"),
-          { enabled: owner && !busy, tooltip: why ?? "选一份在另一台电脑上导出的讨论，交给负责人读入并对照" })));
+          { enabled: owner && !busy, tooltip: why ?? "选一份在另一台电脑上导出的讨论，请负责人读入并对照" })));
     }
     if (r) {
       const control = task.abandonedAt == null ? this.renderControl(t, r) : null, take = group !== "done" ? this.renderTakeover(t, r) : null;
@@ -1646,13 +1711,11 @@ export default class Dispatch extends View {
     const r = task.run ?? { dir: task.runDir, kind: task.kind }, main = this.mainAgentOf(r);
     const previous = r.control?.owner || r.owner || r.parent;
     const live = mainLive({ ...r, parent: previous }, terminals());
-    const ownerIsPrevious = Boolean(previous && topic.owner?.terminal === previous);
-    const remaining = ownerUnfinished(topic, this.runs).filter((item) => item.id !== task.id);
     return { role: "takeover", on: this.ctx?.on ?? null, space: (spaces() ?? []).find((s) => s.active)?.id, repo: this.topicRepo(topic),
       topic: { id: topic.id, repo: topicRepo(topic), dir: topicDir(topic), implicit: topic.implicit },
       task: { id: task.id, title: task.title }, run: { dir: r.dir, repo: topicRepo(runTopic(r)), hd: r.hd, kind: r.kind, id: r.id },
       live, done, mainName: main?.program?.name ?? agentLabel(r.mainAgent) ?? "主 agent", mainKey: main?.program?.key ?? r.mainAgent ?? null,
-      willSwitchOwner: ownerIsPrevious && !remaining.length, ownerIsPrevious, remaining, programs: this.programs };
+      programs: this.programs };
   }
 
   showTaskTakeover(props) {
@@ -1697,8 +1760,7 @@ export default class Dispatch extends View {
               .on_click(() => this.openForm("backlog", topic, { item }))).tooltip(item.text))
           .child(pill(t, state, item.status === "refining" ? t.accent : t.muted)))
         .when(Boolean(req), (el) => el.child(note(t, req === "delivered" ? "已送达"
-          : !topic.owner?.terminal ? "已排队 · 这个 Topic 还没有负责人，在新标签页派发一个 Task 后会交给它"
-          : ownerPresence(topic.owner, agents()) === "absent" ? "已排队 · 负责人不在，先换负责人" : "已排队")))
+          : ownerPresence(topic.owner, agents()) === "absent" ? "已排队 · 负责人不在，先唤起负责人" : "已排队")))
         .when(Boolean(item.taskIds.length), (el) => el.child(note(t, `已生成 Task：${item.taskIds.join("、")}`)))
         .when(Boolean(pending), (el) => el.child(this.pendingChip(t, `pending-${key}-${item.id}`, pending)))
         .when(editable && !pending, (el) => el.child(h_flex().gap(6).flex_wrap()
@@ -1710,7 +1772,7 @@ export default class Dispatch extends View {
           .when(Boolean(req), (el) => el.child(action(`cancel-${key}-${item.id}`, "撤销", "close", t,
             (_e, cx) => this.command(cx, topic, "request", ["--items", item.id, "--type", "refine", "--cancel"]))))));
     }));
-    if (!topic.backlog.length) box.child(note(t, "先记下想法，再交给负责人细化成 Task 草稿。").px(12).py(8));
+    if (!topic.backlog.length) box.child(note(t, "先记下想法，再请负责人细化成 Task 草稿。").px(12).py(8));
     return box;
   }
 
@@ -2847,12 +2909,13 @@ export default class Dispatch extends View {
         .child(div().text_size(S().small).font_semibold().child(group.title))
         .children(group.items.map(({ item, direction, status, canWithdraw, canAck, canReject }) => {
           const key = `${group.key}|${direction}|${item.id}`;
+          const completion = direction === "incoming" ? completionNotice(item, p.topic) : null;
           const box = v_flex().id(`message-${key}`).gap(5).px(10).py(8).rounded(6).bg(t.surface).border_1().border_color(t.border)
             .child(h_flex().gap(7).items_center().flex_wrap()
               .child(pill(t, item.kind === "question" ? "提问" : item.kind === "notice" ? "通知" : "留言"))
               .child(note(t, `${direction === "incoming" ? "收到" : "发出"} · ${status}`))
               .child(note(t, ago((Number(item.at) || 0) * 1000))))
-            .child(div().text_size(S().body).text_color(t.foreground).child(item.text ?? ""))
+            .child(div().text_size(S().body).text_color(t.foreground).child(completion?.text ?? item.text ?? ""))
             .children((item.refs ?? []).map((ref) => div().font_family(mono()).text_size(S().label).text_color(t.muted).child(ref)));
           if (item.answer) box.child(v_flex().gap(4).pl(10).border_l(2).border_color(t.accent)
             .child(note(t, `${item.answer.rejected ? "拒绝" : "回答"} · ${item.answer.acked_at != null ? "已确认" : item.answer.delivered ? "已送达" : "排队"}`, t.accent))
@@ -2877,7 +2940,7 @@ export default class Dispatch extends View {
           if (canWithdraw || canAck || canReject) box.child(h_flex().gap(6)
             .when(canWithdraw, (el) => el.child(action(`withdraw-${key}`, "撤销", "close", t,
               (_e, cx) => this.messageCommand(cx, p, "msg-withdraw", ["--ids", item.id]), { enabled: !this.sending && !this.messagesLoading })))
-            .when(canAck, (el) => el.child(action(`ack-${key}`, "确认", "check", t,
+            .when(canAck, (el) => el.child(action(`ack-${key}`, completion ? "知道了" : "确认", "check", t,
               (_e, cx) => this.messageCommand(cx, p, "msg-ack", ["--ids", item.id]), { enabled: idle })))
             .when(canReject, (el) => el.child(action(`reject-${key}`, "拒绝", "close", t, (_e, cx) => {
               const box = TextareaState.new({ rows: 2, placeholder: "拒绝意见（可不填），会转告发来的 Topic" });
@@ -2885,6 +2948,9 @@ export default class Dispatch extends View {
               this.rejecting = { key, box };
               cx.notify();
             }, { enabled: idle }))));
+          if (completion?.steps.length && !p.topic.archived && !p.topic.deleting) box.child(h_flex().gap(6).flex_wrap()
+            .children(completion.steps.map((step) => action(`message-next-${key}-${step.kind}`, `派发 ${step.label} · ${step.kind}`, "send", t,
+              () => this.openMessageNext(p, completion.task, step.kind), { enabled: idle && !p.topic.pausedAt, color: t.accent }))));
           return box;
         })));
     }
@@ -2910,6 +2976,18 @@ export default class Dispatch extends View {
     ], close);
   }
 
+  openMessageNext(p, task, kind) {
+    const topic = p.topic;
+    const draft = (topic.tasks ?? []).find((candidate) => !candidate.run && !candidate.runDir && !candidate.request
+      && candidate.abandonedAt == null && candidate.finishedAt == null && candidate.kind === kind
+      && candidate.dependsOn?.some((ref) => ref === task.id || ref === `${topic.id}:${task.id}`));
+    const artifacts = (task.artifacts ?? []).map((path) => !path || path.startsWith("/") ? path : `${sourceRepo(p)}/${path}`).filter(Boolean);
+    openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 560, height: 760,
+      props: { role: "dispatch", topic, repo: sourceRepo(p), hd: p.hd, on: p.on ?? null,
+        space: p.space ?? (spaces() ?? []).find((space) => space.active)?.id, programs: p.programs ?? this.programs ?? [],
+        ...(draft ? { task: draft } : { next: { from: task.id, ...nextDraft(task, kind, artifacts) } }) } });
+  }
+
   renderCommunicationSummary(t, p) {
     const follows = this.follows ?? p.topic?.follows ?? [], peers = p.peers ?? [];
     const editable = !p.topic?.archived && !p.topic?.deleting;
@@ -2922,7 +3000,7 @@ export default class Dispatch extends View {
     if (recent.length) box.child(v_flex().gap(4)
       .children(recent.map(({ item, peer, status }) => div().text_size(S().label).text_color(t.muted)
         .truncate().tooltip([peer, status, item.text, item.answer?.text].filter(Boolean).join("\n"))
-        .child(`${peer} · ${status} · ${String(item.answer?.text ?? item.text ?? "").split("\n")[0]}`))));
+        .child(completionNotice(item, p.topic)?.text ?? `${peer} · ${status} · ${String(item.answer?.text ?? item.text ?? "").split("\n")[0]}`))));
     box.child(div().text_size(S().small).font_semibold().child("关注 Topic"));
     if (!follows.length) box.child(note(t, "还没有关注其他 Topic。"));
     for (const id of follows) {
@@ -2938,6 +3016,21 @@ export default class Dispatch extends View {
       .children(choices.map((peer) => action(`follow-${topicKey(peer)}`, `+ ${peer.title}`, "task", t,
         (_e, cx) => this.messageCommand(cx, p, "follow", ["--target", peer.id]), { enabled: !this.sending && !this.messagesLoading }))));
     if (this.failed) box.child(note(t, this.failed, t.ansi1));
+    return box;
+  }
+
+  renderDecisions(t, p) {
+    const text = p.decisions ?? "", count = decisionCount(text), open = Boolean(this.decisionsOpen);
+    const box = v_flex().id("topic-decisions").flex_none().gap(7);
+    box.child(h_flex().id("decisions-toggle").min_h(28).px(8).gap(6).items_center().rounded(6)
+      .cursor_pointer().hover((state) => state.bg(t.hover))
+      .on_click((_e, cx) => { this.decisionsOpen = !open; cx.notify(); })
+      .child(icon(open ? "chevron-down" : "chevron-right", 11, t.muted))
+      .child(div().text_size(S().small).font_semibold().child(`决定记录 · ${count} 条`)));
+    if (open) box.child(div().id("decisions-content").max_h(220).overflow_y_scrollbar().px(10).py(8).rounded(6)
+      .border_1().border_color(t.border).bg(t.background).text_size(S().body).text_color(t.foreground)
+      .child(text ? text.length > MARKDOWN_LIMIT ? monoBox(t, "decisions-raw", text)
+        : TextView.markdown("decisions-markdown", text).selectable(true) : "还没有决定记录。"));
     return box;
   }
 
@@ -3018,13 +3111,9 @@ export default class Dispatch extends View {
   renderForm(t, p, close) {
     const role = p.role, topic = p.topic, task = p.task;
     const title = this.titleBox.value(), detail = this.detailBox.value(), text = this.backlogBox.value();
-    const owner = (agents() ?? []).find((a) => a.address === topic?.owner?.terminal);
-    const ownerLive = ownerPresence(topic?.owner, agents()) !== "absent";
-    const ownerName = owner?.program?.name ?? (topic?.owner?.agent ? agentLabel(mainKey(topic.owner.agent)) : "未设置");
     const installed = this.programs.filter((program) => program.installed && program.run?.length);
-    const fallback = installed.find((program) => mainKey(program.key) === mainKey(topic?.owner?.agent)) ?? installed[0];
-    const picked = this.pick === "owner" && ownerLive ? "owner" : installed.some((program) => program.key === this.pick) ? this.pick
-      : ownerLive && this.pick == null ? "owner" : fallback?.key ?? null;
+    const fallback = installed.find((program) => mainKey(program.key) === mainKey(this.dispatchTable?.tasks?.[this.kind]?.owner));
+    const picked = installed.some((program) => program.key === this.pick) ? this.pick : fallback?.key ?? null;
     const program = installed.find((program) => program.key === picked);
     const editor = (label, id, box, height) => v_flex().flex_none().gap(5)
       .child(note(t, label, t.foreground))
@@ -3051,8 +3140,7 @@ export default class Dispatch extends View {
         .child(div().text_size(S().label).text_color(t.muted).child(subtitle)));
     const body = v_flex().id(`${role}-fields`).flex_1().min_h(0).overflow_y_scrollbar().gap(12);
     if (role === "newtopic") {
-      body.child(editor("Topic 标题", "topic-title", this.titleBox, 54))
-        .child(note(t, p.owner ? `负责人（${p.ownerName ?? p.owner}）· ${p.owner}` : "当前空间没有聚焦的 agent，稍后可派发到新标签页设置负责人。"));
+      body.child(editor("Topic 标题", "topic-title", this.titleBox, 54));
     } else if (role === "backlog") {
       body.child(editor("backlog 内容", "backlog-text", this.backlogBox, 160));
       if (p.item?.request) body.child(note(t, "修改内容会撤销当前细化请求，条目回到待细化。", t.ansi3));
@@ -3067,17 +3155,15 @@ export default class Dispatch extends View {
       if (role === "dispatch") {
         if (p.dependencyHint) body.child(note(t, p.dependencyHint, t.ansi3));
         body.child(note(t, "执行者", t.foreground));
-        if (ownerLive) body.child(choice("owner", `负责人（${ownerName}）`, "加入队列，等负责人空闲时自动送达"));
-        else body.child(note(t, topic?.unfinished?.length
-          ? `原负责人还有 ${topic.unfinished.map((item) => `${item.id}「${item.title}」`).join("、")} 没做完，新 agent 只做这个 Task，负责人不变；先交接这些 Task 才能换负责人。`
-          : "负责人已不在。新标签页启动的 agent 会接任负责人。", t.ansi3));
-        body.children(installed.map((program) => choice(program.key, `${program.name} · 新标签页`, "在当前空间启动，并带上这个 Task 的派发消息")));
+        body.children(installed.map((program) => choice(program.key, `${program.name} · 新标签页`, "在 Topic 所在空间启动，并带上这个 Task 的派发消息")));
+        if (this.tableBusy) body.child(note(t, "正在读取派发表…"));
+        if (this.tableError) body.child(note(t, this.tableError, t.ansi3));
         if (this.programsBusy) body.child(note(t, "正在查找已安装的 agent…"));
         if (!this.programsBusy && !installed.length) body.child(note(t, "没有找到可在新标签页启动的 agent。"));
         if (this.programsError) body.child(note(t, this.programsError, t.ansi3));
       }
     }
-    const ready = role === "backlog" ? Boolean(text.trim()) : role === "dispatch" ? Boolean(picked) && !topic?.pausedAt && !p.dependencyHint
+    const ready = role === "backlog" ? Boolean(text.trim()) : role === "dispatch" ? Boolean(picked) && !this.tableBusy && !this.tableError && !topic?.pausedAt && !p.dependencyHint
       && (!p.next || Boolean(title.trim()))
       : Boolean(title.trim());
     const submit = (_e, cx) => {
@@ -3100,7 +3186,7 @@ export default class Dispatch extends View {
             return res.out;
           };
           if (role === "newtopic") {
-            await invoke("init", [`--title=${title}`, ...(p.owner ? ["--owner", p.owner] : [])]);
+            await invoke("init", [`--title=${title}`]);
           } else if (role === "backlog") {
             await invoke(p.item ? "backlog-edit" : "backlog-add", [...(p.item ? ["--item", p.item.id] : []), `--text=${text}`]);
           } else if (role === "task") {
@@ -3123,16 +3209,8 @@ export default class Dispatch extends View {
               : task.id;
             if (!id) throw new Error("新建 Task 没有返回编号。");
             if (!p.next && (this.kind !== task.kind || detail !== task.detail)) await invoke("task-edit", ["--task", task.id, "--kind", this.kind, `--detail=${detail}`]);
-            const agent = picked === "owner" ? owner?.program?.key ?? topic.owner?.agent : program.key;
-            const out = await invoke("request", ["--task", id, "--type", "dispatch", "--target", picked === "owner" ? "owner" : "new_tab",
-              ...(agent ? ["--agent", agent] : [])]);
-            if (picked !== "owner") {
-              const raw = outputValue(out, "MESSAGE");
-              let message;
-              try { message = JSON.parse(raw); } catch { throw new Error("派发请求已保存，但返回的 MESSAGE 无法读取。"); }
-              if (typeof message !== "string" || !message) throw new Error("派发请求已保存，但没有返回首条消息。");
-              run("tab.new", { space: p.space, folder: sourceRepo(p), argv: program.run, task: message });
-            }
+            const out = await invoke("dispatch", ["--task", id, "--as-user", "--no-launch", ...(program?.key ? ["--agent", program.key] : [])]);
+            await launchDispatch(out, p, installed, program);
           }
           endOp(op, true);
           close();
@@ -3142,7 +3220,7 @@ export default class Dispatch extends View {
         }
       });
     };
-    const label = role === "newtopic" ? "新建 Topic" : role === "dispatch" ? picked === "owner" ? "加入队列" : "新开标签页并派发"
+    const label = role === "newtopic" ? "新建 Topic" : role === "dispatch" ? "新开标签页并派发"
       : role === "backlog" ? p.item ? "保存" : "添加" : task ? "保存草稿" : "添加草稿";
     return dialogFrame(t, role, role === "dispatch" ? "派发 Task" : role === "task" ? task ? "编辑 Task 草稿" : "新建 Task 草稿"
       : role === "backlog" ? p.item ? "编辑 backlog" : "添加 backlog" : "新建 Topic",
@@ -3213,9 +3291,7 @@ export default class Dispatch extends View {
           : "新的 agent 会自己查这个 Task 的运行记录、卡片、回报和代码现状，向你复述进度和下一步，确认后再继续；不需要原来的 agent 先写交接材料。", t.foreground))
         .child(note(t, p.live ? `${p.mainName} 还在线：交接后它对这个运行的操作会被拒绝，可以关掉它的标签页。`
           : `${p.mainName} 已经不在了。`, p.live ? t.ansi3 : t.muted))
-        .child(note(t, p.willSwitchOwner ? "接手后它也会成为这个 Topic 的负责人。"
-          : p.ownerIsPrevious ? `原负责人还有 ${(p.remaining ?? []).map((item) => `${item.id}「${item.title}」`).join("、")} 没做完，接手后负责人不变。`
-          : "只交接这个 Task，Topic 的负责人不变。", p.willSwitchOwner ? t.accent : t.muted))
+        .child(note(t, "接手后继续处理这个 Task。"))
         .child(this.renderTakeoverAgents(t, installed, picked, !this.sending)),
       this.failed && note(t, this.failed, t.ansi1),
     ], [
@@ -3333,7 +3409,7 @@ export default class Dispatch extends View {
   }
 
   renderOwnerTakeover(t, p, close) {
-    const topic = p.topic, unfinished = topic.unfinished ?? [];
+    const topic = p.topic;
     const name = topic.owner?.agent ? `负责人（${agentLabel(mainKey(topic.owner.agent))}）` : "原负责人";
     const presence = ownerPresence(topic.owner, agents());
     const installed = this.programs.filter((program) => program.installed && program.run?.length);
@@ -3344,10 +3420,6 @@ export default class Dispatch extends View {
     return dialogFrame(t, "owner-takeover", "换负责人", [
       v_flex().id("owner-fields").flex_1().min_h(0).overflow_y_scrollbar().gap(12)
         .child(note(t, `${name}${presence === "absent" ? "已经不在了" : presence === "busy" ? "正在忙" : presence === "idle" ? "当前空闲" : "当前在线"}。新的负责人会先读 Topic 和运行记录，复述进度、接手范围和下一步，确认后再继续。`, t.foreground))
-        .when(unfinished.length > 0, (el) => el
-          .child(v_flex().id("owner-tasks").gap(6).flex_none()
-            .child(note(t, "这些 Task 会一起交给新负责人：", t.accent))
-            .children(unfinished.map((item) => note(t, `${item.id} · ${item.title}`).tooltip(item.run)))))
         .when(presence !== "absent", (el) => el
           .child(h_flex().id("owner-prepare").gap(8).items_center().flex_none()
             .when(canPrepare && !busy, (box) => box.cursor_pointer().on_click((_e, cx) => { this.prepare = !this.prepare; cx.notify(); }))
@@ -3700,7 +3772,7 @@ export default class Dispatch extends View {
           .child(action("topic-export", this.exporting ? "正在导出…" : this.exportPath ? "重试导出 Topic" : "导出 Topic", "upload", t,
             (_e, cx) => this.exportTopic(cx, p), { enabled: !this.exporting }))
           .when(Boolean(this.exportPath), (el) => el.child(note(t, this.exportPath))) : null;
-      return dialogFrame(t, "timeline", p.title ?? "", [transfer, p.topic && this.renderCommunicationSummary(t, p), body,
+      return dialogFrame(t, "timeline", p.title ?? "", [transfer, p.topic && this.renderCommunicationSummary(t, p), this.renderDecisions(t, p), body,
         this.failed && note(t, this.failed, t.ansi1)],
         [dialogButton("close", "关闭", t, close, "primary")], close, modes);
     }

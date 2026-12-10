@@ -197,7 +197,7 @@ function harness(props = {}, overrides = {}) {
   let response = { topic: "A", incoming: [], answers: [], outgoing: [] }, reject = null;
   const context = vm.createContext({
     ...model, ...loader, ...bg, ...stats, View: class {},
-    h_flex: node, v_flex: node, div: node, svg: node, image: node, Textarea: { new: node },
+    h_flex: node, v_flex: node, div: node, svg: node, image: node, Textarea: { new: node }, TextView: { markdown: node },
     Popover: { new: () => node() }, ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
     TextareaState: { new: ({ value = "" } = {}) => ({ text: value, value() { return this.text; }, on() {} }) },
     settings: () => ({}), theme: () => colors, agents: () => [], terminals: () => [], checking: () => false,
@@ -228,6 +228,79 @@ function harness(props = {}, overrides = {}) {
 const dialogProps = (role = "messages") => ({
   role, topic: { id: "A", title: "Alpha", repo: "/r", dir: "/r/.cc-dispatch/topics/A", follows: ["deleted"] }, hd: "/hd.py", repo: "/r", on: "remote",
   peers: [{ id: "A", title: "Alpha", repo: "/r", dir: "/r/.cc-dispatch/topics/A" }, { id: "B", title: "Beta", repo: "/r", dir: "/r/.cc-dispatch/topics/B" }], nodes: [],
+});
+
+test("completion notices only summarize this Topic's finished, abandoned and stopped Tasks", () => {
+  const topic = { id: "A", tasks: [{ id: "k1", title: "实现接口", summaryLine: "验收通过", next: [{ kind: "test", why: "回归" }] }] };
+  const notice = item("finish", { from: { topic: "A", task: "k1" }, kind: "notice", reason: "finished", text: "原始通知" });
+  for (const [reason, word] of [["finished", "已完成"], ["abandoned", "已中止"], ["stopped", "已停止"]]) {
+    assert.equal(model.completionNotice({ ...notice, reason }, topic).text, `k1 · 实现接口 ${word}：验收通过`);
+  }
+  assert.deepEqual(model.completionNotice(notice, topic).steps, [{ kind: "test", label: "回归" }]);
+  for (const extra of [{ kind: "note" }, { reason: "follow" }, { reason: "toString" }, { to: "B" }, { from: { topic: "B", task: "k1" } },
+    { from: { user: true, topic: "A", task: "k1" } }]) assert.equal(model.completionNotice({ ...notice, ...extra }, topic), null);
+  assert.equal(model.completionNotice(notice, { id: "A", tasks: [] }).text, "k1 已完成：原始通知");
+  for (const [reason, event, expected] of [["finished", "已完成：当时的结论", "已完成：当时的结论"],
+    ["abandoned", "已放弃：需求取消", "已中止：需求取消"], ["stopped", "已终止：暂停执行", "已停止：暂停执行"]]) {
+    const snapshot = { ...notice, reason, text: `Topic「Alpha」的 Task「实现接口」（k1）${event}\n结论：旧结论\nNEXT=test` };
+    assert.equal(model.completionNotice(snapshot, topic).text, `k1 · 实现接口 ${expected}`);
+  }
+});
+
+test("completion messages say 知道了, acknowledge as user and offer the suggested next dispatch", async () => {
+  const props = dialogProps();
+  props.space = "topic-space";
+  props.topic.tasks = [{ id: "k1", title: "实现接口", kind: "dev", summaryLine: "验收通过", artifacts: ["result.md"],
+    next: [{ kind: "test", why: "回归" }] }];
+  const notice = item("finish", { from: { topic: "A", task: "k1" }, kind: "notice", reason: "finished", text: "原始通知" });
+  const h = harness(props);
+  h.setData({ topic: "A", incoming: [notice], answers: [], outgoing: [] });
+  h.view.init({}, h.cx); await h.flush();
+  const root = h.view.renderDialog(), key = `${JSON.stringify(["/r", "topic", "A"])}|incoming|finish`;
+  assert.ok(texts(root).includes("k1 · 实现接口 已完成：验收通过"));
+  assert.deepEqual(texts(byId(root, `ack-${key}`)), ["知道了"]);
+  await h.click(byId(root, `message-next-${key}-test`));
+  const next = h.overlays.at(-1).props;
+  assert.equal(next.role, "dispatch");
+  assert.equal(next.on, "remote");
+  assert.equal(next.space, "topic-space");
+  assert.equal(next.next.from, "k1");
+  assert.equal(next.next.kind, "test");
+  assert.match(next.next.detail, /输入：\/r\/result.md/);
+  h.setData({ topic: "A", incoming: [{ ...notice, user_seen: true }], answers: [], outgoing: [] });
+  await h.click(byId(root, `ack-${key}`));
+  assert.deepEqual(h.calls.at(-2).args, ["topic", "msg-ack", "--repo", "/r", "--as-user", "--topic", "A", "--ids", "finish"]);
+  assert.equal(h.remote.at(-1), "remote");
+  assert.equal(byId(h.view.renderDialog(), `ack-${key}`), undefined);
+});
+
+test("completion next steps reuse a dependent draft and keep archived or paused Topics from dispatching", async () => {
+  const props = dialogProps(), task = { id: "k1", title: "实现", kind: "dev", next: [{ kind: "test" }] };
+  const draft = { id: "k2", title: "回归", kind: "test", dependsOn: ["k1"] };
+  props.topic.tasks = [task, draft];
+  const h = harness(props);
+  h.view.openMessageNext(props, task, "test");
+  assert.equal(h.overlays[0].props.task.id, "k2");
+  assert.equal(h.overlays[0].props.next, undefined);
+  for (const state of [{ archived: true }, { deleting: true }, { pausedAt: 10 }]) {
+    Object.assign(props.topic, { archived: false, deleting: false, pausedAt: null }, state);
+    h.setData({ topic: "A", incoming: [item("finish", { from: { topic: "A", task: "k1" }, kind: "notice", reason: "finished" })], answers: [], outgoing: [] });
+    h.view.init({}, h.cx); await h.flush();
+    const button = elements(h.view.renderDialog()).find((element) => element.attrs.id?.startsWith("message-next-"));
+    assert.equal(typeof button?.attrs.on_click, "undefined");
+  }
+});
+
+test("decision records load only explicit Topic files and count the contract's entry headings", async () => {
+  const text = "# 决定记录\n\n## 2026-12-10T08:00:00Z · 负责人\n\n按方案实施。\n\n## 2026-12-10T08:01:00+00:00 · 用户\n\n保留接口。\n\n## 2026-12-10T08:02:00.123+00:00 · Task k1\n\n补充验收。\n\n## 普通标题\n";
+  const paths = [], files = { readText: async (path) => { paths.push(path); return text; } };
+  assert.equal(await loader.loadDecisions(files, { id: "A", dir: "/r/.cc-dispatch/topics/A" }), text);
+  assert.deepEqual(paths, ["/r/.cc-dispatch/topics/A/decisions.md"]);
+  assert.equal(model.decisionCount(text), 3);
+  assert.equal(model.decisionCount(null), 0);
+  assert.equal(await loader.loadDecisions({ readText: async () => null }, { id: "A", dir: "/r/.cc-dispatch/topics/A" }), "");
+  assert.equal(await loader.loadDecisions(files, { implicit: true, runs: [{ dir: "/r/.cc-dispatch/dev-one" }] }), "");
+  assert.equal(paths.length, 1);
 });
 
 test("the message dialog reads inbox as user, groups peers, and rereads after sending, withdrawing or acknowledging", async () => {

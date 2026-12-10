@@ -376,25 +376,35 @@ test("Task abandonment controls and confirmation follow the command contract", a
     assert.equal(opened[2][2].task.id, "k2", "已有同职责的草稿接在它后面时，派发那个草稿，不重复新建");
     assert.equal(opened[2][2].next, undefined);
 
-    const saved = { blockProps: context.blockProps, agents: context.agents };
+    const saved = { blockProps: context.blockProps, agents: context.agents, topicCmd: context.topicCmd,
+      knownAgents: context.knownAgents, run: context.run };
     context.agents = () => [{ address: "t1", state: "live", program: { key: "claude", name: "Claude" } }];
     const next = { from: "k1", ...model.nextDraft(task, "review", ["/r/plan.md"]) };
+    const programs = [{ key: "claude", name: "Claude", installed: true, run: ["claude"] }], launches = [];
+    context.knownAgents = async () => programs;
+    context.run = (name, args) => launches.push({ name, args: JSON.parse(JSON.stringify(args)) });
+    context.topicCmd = async (_files, hd, args) => {
+      calls.push({ hd, args: Array.from(args) });
+      return { ok: true, out: args[0] === "table" ? JSON.stringify({ table: { topic: { owner: "claude" }, tasks: { review: { owner: "claude" } } } })
+        : args[1] === "task-add" ? "TASK=k3" : 'REQUEST=r1\nAGENT=claude\nMESSAGE="接着做审查"' };
+    };
     const props = { role: "dispatch", topic: { ...panel.topicProps(topic), owner: { terminal: "t1", agent: "claude" } },
-      next, repo: "/r", on: null, hd: "/hd.py", ownerLive: true };
+      next, repo: "/r", on: null, hd: "/hd.py", space: "space", programs };
     context.blockProps = () => props;
     const view = dialog();
+    await Promise.all(pending.splice(0));
     view.titleBox.text = next.title; view.detailBox.text = next.detail;
     calls.length = 0; closed = 0;
-    response = { ok: true, out: "TASK=k3" };
     await click(byId(view.renderForm(colors, props, close), "go"));
     const ops = calls.map((c) => c.args[1]);
-    assert.deepEqual(ops.filter((op) => op !== "programs"), ["task-add", "request"], "确认后先新建 Task，再派给主 agent");
+    assert.deepEqual(ops, ["task-add", "dispatch"], "确认后先新建 Task，再派到新标签页");
     const add = calls.find((c) => c.args[1] === "task-add").args;
     assert.ok(add.includes("--depends") && add[add.indexOf("--depends") + 1] === "k1");
     assert.ok(add.includes("review"));
-    const req = calls.find((c) => c.args[1] === "request").args;
+    const req = calls.find((c) => c.args[1] === "dispatch").args;
     assert.equal(req[req.indexOf("--task") + 1], "k3");
-    assert.equal(req[req.indexOf("--target") + 1], "owner");
+    assert.ok(req.includes("--as-user") && req.includes("--no-launch"));
+    assert.deepEqual(launches, [{ name: "tab.new", args: { space: "space", folder: "/r", argv: ["claude"], task: "接着做审查" } }]);
     assert.equal(closed, 1);
     Object.assign(context, saved);
     calls.length = 0; closed = 0;

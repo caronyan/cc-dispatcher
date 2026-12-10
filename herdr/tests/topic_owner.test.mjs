@@ -15,6 +15,8 @@ const programs = [
   { key: "claude-code", name: "Claude Code", icon: "/icons/claude.svg", tint: true, installed: true, run: ["claude"] },
   { key: "codex", name: "Codex", icon: "/icons/codex.png", installed: true, run: ["codex"] },
 ];
+const dispatchConfig = { topic: { owner: "claude" }, tasks: Object.fromEntries(
+  ["research", "design", "review", "dev", "fix", "test", "report", "retro"].map((kind) => [kind, { owner: "claude" }])) };
 const batch = "/r/.cc-dispatch/handoffs/panel 'batch", promptFile = `${batch}/prompt.md`;
 const batchPrompt = "  脚本生成的交接提示：用 cc-herdr-dispatch-dev skill 接手。\n运行 takeover --batch <批次目录>，读 READ 文件。\n先复述 Topic 和 Task 进度及下一步，我确认之前不要继续。\n";
 const record = (tasks = {}, extra = {}) => ({
@@ -48,10 +50,11 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
 let spaceList = [{ id: "space-a", active: true }];
 function harness(initial = {}) {
   let props = initial, terms = [], chosen = "/tmp/讨论-topic.md", reply = () => ({ ok: true, out: "" });
+  let table = dispatchConfig, programList = programs, paneList = [], runReply = () => {};
   let releaseReply = () => ({ ok: true, out: `BATCH=${batch}\nPROMPT=${promptFile}\nRUNS=2\nTOPICS=1` });
   let screenReply = () => ({ code: 0, stdout: "DRAFT=false\n", stderr: "" });
   let pickReply = () => ({ code: chosen ? 0 : 1, stdout: chosen ? `${chosen}\n` : "", stderr: "" });
-  const calls = [], scripts = [], screens = [], reads = [], actions = [], overlays = [], notifications = [], clipboard = [], pending = [], timers = [], files = new Map([[promptFile, batchPrompt]]);
+  const calls = [], scripts = [], screens = [], reads = [], actions = [], overlays = [], notifications = [], clipboard = [], pending = [], timers = [], programQueries = [], files = new Map([[promptFile, batchPrompt]]);
   let closed = 0;
   const cx = {
     notify() {}, stop_propagation() {}, sleep: async () => {},
@@ -67,7 +70,8 @@ function harness(initial = {}) {
     TextareaState: { new: (p) => ({ text: p.value ?? "", value() { return this.text; }, on() {} }) },
     Popover: { new: () => node() }, ScrollHandle: { new: () => ({}) }, settings: () => ({}), theme: () => colors,
     blockProps: () => props, agents: () => terms, terminals: () => terms, spaces: () => spaceList,
-    knownAgents: async () => programs, checking: () => false, layout: () => null,
+    knownAgents: async (options) => { programQueries.push(options); return programList; }, panes: () => paneList,
+    checking: () => false, layout: () => null,
     exec: async (_program, args, options) => {
       if (args.includes("owner-input")) {
         screens.push({ args: Array.from(args), options });
@@ -77,11 +81,15 @@ function harness(initial = {}) {
       return pickReply();
     },
     readTextFile: async (path, options) => { reads.push({ path, options }); return files.get(path) ?? null; },
-    topicCmd: async (_files, hd, args) => {
+    topicCmd: async (files, hd, args) => {
       calls.push({ hd, args: Array.from(args) });
+      if (args[0] === "table") {
+        await files.sh("true");
+        return { ok: true, out: JSON.stringify({ table }) };
+      }
       return (args[0] === "release" ? releaseReply : reply)(Array.from(args));
     },
-    run: (name, args) => actions.push({ name, args: plain(args) }),
+    run: (name, args) => { actions.push({ name, args: plain(args) }); return runReply(name, args); },
     openOverlay: (overlay) => overlays.push(plain(overlay)),
     closeOverlay: () => { closed++; },
     notify: (message) => notifications.push(plain(message)),
@@ -112,10 +120,12 @@ function harness(initial = {}) {
     renderQuota: () => null, shown: () => true, dependencyVersion: 0, pendingVersion: 0, approvalVersion: 0,
   });
   return {
-    cx, context, calls, scripts, screens, reads, actions, overlays, notifications, clipboard, files, drain, click, startDialog, dialog, panel,
+    cx, context, calls, scripts, screens, reads, actions, overlays, notifications, clipboard, files, drain, click, startDialog, dialog, panel, programQueries,
     get closed() { return closed; },
     setTerms(value) { terms = value; }, setChosen(value) { chosen = value; }, setReply(value) { reply = value; },
     setReleaseReply(value) { releaseReply = value; },
+    setTable(value) { table = value; }, setPrograms(value) { programList = value; }, setPanes(value) { paneList = value; },
+    setRunReply(value) { runReply = value; },
     setScreenReply(value) { screenReply = value; }, setPickReply(value) { pickReply = value; },
     async tick() { for (const fn of timers) fn(cx); await drain(); },
   };
@@ -134,28 +144,6 @@ test("ownerPresence requires the exact live terminal and program, and accepts bo
   ]) for (const status of [state, { state }]) assert.equal(model.ownerPresence(owner, [term(status)]), expected);
   assert.equal(model.ownerPresence({ agent: "codex", terminal: "t1" },
     [term("done", { program: null, foreground: { argv: ["/opt/bin/codex"] } })]), "idle");
-});
-
-test("ownerUnfinished follows actual controllers and stored completion, keeping pauses, handoffs and missing runs", () => {
-  const path = (id) => `/r/.cc-dispatch/dev-${id}`;
-  const controls = {
-    [path("owner")]: { state: "paused", owner: "t1" }, [path("other")]: { state: "running", owner: "t2" },
-    [path("handoff")]: { state: "handoff", owner: "t1" }, [path("stopped")]: { state: "stopped", owner: "t1" },
-    [path("retired")]: { state: "running", owner: "t1", retired: true },
-  };
-  const states = { ...Object.fromEntries(Object.keys(controls).map((dir) => [dir, {}])), [path("state")]: { finished: 0 } };
-  const runs = model.buildRuns([], [], controls, {}, {}, states);
-  const topic = topicOf({
-    k1: { run: "dev-owner" }, k2: { run: "dev-other" }, k3: { run: "dev-handoff" },
-    k4: { run: "dev-stopped" }, k5: { run: "dev-retired" }, k6: { run: "dev-state" },
-    k7: { run: "dev-missing" }, k8: { run: "dev-abandoned", abandoned_at: 0 },
-    k9: { run: "dev-finished", finished_at: 0 }, k10: {},
-  }, {}, runs, states);
-  assert.deepEqual(model.ownerUnfinished(topic, runs).map((item) => item.id), ["k1", "k3", "k7"]);
-  const fallback = { ...topic, tasks: [{ id: "k1", title: "Fallback", runDir: "/fallback" }] };
-  assert.deepEqual(model.ownerUnfinished(fallback, [{ dir: "/fallback", parent: "t2", control: { owner: "t1" } }]),
-    [{ id: "k1", title: "Fallback", run: "/fallback" }]);
-  assert.deepEqual(model.ownerUnfinished(fallback, [{ dir: "/fallback", parent: "t1", owner: "t2" }]), []);
 });
 
 test("Topic metadata and timeline preserve owner changes, notes and imports in time order", () => {
@@ -202,7 +190,7 @@ test("requests delivered to an earlier owner queue again, while legacy and new-t
   }
 });
 
-test("owner badge and waiting row remain visible when folded and open the owner dialog", async () => {
+test("absent owner badge and waiting row expose summon and keep the change-owner dialog", async () => {
   const h = harness(), panel = h.panel();
   const topic = topicOf({ k1: { request: { target: "owner", delivered_at: null } } });
   topic.messages.unacked = 1; topic.pausedAt = 2000;
@@ -216,8 +204,9 @@ test("owner badge and waiting row remain visible when folded and open the owner 
   const badge = byId(root, `owner-${model.topicKey(topic)}`);
   assert.equal(badge.attrs.flex_none, true);
   assert.ok(elements(badge).some((element) => element.attrs.asset === programs[0].icon), "程序别名仍能找到图标");
-  assert.match(badge.attrs.tooltip, /负责人：Claude Code · 不在.*面板请求、留言和导出讨论/);
-  await h.click(badge);
+  assert.match(texts(badge).join(""), /负责人：不在.*唤起负责人.*换负责人/);
+  assert.match(badge.attrs.tooltip, /负责人：不在/);
+  await h.click(byId(badge, `change-owner-${model.topicKey(topic)}`));
   assert.equal(h.overlays.at(-1).props.role, "owner-takeover");
   assert.equal(h.overlays.at(-1).props.topic.presence, "absent");
   h.setTerms([term()]);
@@ -238,7 +227,7 @@ test("owner badges use theme colors for each state and hollow dots only for abse
     ]) {
       h.setTerms(terms);
       const badge = panel.renderOwner(palette, topic), dot = elements(badge).find((element) => element.attrs.size === 6);
-      assert.match(badge.attrs.tooltip, new RegExp(`· ${word}。`));
+      assert.match(badge.attrs.tooltip, new RegExp(`${word}。`));
       assert.equal(word === "不在" ? dot.attrs.border_color : dot.attrs.bg, color);
       assert.equal(Boolean(dot.attrs.border), word === "不在");
       assert.equal(elements(badge).some((element) => element.attrs.opacity === 0.5), word === "不在");
@@ -246,7 +235,7 @@ test("owner badges use theme colors for each state and hollow dots only for abse
   }
 });
 
-test("owner dialog releases both unfinished Tasks together for live and absent owners", async () => {
+test("owner dialog uses Topic release without claiming the owner's Tasks", async () => {
   for (const terms of [[term("working")], [term()], []]) {
     const h = harness(), panel = h.panel();
     h.setTerms(terms);
@@ -260,7 +249,7 @@ test("owner dialog releases both unfinished Tasks together for live and absent o
     const p = { role: "owner-takeover", topic: panel.topicProps(topic), programs, repo: "/r",
       hd: "/hd.py", on: "remote", space: "space-a" };
     const view = await h.dialog(p), root = view.renderDialog();
-    assert.match(texts(root).join(""), /这些 Task 会一起交给新负责人：k1 · 实现k2 · 修复/);
+    assert.equal(byId(root, "owner-tasks"), undefined);
     assert.equal(byId(root, "owner-task-k2"), undefined);
     await h.click(byId(root, "copy"));
     assert.equal(h.clipboard[0], batchPrompt);
@@ -475,29 +464,29 @@ test("unfinished Tasks may prevent optional notes but do not block a direct rele
   assert.equal(h.closed, 1);
 });
 
-test("Task takeover states whether it also switches owner, and dispatch explains absent-owner behavior", async () => {
+test("Task takeover continues the Task and dispatch only offers new tabs", async () => {
   const h = harness(), panel = h.panel();
   const runs = [
     { dir: "/r/.cc-dispatch/dev-one", kind: "dev", calls: [], parent: "t1", control: null },
     { dir: "/r/.cc-dispatch/dev-two", kind: "dev", calls: [], parent: "t1", control: null },
   ];
-  for (const [tasks, expected] of [
-    [{ k1: { run: "dev-one" } }, /也会成为这个 Topic 的负责人/],
-    [{ k1: { run: "dev-one" }, k2: { run: "dev-two" } }, /原负责人还有.*k2.*负责人不变/],
+  for (const tasks of [
+    { k1: { run: "dev-one" } },
+    { k1: { run: "dev-one" }, k2: { run: "dev-two" } },
   ]) {
     const topic = topicOf(tasks, {}, runs);
     panel.runs = runs;
     const p = panel.taskTakeoverProps(topic, topic.tasks[0]);
     const view = await h.dialog(p);
-    assert.match(texts(view.renderDialog()).join(""), expected);
+    assert.match(texts(view.renderDialog()).join(""), /接手后继续处理这个 Task/);
+    assert.doesNotMatch(texts(view.renderDialog()).join(""), /也会成为|原负责人还有/);
   }
-  for (const [unfinished, expected] of [
-    [[], /新标签页启动的 agent 会接任负责人/],
-    [[{ id: "k1", title: "遗留" }], /新 agent 只做这个 Task，负责人不变；先交接这些 Task/],
-  ]) {
-    const p = { role: "dispatch", topic: { ...topicOf(), unfinished }, task: { id: "k2", title: "草稿", kind: "dev" }, programs };
+  for (const terms of [[], [term()]]) {
+    h.setTerms(terms);
+    const p = { role: "dispatch", topic: topicOf(), task: { id: "k2", title: "草稿", kind: "dev" }, programs };
     const view = await h.dialog(p);
-    assert.match(texts(view.renderDialog()).join(""), expected);
+    assert.match(texts(view.renderDialog()).join(""), /Claude Code · 新标签页/);
+    assert.doesNotMatch(texts(view.renderDialog()).join(""), /接任负责人|原负责人还有|加入队列/);
     assert.equal(byId(view.renderDialog(), "executor-owner"), undefined);
   }
 });
@@ -610,13 +599,13 @@ test("absent owners disable discussion actions with a useful tooltip, even if th
     h.setTerms(terms);
     const root = panel.renderTask(colors, topic, topic.tasks[0]);
     for (const id of [`export-${model.topicKey(topic)}|k1`, `import-${model.topicKey(topic)}|k1`]) {
-      assert.equal(byId(root, id).attrs.tooltip, "负责人不在，先换负责人");
+      assert.equal(byId(root, id).attrs.tooltip, "负责人不在，先唤起负责人");
       assert.equal(byId(root, id).attrs.on_click, undefined);
     }
   }
 });
 
-test("queued requests name only unfinished Tasks actually controlled by their owner", () => {
+test("queued dispatches offer opening their tab even while folded, without waiting for the owner", () => {
   const h = harness(), panel = h.panel();
   panel.controlButtons = () => [];
   const runs = [
@@ -624,13 +613,14 @@ test("queued requests name only unfinished Tasks actually controlled by their ow
     { dir: "/r/.cc-dispatch/dev-mine", kind: "dev", parent: "t1", control: null, calls: [] },
   ];
   const topic = topicOf({
-    k1: { title: "草稿", request: { target: "owner" } }, k2: { title: "已经交给别人", run: "dev-other" },
+    k1: { title: "草稿", request: { type: "dispatch", target: "new_tab", delivered_at: null } }, k2: { title: "已经交给别人", run: "dev-other" },
   }, {}, runs);
   const peer = topicOf({ k1: { title: "还在负责", run: "dev-mine" } }, { id: "B", owner: { terminal: "t2" } }, runs);
   panel.topics = [topic, peer]; panel.runs = runs;
-  const text = texts(panel.renderTask(colors, topic, topic.tasks[0])).join("");
-  assert.match(text, /已排队 · 负责人正在做 还在负责/);
-  assert.doesNotMatch(text, /负责人正在做 已经交给别人/);
+  panel.fold.set(`${model.topicKey(topic)}|k1`, true);
+  const root = panel.renderTask(colors, topic, topic.tasks[0]);
+  assert.ok(byId(root, `open-tab-${model.topicKey(topic)}|k1`));
+  assert.doesNotMatch(texts(root).join(""), /负责人正在做/);
 });
 
 test("Topic export chooses the correct file name, invokes literal argv, reports redactions and retains failed paths", async () => {
@@ -799,4 +789,139 @@ test("Topic wording uses 负责人 and retains 主 agent for run-level handover"
   const h = harness(), view = await h.dialog({ role: "takeover", programs,
     run: { dir: "/r/.cc-dispatch/dev-one" }, task: { id: "k1", title: "Task" }, mainName: "主 agent" });
   assert.match(texts(view.renderDialog()).join(""), /主 agent/);
+});
+
+test("summoning absent or empty owners uses the dispatch table program and the Topic's space", async () => {
+  for (const recorded of [null, {}, { agent: null, terminal: null }, owner]) {
+    for (const agent of ["claude", "codex"]) {
+      const h = harness(), panel = h.panel();
+      panel.ctx.on = "remote";
+      h.setTable({ ...dispatchConfig, topic: { owner: agent } });
+      const topic = { ...topicOf(), owner: recorded, repo: "/r", dir: "/r/.cc-dispatch/topics/A" };
+      const button = byId(panel.renderOwner(colors, topic), `summon-owner-${model.topicKey(topic)}`);
+      await h.click(button);
+      assert.equal(panel.error, undefined);
+      assert.deepEqual(h.actions, [{ name: "tab.new", args: { space: "space-a", folder: "/r", argv: [agent],
+        task: agent === "claude" ? "/cc-herdr-dispatch-topic --topic A --repo /r"
+          : "按 cc-herdr-dispatch-topic skill 执行，参数：--topic A --repo /r" } }]);
+      assert.deepEqual(h.calls[0].args, ["table"]);
+      assert.equal(h.scripts[0].options.on, "remote");
+      assert.equal(h.programQueries[0].on, "remote");
+    }
+  }
+});
+
+test("a live owner shows its program and activity and focuses its pane", async () => {
+  const h = harness(), panel = h.panel(), topic = topicOf();
+  h.setTerms([term("working")]); h.setPanes([{ terminal: "t1", pane: "owner-pane" }]);
+  const root = panel.renderOwner(colors, topic);
+  assert.match(texts(root).join(""), /Claude Code · 忙/);
+  assert.equal(byId(root, `summon-owner-${model.topicKey(topic)}`), undefined);
+  await h.click(root);
+  assert.deepEqual(h.actions[0], { name: "pane.focus", args: { pane: "owner-pane" } });
+  await h.click(byId(root, `change-owner-${model.topicKey(topic)}`));
+  assert.equal(h.overlays[0].props.role, "owner-takeover");
+});
+
+test("summon errors remain visible and do not launch an unavailable program", async () => {
+  const h = harness(), panel = h.panel(), topic = { ...topicOf(), repo: "/r" };
+  h.setPrograms(programs.map((program) => ({ ...program, installed: false })));
+  await h.click(byId(panel.renderOwner(colors, topic), `summon-owner-${model.topicKey(topic)}`));
+  assert.match(panel.error, /找不到派发表指定的负责人程序/);
+  assert.equal(h.actions.length, 0);
+});
+
+test("new Topic only sends the literal title and never binds the focused agent", async () => {
+  const h = harness(), view = await h.dialog({ role: "newtopic", repo: "/r", owner: "t1", ownerName: "Claude" });
+  view.titleBox.text = "--中文 $(literal)\n下一行";
+  assert.doesNotMatch(texts(view.renderDialog()).join(""), /负责人/);
+  await h.click(byId(view.renderDialog(), "go"));
+  assert.deepEqual(h.calls[0].args, ["topic", "init", "--repo", "/r", "--title=--中文 $(literal)\n下一行"]);
+  assert.equal(h.closed, 1);
+});
+
+test("dispatch and NEXT use dispatch as user without launch and pass MESSAGE verbatim to a local tab", async () => {
+  const message = '执行 Task\n中文 "quotes" $(literal) `literal`';
+  for (const next of [false, true]) {
+    const h = harness();
+    const task = { id: "k1", title: "实现", kind: "dev", detail: "" };
+    const p = { role: "dispatch", repo: "/r", on: "remote", hd: "/hd.py", space: "space-a", programs,
+      topic: { ...topicOf(), repo: "/r" }, ...(next ? { next: { from: "k0", title: "下一步", kind: "dev", detail: "输入" } } : { task }) };
+    h.setReply((args) => ({ ok: true, out: args[1] === "task-add" ? "TASK=k2"
+      : `REQUEST=r1\nAGENT=claude\nMESSAGE=${JSON.stringify(message)}` }));
+    const view = await h.dialog(p), root = view.renderDialog();
+    assert.equal(byId(root, "executor-owner"), undefined);
+    assert.equal(byId(root, "executor-claude-code").attrs.border_color, colors.accent);
+    await h.click(byId(root, "go"));
+    assert.equal(view.failed, null);
+    assert.deepEqual(h.calls.at(-1).args, ["topic", "dispatch", "--repo", "/r", "--topic", "A",
+      "--task", next ? "k2" : "k1", "--as-user", "--no-launch", "--agent", "claude-code"]);
+    if (next) assert.ok(h.calls.some((call) => call.args[1] === "task-add" && call.args.includes("k0")));
+    assert.deepEqual(h.actions[0], { name: "tab.new", args: { space: "space-a", folder: "/r", argv: ["claude"], task: message } });
+    assert.equal(h.closed, 1);
+  }
+});
+
+test("dispatch defaults to the Task kind's configured program rather than the Topic owner", async () => {
+  const h = harness();
+  h.setTerms([term()]);
+  h.setTable({ ...dispatchConfig, tasks: { ...dispatchConfig.tasks, dev: { owner: "codex" } } });
+  h.setReply(() => ({ ok: true, out: 'REQUEST=r1\nAGENT=codex\nMESSAGE="执行"' }));
+  const view = await h.dialog({ role: "dispatch", repo: "/r", space: "space-a", programs,
+    topic: topicOf(), task: { id: "k1", kind: "dev", title: "实现", detail: "" } });
+  assert.equal(byId(view.renderDialog(), "executor-codex").attrs.border_color, colors.accent);
+  await h.click(byId(view.renderDialog(), "go"));
+  assert.deepEqual(h.actions[0].args.argv, ["codex"]);
+});
+
+test("invalid MESSAGE and failed launches keep dispatch open with the saved request recoverable", async () => {
+  for (const message of ["not-json", "null", '""', '{"wrong":true}', '"已保存"']) {
+    const h = harness();
+    h.setReply(() => ({ ok: true, out: `REQUEST=r1\nAGENT=claude\nMESSAGE=${message}` }));
+    if (message === '"已保存"') h.setRunReply(() => { throw new Error("打开标签页失败"); });
+    const view = await h.dialog({ role: "dispatch", repo: "/r", programs, topic: topicOf(),
+      task: { id: "k1", kind: "dev", title: "实现", detail: "" } });
+    await h.click(byId(view.renderDialog(), "go"));
+    assert.match(view.failed, /MESSAGE|没有返回首条消息|打开标签页失败/);
+    assert.equal(h.closed, 0);
+    assert.equal(view.sending, false);
+    assert.equal(h.actions.length, message === '"已保存"' ? 1 : 0);
+  }
+});
+
+test("opening a queued Task reuses topic dispatch and the returned AGENT without creating a draft", async () => {
+  const h = harness(), panel = h.panel();
+  const topic = { ...topicOf({ k1: { request: { id: "same", type: "dispatch", target: "new_tab", agent: "codex", delivered_at: null } } }), repo: "/r" };
+  const task = topic.tasks[0];
+  h.setReply(() => ({ ok: true, out: 'REQUEST=same\nAGENT=codex\nMESSAGE="重开原请求"' }));
+  panel.fold.set(`${model.topicKey(topic)}|k1`, true);
+  await h.click(byId(panel.renderTask(colors, topic, task), `open-tab-${model.topicKey(topic)}|k1`));
+  assert.equal(panel.error, null);
+  assert.deepEqual(h.calls[0].args, ["topic", "dispatch", "--repo", "/r", "--topic", "A", "--task", "k1", "--as-user", "--no-launch"]);
+  assert.deepEqual(h.actions[0], { name: "tab.new", args: { space: "space-a", folder: "/r", argv: ["codex"], task: "重开原请求" } });
+  assert.equal(h.calls.length, 1);
+  for (const extra of [{ runDir: "/r/.cc-dispatch/dev-one" }, { run: { calls: [] } }]) {
+    assert.equal(byId(panel.renderTask(colors, topic, { ...task, ...extra }), `open-tab-${model.topicKey(topic)}|k1`), undefined);
+  }
+});
+
+test("Topic summaries read decisions on their source machine and display them above the timeline", async () => {
+  const h = harness(), panel = h.panel();
+  panel.ctx.on = "remote";
+  const topic = { ...topicOf(), dir: "/r/.cc-dispatch/topics/A", repo: "/r" };
+  const decisions = "## 2026-12-10T16:00:00+08:00 · 用户\n\n按方案实施。\n\n## 2026-12-10T16:01:00+08:00 · Task k1\n\n保留接口。\n";
+  h.files.set(`${topic.dir}/decisions.md`, decisions);
+  await h.click(byId(node().children(panel.renderTopic(colors, topic)), `summary-${model.topicKey(topic)}`));
+  const props = h.overlays[0].props;
+  assert.equal(props.decisions, decisions);
+  assert.ok(h.reads.some((read) => read.path === `${topic.dir}/decisions.md` && read.options.on === "remote"));
+  const view = await h.dialog(props), root = view.renderDialog();
+  assert.match(texts(root).join(""), /决定记录 · 2 条/);
+  assert.equal(byId(root, "decisions-content"), undefined);
+  await h.click(byId(root, "decisions-toggle"));
+  const expanded = view.renderDialog(), all = elements(expanded);
+  assert.ok(byId(expanded, "decisions-content"));
+  const timeline = all.filter((element) => element.attrs.id === "timeline").at(-1);
+  assert.ok(timeline);
+  assert.ok(all.indexOf(byId(expanded, "topic-decisions")) < all.indexOf(timeline));
 });

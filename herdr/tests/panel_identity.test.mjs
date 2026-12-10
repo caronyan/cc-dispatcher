@@ -74,12 +74,14 @@ function harness(initial = snapshot()) {
     agents: () => [], terminals: () => [], layout: () => null, checking: () => true,
     knownRoots: async () => [], findRepo: async (_files, folder) => folder, loadRuns: async () => data,
     loadPurgeRequest: async () => ({ request: null, error: null }),
-    knownAgents: async () => [], readTextFile: async () => null,
+    knownAgents: async () => [{ key: "claude", name: "Claude", installed: true, run: ["claude"] }], readTextFile: async () => null,
     openOverlay: (p) => overlays.push(plain(p)), closeOverlay() {},
     run: (name, args) => actions.push({ name, args: plain(args) }), notify: (p) => notifications.push(p),
     exec: async (program, args, options) => {
       const argv = Array.from(args).slice(3), entry = { program, args: argv, on: options.on, script: args[1] };
       scripts.push(entry);
+      if (argv[1] === "table") return { code: 0, stdout: JSON.stringify({ table: { topic: { owner: "claude" },
+        tasks: Object.fromEntries(["dev", "fix"].map((kind) => [kind, { owner: "claude" }])) } }) };
       if (argv[1] === "topic") calls.push(entry);
       return response(entry);
     },
@@ -261,6 +263,7 @@ for (const role of ["task", "dispatch", "backlog", "abandon", "control"]) {
     const one = topicAt(data, "/one"), two = topicAt(data, "/two");
     const p = dialogProps(panel, one, role, { task: one.tasks[0], item: one.backlog[0], op: "pause" });
     const view = h.dialog(p);
+    if (role === "dispatch") await h.flush();
     if (role === "abandon") view.reasonBox.text = "Stop this";
     h.respond(() => wait.promise);
     click(h.renderDialog(view, p), "go", h.cx);
@@ -278,13 +281,14 @@ for (const role of ["task", "dispatch", "backlog", "abandon", "control"]) {
     for (const [target, owner] of [[two, panel], [one, remote]]) {
       const otherProps = dialogProps(owner, target, role, { task: target.tasks[0], item: target.backlog[0], op: "pause" });
       const other = h.dialog(otherProps);
+      if (role === "dispatch") await h.flush();
       if (role === "abandon") other.reasonBox.text = "Stop this";
       click(h.renderDialog(other, otherProps), "go", h.cx);
       assert.ok(pending(owner, target));
     }
     await h.flush();
     assert.equal(h.calls.length, 3);
-    const command = { task: "task-edit", dispatch: "request", backlog: "backlog-edit", abandon: "abandon", control: "pause" }[role];
+    const command = { task: "task-edit", dispatch: "dispatch", backlog: "backlog-edit", abandon: "abandon", control: "pause" }[role];
     const idArg = role === "backlog" ? "--item" : ["task", "dispatch", "abandon"].includes(role) ? "--task" : null;
     assert.deepEqual(h.calls.map((call) => [call.args[2], call.args[call.args.indexOf("--repo") + 1],
       call.args[call.args.indexOf("--topic") + 1], idArg ? call.args[call.args.indexOf(idArg) + 1] : null, call.on]), [
@@ -292,7 +296,7 @@ for (const role of ["task", "dispatch", "backlog", "abandon", "control"]) {
       [command, "/two", "A", idArg ? role === "backlog" ? "b1" : "k1" : null, null],
       [command, "/one", "A", idArg ? role === "backlog" ? "b1" : "k1" : null, "remote"],
     ]);
-    wait.resolve({ code: 0, stdout: "ABANDONED=k1\nDELETED=A" });
+    wait.resolve({ code: 0, stdout: 'ABANDONED=k1\nDELETED=A\nREQUEST=r1\nAGENT=claude\nMESSAGE="执行 Task"' });
     await h.drain();
     panel.refresh(h.cx);
     await h.drain();
@@ -564,12 +568,13 @@ test("switching machines discards an older load and rebuilds only the current sn
 test("next-step forms use source-specific adding rows and raw Task references when dispatching", async () => {
   const data = snapshot(), h = harness(data), panel = h.panel("/one", "remote"), wait = deferred();
   h.context.agents = () => [{ address: "t1", state: "live", program: { key: "claude" }, status: "idle" }];
-  h.respond((entry) => entry.args[2] === "task-add" ? wait.promise : { code: 0, stdout: "REQUEST=r1" });
+  h.respond((entry) => entry.args[2] === "task-add" ? wait.promise : { code: 0, stdout: 'REQUEST=r1\nAGENT=claude\nMESSAGE="执行下一步"' });
   for (const repo of ["/one", "/two"]) {
     const topic = topicAt(data, repo), p = dialogProps(panel, topic, "dispatch", {
       next: { from: "k2", title: "Next Task", detail: "Continue", kind: "fix" },
     });
     const view = h.dialog(p);
+    await h.flush();
     click(h.renderDialog(view, p), "go", h.cx);
     assert.equal(panel.addingRows({}, "task", topic).length, 1);
   }

@@ -55,7 +55,7 @@ python3 $HD tidy run --run $RD --plan <PLAN>
 ## How it behaves
 
 - Topic 数据在 `<repo>/.cc-dispatch/topics/<id>/topic.json`、`backlog.json`、`approvals.json`、`summary.md`。`LIST_SCRIPT` 在原运行数据后增加独立分隔的 Topic（附 backlog 与 approvals）和运行 `state.json` 段；`parseTopics`、`parseStates` 跳过损坏的 JSON。`parseApprovals` 将申请拆成按提交时间升序的 `open` 与按决定时间降序的 `history`，缺失文件为空，已有但损坏或不可读的文件返回 `readFailed`，区域与底栏明确提示读取失败和计数不完整。`buildTopics` 将 `owner_changes`、`owner_notes`、`release`、`imported` 读为 `ownerChanges`、`ownerNotes`、`release`、`imported`，缺省为 `[]`、`null`、`null`、`null`；`topicProps` 继续透传 `release`。运行完整的 `control` 保留 `batch`。按 topic.json 里 Task.run 等于运行目录名（同一仓库）把运行关联到 Task，不看运行 state.json 里的副本，其他运行转成 id 为 `run:<运行目录名>`、Task 为 `k1` 的隐式 Topic。
-- `ownerPresence(owner, agents)` 按记录的确切终端与程序判断：终端消失、退出、退回 shell 或程序改变为 absent；idle/done 为 idle，working/blocked/error 为 busy，其余为 online。`ownerUnfinished(topic, runs)` 按运行实际控制者（`control.owner || owner || parent`）找原负责人未完成的 Task，暂停、交接中和无法确定控制者的 Task 也计入，用于列出换负责人时一起交出的 Task。`loadOwnerDraft` 读取负责人输入框，无法确认时不默认请求整理，用户仍可直接交接。
+- `ownerPresence(owner, agents)` 按记录的确切终端与程序判断：终端消失、退出、退回 shell 或程序改变为 absent；idle/done 为 idle，working/blocked/error 为 busy，其余为 online。
 - Topic 的 `release` 为 `{batch, by, at, via, notes}`：`batch` 是批次目录，`by` 是原负责人终端或 null，`at` 是时间，`via` 为 `agent|panel`，`notes` 为总说明路径或 null。`handoff --all` 和 `release --topic` 写入；更换负责人或整批撤销时清除，被新批次取代时覆盖。只有有效 `release`（by 与当前 owner.terminal 相同）时，不带 `--force` 的 `topic takeover` 才转为接手整个批次。
 - 三个交接入口共用批次：原 agent 写总说明后运行一次 `python3 $HD handoff --all --notes <总说明文件> [--why manual|usage]`；面板以用户身份运行 `release --topic <id>` 或 `release --run $RD`，有 `HC_TERMINAL_ID` 时带 `--as-user`。面板的 release 命令不观察或联系原 agent，不改运行 control，也不要求交接材料；相同范围的 open panel 批次复用。目录为 `$ROOT/.cc-dispatch/handoffs/<id>/`，含 `batch.json`、统一 `prompt.md` 和可选 `notes.md`，没有运行的 control.json、state.json 或 agents/，列表扫描不把批次当运行。
 - 面板读取 release 输出的 `BATCH=`、`PROMPT=`、`RUNS=`、`TOPICS=`，直接复制或发送 `PROMPT=` 文件内容；原 agent 的 `handoff --all` 也给出同一格式提示。提示让新 agent 运行 `python3 $HD takeover --batch <批次目录>`，先读 READ 清单，再对各 Topic 执行 `topic peers`、对各运行执行 `ask --list`。原 agent 留下的说明有就读，没有时以运行的 state.json、log.md、agents/ 回报、worktree、git 现状和 Topic 的 summary.md、Task 结论、待决项、未确认消息为准，自己整理进度与实际接手范围，向用户复述后等确认。
@@ -104,7 +104,7 @@ python3 $HD tidy run --run $RD --plan <PLAN>
   - Root `"preview": "layouts/herdr-cc-dispatch.png"`.
 - `mods/cc-dispatch/`:
   - `main.js`：Topic → Task 面板、Topic/Task/backlog 编辑与请求表单；`props.role` 包含 `toggle` 和对话框 `text`、`handoff`、`handover`、`cleanup`、`control`、`decide`、`approval`、`owner-takeover`、`topicimport`、`tidy`、`purge`，是唯一导入 `herdr` 的文件。
-  - `model.js`：解析运行、Topic/backlog 和 state.json，`buildTopics`（含 release）、`taskGroup`、`timelineTasks`、`nextSteps`、`nextDraft`、`requestState`、`ownerPresence`、`ownerUnfinished`，合并终端数据、状态、文案和 shell 脚本；交接提示从批次 PROMPT 文件读取。
+  - `model.js`：解析运行、Topic/backlog 和 state.json，`buildTopics`（含 release）、`taskGroup`、`timelineTasks`、`nextSteps`、`nextDraft`、`requestState`、`ownerPresence`，合并终端数据、状态、文案和 shell 脚本；交接提示从批次 PROMPT 文件读取。
   - `loader.js`: the reads (repo, runs, Topic summary, report, task, earlier rounds, worktree changes, spend), `topicCmd`, `loadSummary` and `loadOwnerDraft`, with I/O passed in.
   - `stats.js`: the spend script, run totals, `topicTotals` and wording.
   - `bg.js`: the background-task script with its adapter per main-agent program (Claude Code, Codex), assigning each background task to one run, shown under that run's Task.

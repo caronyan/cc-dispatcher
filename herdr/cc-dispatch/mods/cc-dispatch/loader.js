@@ -117,6 +117,11 @@ export async function loadSummary({ readText }, topic) {
   return null;
 }
 
+export async function loadDecisions({ readText }, topic) {
+  const dir = topicDir(topic);
+  return dir && !topic.implicit ? (await readText(`${dir}/decisions.md`)) ?? "" : "";
+}
+
 /**
  * Hand a helper over to `to` (hd_dispatch.py handover --notify, in the background: freezing it takes up
  * to 3 minutes) → { ok, text }. Its log is <agent_dir>/handover.log.

@@ -1056,6 +1056,19 @@ export function messageStatus(item) {
     : item.dropped && !state ? "已作废" : [word, delivery].filter(Boolean).join(" · ");
 }
 
+export function completionNotice(item, topic) {
+  const words = { finished: "已完成", abandoned: "已中止", stopped: "已停止" };
+  if (item?.kind !== "notice" || !["finished", "abandoned", "stopped"].includes(item.reason) || item.from?.user
+    || !topic?.id || item.to !== topic.id || item.from?.topic !== topic.id) return null;
+  const task = topic.tasks?.find((task) => task.id === item.from?.task);
+  const title = task ? `${task.id} · ${task.title}` : item.from?.task ?? "Task";
+  const conclusion = String(item.text ?? "").split("\n")[0].match(/(?:已完成|已放弃|已中止|已终止|已停止)[：:]\s*(.*)$/)?.[1];
+  return { task, text: `${title} ${words[item.reason]}：${conclusion || task?.summaryLine || item.text || "暂无结论"}`,
+    steps: nextSteps(task) };
+}
+
+export const decisionCount = (text) => (String(text ?? "").match(/^## \d{4}-\d{2}-\d{2}T\S+ · (?:负责人|用户|Task [^\n]+)$/gm) ?? []).length;
+
 /** Incoming user questions also carry their answers; keep one row per message. */
 export function messageGroups(data, topics = [], repo = null) {
   const groups = new Map(), seen = new Set();
@@ -1261,22 +1274,6 @@ export function taskGroup(task, topic) {
 export const requestState = (task, topic) => task?.request
   ? task.request.deliveredAt == null || (topic && task.request.target === "owner" && task.request.deliveredTo != null
     && task.request.deliveredTo !== topic.owner?.terminal) ? "queued" : "delivered" : null;
-
-/** Bound, unfinished Tasks still controlled by the Topic's owner, including unknown controllers. */
-export function ownerUnfinished(topic, runs = []) {
-  const terminal = topic?.owner?.terminal;
-  if (!terminal) return [];
-  return (topic.tasks ?? []).filter((task) => {
-    const run = task.run ?? runs.find((r) => r.dir === task.runDir);
-    if (!run && !task.runDir) return false;
-    const state = taskContexts.get(task)?.state ?? run?.state ?? {};
-    if (task.abandonedAt != null || task.finishedAt != null || state.finished != null
-      || run?.control?.state === "stopped" || run?.control?.retired) return false;
-    const controller = run?.control?.owner || run?.owner || run?.parent;
-    return !controller || controller === terminal;
-  }).map((task) => ({ id: task.id, title: task.title, run: task.run?.dir ?? task.runDir }))
-    .sort((a, b) => a.id.localeCompare(b.id));
-}
 
 /** "2 working · 1 report bad · 3 done" in urgency order. */
 export function summary(counts) {
@@ -2367,6 +2364,6 @@ export function discussionNotice(way, path, topicId, deliverOut) {
   const arrived = value("MESSAGE_DELIVERED").split(",").includes(topicId);
   const why = value("MESSAGE_WAITING").split(",").map((x) => x.split(":")).find(([id]) => id === topicId)?.[1];
   if (!arrived && why) return { title: "消息已记下，负责人还没收到", level: "warning", body: WAIT_WORDS[why] ?? WAIT_WORDS.busy, timeout: 15000 };
-  return { title: way === "export" ? "已请负责人导出讨论" : "已把讨论交给负责人", level: "success",
+  return { title: way === "export" ? "已请负责人导出讨论" : "已请负责人读入讨论", level: "success",
     body: way === "export" ? `写好后在 ${path}` : "它读完会列出两边的不同，等你确认再合并。" };
 }
