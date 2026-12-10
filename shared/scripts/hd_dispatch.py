@@ -208,12 +208,14 @@ import time
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
 HOME = Path(os.environ.get("CC_HD_HOME", "/tmp/cc-dispatch"))
 # Every repository a run or Topic was kept in, one path per line: the panel reads them all and shows each
 # Topic in the space that started it, wherever that space's folder is.
 REPOS = Path(os.environ.get("CC_DISPATCH_REPOS") or Path.home() / ".cc-dispatch" / "repos")
 CHECK = Path(__file__).with_name("hd_check.py")
+EMPTY_OWNER = {"terminal": None, "agent": None, "session": None, "space": None, "cwd": None}
 
 
 def _sibling(name):
@@ -358,6 +360,7 @@ def unarchive(run: Path):
 
 def activate_run(run: Path):
     """Check the authoritative Topic binding before reopening a run and its Task."""
+    role_guard(run_message_controller(run) or os.environ.get("HC_TERMINAL_ID") or "", "task", run=run)
     topic = run_topic(run)
     if not topic:
         unarchive(run)
@@ -1342,6 +1345,8 @@ def run_topic_held(fn):
     @functools.wraps(fn)
     def wrapped(a):
         run = Path(a.run).resolve()
+        if fn.__name__ == "cmd_recover":
+            role_guard(os.environ.get("HC_TERMINAL_ID") or "", "task", run=run)
         refuse_if_adopted(run)
         call = getattr(a, "call", None)
         if call is not None:
@@ -1350,7 +1355,7 @@ def run_topic_held(fn):
                 meta = load(run, call)
                 if fn.__name__ in ("cmd_run", "cmd_send", "cmd_recover"):
                     refuse_if_tidied(meta)
-        with run_topic_guard(run):
+        with run_topic_guard(run, snapshot=True):
             return fn(a)
     return wrapped
 
@@ -2527,6 +2532,7 @@ def cmd_recover(a):
     one on the same task and folder), all idle, with the run paused and them held; if the main agent's terminal
     is gone too, leave a package for whoever takes over (the main agent's own session reopened, or another)."""
     run = Path(a.run).resolve()
+    role_guard(os.environ.get("HC_TERMINAL_ID") or "", "task", run=run)
     refuse_if_adopted(run)
     if a.call:
         refuse_if_tidied(load(run, a.call))
@@ -2728,37 +2734,20 @@ def earlier_mains(meta: dict, frm, me: dict) -> list:
 
 @contextmanager
 def adopting_run(run):
-    repo = repo_of_run(run)
-    with run_topic_guard(run):
-        topic = run_topic(run)
-        path = topic_dir(repo, topic) / "topic.json" if topic else None
-        previous = read_json_strict(path, {}).get("owner") if path else None
+    with run_topic_guard(run, snapshot=True):
         yield
-        changed = path and read_json_strict(path, {}).get("owner") != previous
-    # Adoption may wake pending requests, which must observe terminals after releasing both locks.
-    if changed:
-        nudge(repo)
 
 
 def adopt_package(run: Path, data: dict, me: dict, c: dict, defer_topics=()) -> dict:
     """Record this main agent as every call's parent and put the run back in its state before the handoff,
     owned by this terminal. Callers hold Topic then run through authorization and this write."""
+    role_guard(me["parent"], "task", run=run)
     old = (data.get("from") or {}).get("terminal")
     topic = run_topic(run)
-    owner_kept = []
     if topic:
         repo = repo_of_run(run)
         with topic_lock(repo, topic):
             topic_data = load_topic(repo, topic)
-            if (topic not in defer_topics and (topic_data.get("owner") or {}).get("terminal") == old
-                    and old != me["parent"]):
-                owner_kept = [tid for tid, path, _ in owner_unfinished_tasks(repo, topic_data, old)
-                              if Path(path) != run]
-                if not owner_kept:
-                    set_topic_owner(topic_data, {
-                        "terminal": me["parent"], "agent": me["dispatcher_agent"], "session": me["session"],
-                        "space": me["space"], "cwd": me["claude_cwd"],
-                    }, "task_takeover")
             # The Task's executor becomes the new main agent; handoffs keeps who it went from and to.
             bound = topic_binding_snapshot(repo, run)
             task_id = bound[1] if bound and bound[0] == topic else read_json(run / "state.json", {}).get("task")
@@ -2788,8 +2777,6 @@ def adopt_package(run: Path, data: dict, me: dict, c: dict, defer_topics=()) -> 
     result = {"adopted": run.name, "calls": ",".join(moved) or "none", "live": ",".join(live) or "none",
               "run_control": prev.get("state", "running"), "skill": data.get("skill"), "handoff": data["_dir"],
               "agent": me["dispatcher_agent"] or "unknown"}
-    if owner_kept:
-        result["owner_kept"] = ",".join(owner_kept)
     return result
 
 
@@ -2800,6 +2787,7 @@ def cmd_adopt(a):
     me = dispatcher()
     if not me["parent"]:
         fail("NOT_IN_HERDR: adopt from the herdr terminal the new main agent runs in (HC_TERMINAL_ID is empty)", code=2)
+    role_guard(me["parent"], "task", run=run)
     with adopting_run(run):
         try:
             data = handoff_lib().read(a.frm)
@@ -2847,6 +2835,7 @@ def cmd_takeover(a):
     me = dispatcher()
     if not me["parent"]:
         fail("NOT_IN_HERDR: take over from the herdr terminal the new main agent runs in (HC_TERMINAL_ID is empty)", code=2)
+    role_guard(me["parent"], "task", run=run)
     check_old_mains(repo_of_run(run))
     ensure_home()
     with adopting_run(run):
@@ -3145,7 +3134,7 @@ def release_scope(a, repo):
             fail(f"topic not found: {topic}", failure="TOPIC_NOT_FOUND", code=3)
         topic_writable(data)
         frm = data.get("owner") or {}
-        runs = [Path(path) for _, path, _ in owner_unfinished_tasks(repo, data, frm.get("terminal"))]
+        runs = []
         topics = [topic]
     else:
         run = Path(a.run).resolve()
@@ -3256,7 +3245,9 @@ def batch_takeover_run(repo, entry, data, me):
 
 def batch_topic_reads(repo, topic, data, notes=None):
     notes = notes if notes is not None else data.get("owner_notes") or {}
-    reads = [notes.get("file"), (data.get("imported") or {}).get("file"), str(topic_dir(repo, topic) / "summary.md")]
+    reads = [notes.get("file"), (data.get("imported") or {}).get("file"),
+             str(topic_dir(repo, topic) / "summary.md"), str(topic_dir(repo, topic) / "decisions.md")]
+    reads = [path for path in reads if path and Path(path).is_file()]
     pending = len(topic_pending_requests(data, load_backlog(repo, topic)))
     unacked = sum(value.get("acked_at") is None and value.get("withdrawn_at") is None and value.get("dropped") is None
                   for _, item, slot in topic_message_entries(repo, topic)
@@ -3278,7 +3269,6 @@ def takeover_batch(batch):
     data = read_batch(batch)
     repo = Path(data["repo"])
     me = dispatcher()
-    check_old_mains(repo)
     notify = False
     completed, adopted, adopted_topics = False, set(), []
     try:
@@ -3288,6 +3278,30 @@ def takeover_batch(batch):
             if data["state"] != "open" and not already:
                 out(state=data["state"])
                 fail("the batch is already closed", failure="BATCH_CLOSED", code=3)
+            targets = []
+            for entry in data["runs"]:
+                run = repo / ".cc-dispatch" / entry["run"]
+                if not run.is_dir():
+                    continue
+                current_control = control(run)
+                controller = run_message_controller(run, current_control)
+                if controller and controller not in (data["from"].get("terminal"), me["parent"]):
+                    continue
+                if current_control["state"] == "stopping":
+                    fail(f"run is being stopped: {run.name}", failure="RUN_STOPPING", code=3)
+                role_guard(me["parent"], "task", run=run)
+                targets.append(run)
+            for topic in data["topics"]:
+                current = read_json_strict(topic_dir(repo, topic) / "topic.json", {})
+                release = current.get("release") or {}
+                if current and (already or release.get("batch") == str(batch)
+                                and release.get("by") == (current.get("owner") or {}).get("terminal")):
+                    topic_writable(current)
+                    role_guard(me["parent"], "owner", run=repo / ".cc-dispatch" / batch.name)
+                    if targets:
+                        fail("做 Task 的终端不能当负责人：从面板唤起负责人", failure="TASK_AGENT", code=3)
+            if targets and any(role_task_key(run) != role_task_key(targets[0]) for run in targets[1:]):
+                role_task_busy(targets[0])
             adopted = set()
             if not already:
                 ensure_home()
@@ -3311,19 +3325,15 @@ def takeover_batch(batch):
                             out(topic_skipped=f"{topic}\tstale")
                         else:
                             topic_writable(current)
-                            blocking = [tid for tid, path, _ in owner_unfinished_tasks(repo, current, owner)
-                                        if Path(path).name not in adopted]
-                            if blocking:
-                                out(owner_kept=f"{topic}:{','.join(blocking)}")
-                            else:
-                                set_topic_owner(current, {
-                                    "terminal": me["parent"], "agent": me["dispatcher_agent"], "session": me["session"],
-                                    "space": me["space"], "cwd": me["claude_cwd"],
-                                }, "takeover")
-                                save_topic(repo, topic, current)
-                                out(topic_adopted=topic)
-                                adopted_topics.append(topic)
-                                notify = True
+                            role_guard(me["parent"], "owner", run=repo / ".cc-dispatch" / batch.name)
+                            set_topic_owner(current, {
+                                "terminal": me["parent"], "agent": me["dispatcher_agent"], "session": me["session"],
+                                "space": me["space"], "cwd": me["claude_cwd"],
+                            }, "takeover")
+                            save_topic(repo, topic, current)
+                            out(topic_adopted=topic)
+                            adopted_topics.append(topic)
+                            notify = True
                     topic_reads, requests, messages = batch_topic_reads(repo, topic, current, notes)
                     reads.extend(topic_reads)
                     pending += requests
@@ -3337,6 +3347,8 @@ def takeover_batch(batch):
             batch_read_output(data, reads, pending, unacked)
         completed = True
     finally:
+        if completed:
+            check_old_mains(repo)
         if completed and not already and (adopted or adopted_topics):
             finish_takeover(repo, data["from"].get("terminal"), me["parent"],
                             [repo / ".cc-dispatch" / run for run in sorted(adopted)],
@@ -3453,7 +3465,7 @@ def topic_repo(a):
 
 def topic_owner(terminal=None):
     if terminal is None and not os.environ.get("HC_TERMINAL_ID"):
-        return dict.fromkeys(("terminal", "agent", "session", "space", "cwd"))
+        return EMPTY_OWNER.copy()
     if terminal is None or terminal == os.environ.get("HC_TERMINAL_ID"):
         me = dispatcher()
         return {"terminal": me["parent"], "agent": me["dispatcher_agent"], "session": me["session"],
@@ -3486,18 +3498,68 @@ def owner_presence(owner: dict | None) -> str:
     return "online"
 
 
-def owner_unfinished_tasks(repo, data, terminal) -> list[tuple[str, str, str]]:
-    unfinished = []
-    for tid, task in sorted(data.get("tasks", {}).items()):
-        if not task.get("run"):
-            continue
-        run = Path(repo).resolve() / ".cc-dispatch" / task["run"]
-        if topic_task_done(task, run):
-            continue
-        controller = run_message_controller(run)
-        if not controller or controller == terminal:
-            unfinished.append((tid, str(run), task.get("title", "")))
-    return unfinished
+def role_task_key(run: Path) -> tuple[str, ...]:
+    run = run.resolve()
+    repo = repo_of_run(run)
+    bound = topic_binding_snapshot(repo, run)
+    if not bound:
+        return (str(run),)
+    topic, task_id = bound
+    tasks = read_json(topic_dir(repo, topic) / "topic.json", {}).get("tasks", {})
+    seen = set()
+    while task_id not in seen:
+        seen.add(task_id)
+        parent = (tasks.get(task_id) or {}).get("parent_task")
+        if not parent:
+            break
+        task_id = parent
+    return str(repo), topic, task_id
+
+
+def role_task_busy(run: Path) -> None:
+    bound = topic_binding_snapshot(repo_of_run(run), run)
+    label = "/".join(bound) if bound else run.name
+    fail(f"这个终端还在做 {label}：新工作写进 --open，由负责人或面板派到新标签页",
+         failure="TASK_BUSY", code=3)
+
+
+def role_guard(terminal: str, want: Literal["task", "owner"], *, run: Path | None = None,
+               parent_ok: Path | None = None) -> None:
+    if not terminal:
+        return
+    repos = registered_repos()
+    for candidate in (run, parent_ok):
+        if candidate is not None:
+            repo = repo_of_run(candidate)
+            if repo not in repos:
+                repos.append(repo)
+    candidate = parent_ok if parent_ok is not None else run
+    target = role_task_key(candidate) if candidate is not None else None
+    snapshots = {}
+    for repo in repos:
+        tasks = {}
+        for path in sorted((repo / ".cc-dispatch" / "topics").glob("*/topic.json")):
+            data = read_json(path, {})
+            owner = data.get("owner") or {}
+            if (want == "task" and data.get("archived") is None and owner.get("terminal") == terminal
+                    and owner_presence(owner) != "absent"):
+                fail("负责人不做 Task：用 topic dispatch 派到新标签页", failure="OWNER_COORDINATES", code=3)
+            for task in data.get("tasks", {}).values():
+                if task.get("run"):
+                    tasks[task["run"]] = task
+        snapshots[repo] = tasks
+    for repo, tasks in snapshots.items():
+        for active in sorted((repo / ".cc-dispatch").glob("*")):
+            if not active.is_dir() or not any((active / name).exists() for name in ("control.json", "state.json", "agents")):
+                continue
+            if topic_task_done(tasks.get(active.name) or {}, active) or run_message_controller(active) != terminal:
+                continue
+            if want == "owner":
+                fail("做 Task 的终端不能当负责人：从面板唤起负责人", failure="TASK_AGENT", code=3)
+            if run is not None and active.resolve() == run.resolve():
+                continue
+            if target != role_task_key(active):
+                role_task_busy(active)
 
 
 def set_topic_owner(data, new_owner: dict, why: str) -> None:
@@ -3505,8 +3567,8 @@ def set_topic_owner(data, new_owner: dict, why: str) -> None:
     old = data.get("owner") or {}
     data["owner"] = dict(new_owner)
     data.setdefault("owner_changes", []).append({
-        "from": {key: old.get(key) for key in ("agent", "terminal")} if old.get("terminal") else None,
-        "to": {key: new_owner.get(key) for key in ("agent", "terminal")},
+        "from": {key: old.get(key) for key in ("agent", "terminal", "session")} if old.get("terminal") else None,
+        "to": {key: new_owner.get(key) for key in ("agent", "terminal", "session")},
         "at": time.time(), "why": why,
     })
     data.pop("owner_notes", None)
@@ -3516,7 +3578,7 @@ def set_topic_owner(data, new_owner: dict, why: str) -> None:
 def new_topic_data(tid, title, owner, purpose=None, done_when=None):
     return {"id": tid, "title": title, "purpose": purpose, "done_when": done_when,
             "created_at": time.time(), "archived": None, "paused_at": None,
-            "paused_runs": [], "deleting": None, "owner": owner, "next_task": 1, "tasks": {}}
+            "paused_runs": [], "deleting": None, "owner": dict(owner or EMPTY_OWNER), "next_task": 1, "tasks": {}}
 
 
 def new_topic_id():
@@ -3869,7 +3931,7 @@ def user_block_selection(repo, topic, source, refs, snapshots):
 
 
 def cmd_topic_init(a):
-    repo, owner = topic_repo(a), topic_owner(a.owner)
+    repo, owner = topic_repo(a), EMPTY_OWNER.copy()
     while True:
         tid = new_topic_id()
         with topic_lock(repo, tid):
@@ -4258,7 +4320,7 @@ def topic_message(repo, data, request, task_id=None, item_ids=None):
     if request["type"] == "dispatch":
         task = data["tasks"][task_id]
         params = f"--topic {data['id']} --task {task_id} --request {request['id']}"
-        if main_key(request.get("agent") or data["owner"].get("agent")) == "claude":
+        if main_key(request.get("agent") or (data.get("owner") or {}).get("agent")) == "claude":
             return f"/cc-herdr-dispatch-{task['kind']} {params}"
         return f"按 cc-herdr-dispatch-{task['kind']} skill 执行，参数：{params}"
     title = "".join(ch if ch.isprintable() else " " for ch in data["title"])
@@ -4384,32 +4446,24 @@ def bind_topic_run(repo, topic_id, task_id, data, run, request_id, agent, kind, 
              "A start the person sent from the panel carries --request and needs no --approved",
              failure="GATE_ASK", code=3)
     terminal = os.environ.get("HC_TERMINAL_ID")
-    owner_changed, owner_result = False, {}
     if terminal:
-        owner = data.get("owner") or {}
         controller = run_message_controller(run)
         request = task.get("request") or {}
-        allowed_terminal = not owner.get("terminal") or terminal == owner["terminal"]
         new_tab = bool(request_id and request.get("target") == "new_tab")
         if new_tab:
             expected = request.get("agent")
-            allowed_terminal = (request.get("type") == "dispatch" and
-                                (not expected or (main_key(expected) or expected) == agent))
-        elif bound and controller:
-            allowed_terminal = run == repo / ".cc-dispatch" / task["run"] and controller == terminal
-        elif not bound and task.get("parent_task") and not allowed_terminal:
+            if (request.get("type") != "dispatch"
+                    or expected and (main_key(expected) or expected) != agent):
+                fail("caller does not own this start or run", failure="NOT_OWNER", code=3)
+        parent_run = None
+        if task.get("parent_task") and not bound:
             parent = topic_task(data, task["parent_task"])
-            allowed_terminal = run_message_controller(repo / ".cc-dispatch" / parent["run"]) == terminal
-        if not allowed_terminal or (controller and controller != terminal):
+            parent_run = repo / ".cc-dispatch" / parent["run"] if parent.get("run") else None
+            if parent_run is None or run_message_controller(parent_run) != terminal:
+                fail("caller does not own the parent run", failure="NOT_OWNER", code=3)
+        if controller and controller != terminal:
             fail("caller does not own this start or run", failure="NOT_OWNER", code=3)
-        if not owner.get("terminal") or (new_tab and owner_presence(owner) == "absent"):
-            blocking = owner_unfinished_tasks(repo, data, owner.get("terminal")) if new_tab else []
-            if blocking:
-                owner_result["owner_kept"] = ",".join(tid for tid, _, _ in blocking)
-            else:
-                set_topic_owner(data, topic_owner(), "new_tab")
-                owner_changed = True
-                owner_result["owner"] = "claimed"
+        role_guard(terminal, "task", run=run, parent_ok=parent_run)
         if not controller:
             set_control(run, **(control(run) | {"owner": terminal}))
     if not task.get("run"):
@@ -4429,10 +4483,11 @@ def bind_topic_run(repo, topic_id, task_id, data, run, request_id, agent, kind, 
     first_task = min(data["tasks"], key=lambda tid: (
         data["tasks"][tid].get("started_at") if data["tasks"][tid].get("started_at") is not None else math.inf))
     imported = data.get("imported") if task_id == first_task else None
-    out(topic=topic_id, task=task_id, detail=json.dumps(task_detail(task, imported), ensure_ascii=False), **owner_result)
+    remember_repo(repo)
+    out(topic=topic_id, task=task_id, detail=json.dumps(task_detail(task, imported), ensure_ascii=False))
     if task.get("work_repo"):
         out(work_repo=task["work_repo"])
-    return owner_changed
+    return False
 
 
 def cmd_topic_start(a):
@@ -4449,7 +4504,7 @@ def cmd_topic_start(a):
     if not canonical_topic_run(repo, run):
         fail("run must belong to the repository's .cc-dispatch directory", failure="NO_TOPIC", code=3)
     agent = dispatcher()["dispatcher_agent"]
-    with run_topic_guard(run):
+    with run_topic_guard(run, snapshot=True):
         # The run lock serializes every binding writer; snapshots avoid taking other Topics' locks.
         bound = topic_binding_snapshot(repo, run)
         if bound and a.task and bound != (a.topic, a.task):
@@ -4482,7 +4537,7 @@ def cmd_topic_start(a):
                                              work_repo=data["tasks"].get(parent_task, {}).get("work_repo"))
                     changed = bind_topic_run(repo, topic_id, task_id, data, run, a.request, agent, a.kind, a.approved)
             else:
-                owner = topic_owner()
+                owner = EMPTY_OWNER.copy()
                 while True:
                     topic_id = new_topic_id()
                     with topic_lock(repo, topic_id):
@@ -4497,23 +4552,15 @@ def cmd_topic_start(a):
 
 
 def cmd_topic_list(a):
-    """This terminal's open Topics and those whose absent owner can be replaced, with their Tasks."""
+    """Every open Topic of the repository with its Tasks; choosing one only files the work there."""
     repo = topic_repo(a)
-    me = os.environ.get("HC_TERMINAL_ID")
     shown = 0
     for path in sorted((Path(repo) / ".cc-dispatch" / "topics").glob("*/topic.json")):
         data = read_json(path, {})
         if not data or data.get("archived") is not None or data.get("deleting") is not None:
             continue
-        suffix = ""
-        if me and (data.get("owner") or {}).get("terminal") != me:
-            if owner_presence(data.get("owner")) != "absent":
-                continue
-            unfinished = owner_unfinished_tasks(repo, data, (data.get("owner") or {}).get("terminal"))
-            suffix = ("\t可接手（先交接 " + ",".join(tid for tid, _, _ in unfinished) + "）"
-                      if unfinished else "\t可接手")
         shown += 1
-        print(f"TOPIC {data['id']}\t{data.get('title', '')}{suffix}")
+        print(f"TOPIC {data['id']}\t{data.get('title', '')}")
         for key, label in (("purpose", "目的"), ("done_when", "完成标准")):
             print(f"  {label}：{clean_line(data.get(key)) if data.get(key) else '未写'}")
         for tid, task in data.get("tasks", {}).items():
@@ -4528,6 +4575,7 @@ def cmd_topic_takeover(a):
     if not terminal:
         fail("请在新负责人的 herdr 终端中接手 Topic。", failure="NOT_IN_HERDR", code=3)
     repo = topic_repo(a)
+    role_guard(terminal, "owner")
     check_old_mains(repo)
     batch = None
     if not a.force:
@@ -4554,23 +4602,18 @@ def cmd_topic_takeover(a):
         if terminal == owner.get("terminal"):
             result = "self"
         else:
-            blocking = owner_unfinished_tasks(repo, data, owner.get("terminal"))
-            if blocking:
-                for tid, run, title in blocking:
-                    out(blocking_task=f"{tid}\t{run}\t{clean_line(title)}")
-                fail("原负责人还有未完成的 Task，请先在面板上交接这些 Task。",
-                     failure="OWNER_HAS_ACTIVE_TASKS", code=3)
             presence = owner_presence(owner)
             if presence != "absent" and not a.force:
                 message = ("原负责人状态无法确认" if presence == "unknown" else "原负责人仍在线")
                 message += ("；请让原 agent「准备交接」（它运行 handoff --all），或在面板上交接，再按批次提示接手。"
                             "用户明确同意后仍可用 --force 接手。")
                 fail(message, failure="OWNER_LIVE", code=3)
-            set_topic_owner(data, topic_owner(), "takeover")
+            set_topic_owner(data, topic_owner(), "summon" if presence == "absent" else "takeover")
             save_topic(repo, a.topic, data)
             result = "adopted"
         reads = [notes.get("file"), (data.get("imported") or {}).get("file"),
-                 str(topic_dir(repo, a.topic) / "summary.md")]
+                 str(topic_dir(repo, a.topic) / "summary.md"), str(topic_dir(repo, a.topic) / "decisions.md")]
+        reads = [path for path in reads if path and Path(path).is_file()]
         pending = len(topic_pending_requests(data, load_backlog(repo, a.topic)))
         unacked = sum(value.get("acked_at") is None and value.get("withdrawn_at") is None
                       and value.get("dropped") is None
@@ -4626,8 +4669,6 @@ def cmd_topic_notes(a):
                 or data.get("owner_notes") != snapshot.get("owner_notes")
                 or data.get("created_at") != snapshot.get("created_at")):
             reason = "busy"
-        if not reason and owner_unfinished_tasks(repo, data, owner.get("terminal")):
-            reason = "tasks"
         info = None
         if not reason:
             info, reason = terminal_delivery_status(owner.get("terminal"), owner.get("agent"))
@@ -6985,8 +7026,6 @@ def register_topic_parser(sub):
             c.add_argument("--title", required=name == "init")
             c.add_argument("--purpose", help="what the Topic is for")
             c.add_argument("--done-when", help="when the Topic counts as done")
-            if name == "init":
-                c.add_argument("--owner")
         elif name == "export":
             c.add_argument("--out", required=True)
         elif name == "delete":
@@ -7524,6 +7563,7 @@ def purge_main_refs(folder, data=None):
     refs = []
     if data is not None:
         refs += [data.get("owner") or {}, *data.get("tasks", {}).values()]
+        refs.extend(change.get(side) or {} for change in data.get("owner_changes", []) for side in ("from", "to"))
     else:
         for meta in purge_metas(folder):
             refs.append({"agent": meta.get("dispatcher_agent") or ("claude" if meta.get("claude_cwd") else None),
@@ -8395,8 +8435,7 @@ def _build_purge_plan(a, native_env, native_paths):
             bound = bindings.get((repo, name))
             if bound:
                 topic_data = read_json_strict(topic_dir(repo, bound) / "topic.json", {})
-                refs = [topic_data.get("owner") or {}]
-                refs.extend(task for task in topic_data.get("tasks", {}).values() if task.get("run") == name)
+                refs = [task for task in topic_data.get("tasks", {}).values() if task.get("run") == name]
                 for ref in refs:
                     add_session(ref, "main", [source])
             for ref in purge_helper_refs(path, metas, native_env):

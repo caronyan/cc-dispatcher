@@ -20,6 +20,7 @@ class TopicActivation(unittest.TestCase):
 
     def legacy_run(self):
         """A run from before Topics: no Topic binds it in topic.json."""
+        self.command("topic", "finish", "--run", self.w.run_dir, "--line", "Completed")
         self.w.run_dir = self.w.run_dir.parent / "dev-legacy"
         self.w.run_dir.mkdir()
 
@@ -79,6 +80,18 @@ class TopicActivation(unittest.TestCase):
         self.assertEqual(self.invoke(action, code=3)["FAILURE"], failure)
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.w.hc_state(), hc_before)
+
+    def test_new_owner_cannot_reopen_its_completed_task_from_any_entry(self):
+        self.w.dispatch()
+        self.finish_and_archive()
+        self.alter_topic(archived=None)
+        self.command("topic", "takeover", "--repo", self.w.repo, "--topic", self.topic)
+        for action in ("resume", "run", "send"):
+            with self.subTest(action=action):
+                before = self.snapshot()
+                self.assertEqual(self.invoke(action, code=3)["FAILURE"], "OWNER_COORDINATES")
+                self.assertEqual(self.snapshot(), before)
+                self.assertIsNotNone(self.topic_data()["tasks"][self.task]["finished_at"])
 
     def test_all_entries_reject_paused_stopping_deleting_or_taken_topics_without_side_effects(self):
         meta = self.w.dispatch()
@@ -220,9 +233,8 @@ class TopicActivation(unittest.TestCase):
         self.w.dispatch()
         unrelated = self.command("topic", "init", "--repo", self.w.repo, "--title", "Unrelated")["TOPIC"]
         unrelated_before = self.topic_data(unrelated)
-        if not owned:
-            owner = dict(self.topic_data()["owner"], terminal="t9")
-            self.alter_topic(owner=owner)
+        owner = dict(self.topic_data()["owner"], terminal="t1" if owned else "t9", agent="claude")
+        self.alter_topic(owner=owner)
         before = self.topic_data()
         self.w.set_terminals({"next": {"address": "t2", "status": "working", "argv": ["codex"],
                                        "cwd": "/next main", "labels": {"herdr.space": "s2"}}})
@@ -238,9 +250,7 @@ class TopicActivation(unittest.TestCase):
             self.w.state.write_text(json.dumps(hc_state))
         self.command(*args, HC_TERMINAL_ID="t2", CODEX_THREAD_ID="next-session")
         after = self.topic_data()
-        expected = {"terminal": "t2", "agent": "codex", "session": "next-session",
-                    "space": "s2", "cwd": "/next main"}
-        self.assertEqual(after["owner"], expected if owned else before["owner"])
+        self.assertEqual(after["owner"], before["owner"])
         task = after["tasks"][self.task]
         handoff = task.pop("handoffs")
         self.assertEqual(len(handoff), 1)
@@ -249,24 +259,19 @@ class TopicActivation(unittest.TestCase):
         old = before["tasks"][self.task]
         self.assertEqual(task, {k: v for k, v in old.items() if k not in ("agent", "session")})
         after["tasks"][self.task] = old
-        if owned:
-            changes = after.pop("owner_changes")
-            self.assertEqual(len(changes), 1)
-            self.assertEqual(changes[0]["from"], {"agent": before["owner"]["agent"], "terminal": "t1"})
-            self.assertEqual(changes[0]["to"], {"agent": "codex", "terminal": "t2"})
-            self.assertEqual(changes[0]["why"], "task_takeover")
+        self.assertNotIn("owner_changes", after)
         self.assertEqual({**after, "owner": before["owner"]}, before)
         self.assertEqual(self.topic_data(unrelated), unrelated_before)
         self.assertEqual(self.hd.control(self.w.run_dir)["owner"], "t2")
         self.assertEqual(self.w.meta()["parent"], "t2")
 
-    def test_adopt_transfers_topic_owner_while_predecessor_is_live(self):
+    def test_adopt_preserves_topic_owner_while_predecessor_is_live(self):
         self.check_owner_transfer("adopt")
 
-    def test_takeover_transfers_topic_owner_after_predecessor_disappears(self):
+    def test_takeover_preserves_topic_owner_after_predecessor_disappears(self):
         self.check_owner_transfer("takeover", gone=True)
 
-    def test_forced_takeover_transfers_topic_owner_while_predecessor_is_live(self):
+    def test_forced_takeover_preserves_topic_owner_while_predecessor_is_live(self):
         self.check_owner_transfer("takeover")
 
     def test_adopt_preserves_topic_owned_by_another_terminal(self):

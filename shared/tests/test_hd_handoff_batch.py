@@ -124,6 +124,30 @@ class HandoffBatch(unittest.TestCase):
         self.assertNotIn("OLD_MAIN=", output)
         self.assertEqual(sum(call[:2] == ["kill", "t1"] for call in self.w.hc_state()["calls"]), 1)
 
+    def test_topic_owner_cannot_take_a_run_batch_and_preflight_changes_nothing(self):
+        self.topic("A", owner="t2")
+        run = self.make_run("dev-one")
+        output = self.invoke("release", "--run", run, terminal="")
+        batch = Path(self.value(output, "BATCH"))
+        before = self.files()
+        self.assertIn("FAILURE=OWNER_COORDINATES", self.take(batch, code=3))
+        self.assertEqual(self.files(), before)
+        self.nudge.assert_not_called()
+
+    def test_batch_can_take_a_parent_task_and_its_child_runs(self):
+        self.topic("A", owner="t3")
+        parent = self.make_run("dev-parent", "A")
+        child = self.make_run("dev-child", "A")
+        data = self.data("A")
+        data["tasks"]["k2"]["parent_task"] = "k1"
+        self.hd.save_topic(self.w.repo, "A", data)
+        batch, record, _ = self.handoff()
+        self.assertEqual(record["topics"], [])
+        output = self.take(batch)
+        self.assertEqual(len(self.values(output, "RUN_ADOPTED")), 2)
+        self.assertEqual([self.hd.control(run)["owner"] for run in (parent, child)], ["t2", "t2"])
+        self.assertEqual(self.data("A")["owner"]["terminal"], "t3")
+
     def deferred_stop(self, checker):
         meta = self.w.dispatch(mode="read")
         self.w.patch(meta["name"], die_with_parent=True)
@@ -354,38 +378,14 @@ class HandoffBatch(unittest.TestCase):
         self.assertIn("FAILURE=BATCH_CLOSED",
                       self.invoke("takeover", "--batch", batch, terminal="t3", code=3))
 
-    def test_all_runs_across_topics_are_adopted_before_switching_the_released_owner(self):
-        runs = self.mixed()
-        (runs[0] / "handoff-notes.md").write_text("这个运行自己的说明")
+    def test_mixed_topic_and_run_batch_is_refused_before_any_writes(self):
+        self.mixed()
         batch, record, _ = self.handoff()
-        self.assertEqual({entry["run"] for entry in record["runs"]}, {run.name for run in runs})
-        self.assertEqual(record["topics"], ["A"])
-        self.assertNotIn("release", self.data("B"))
-        for entry in record["runs"]:
-            run = self.w.repo / ".cc-dispatch" / entry["run"]
-            c = self.hd.control(run)
-            self.assertEqual((c["state"], c["batch"]), ("handoff", str(batch)))
-            package = module("hd_handoff").read(entry["package"])
-            note = "这个运行自己的说明" if run == runs[0] else self.notes.read_text()
-            self.assertEqual((Path(package["_dir"]) / "notes.md").read_text(), note)
-        output = self.take(batch)
-        adopted = [line.split("\t") for line in self.values(output, "RUN_ADOPTED")]
-        self.assertEqual({line[0] for line in adopted}, {run.name for run in runs})
-        self.assertEqual({line[2] for line in adopted}, {"handoff"})
-        self.assertNotIn("OWNER_KEPT=", output)
-        self.assertLess(output.rindex("RUN_ADOPTED="), output.index("TOPIC_ADOPTED="))
-        self.assertEqual(self.data("A")["owner"]["terminal"], "t2")
-        self.assertEqual(self.data("B")["owner"]["terminal"], "t3")
-        self.assertEqual(self.hd.control(runs[1])["state"], "paused")
-        self.nudge.assert_called_once()
-        for run in runs:
-            with self.subTest(run=run.name):
-                self.assertEqual(self.hd.control(run)["owner"], "t2")
-                denied = self.invoke("send", "--run", run, "--call", "a", "--prompt", self.notes, code=3)
-                self.assertIn("RUN_CONTROL=adopted", denied)
-                denied = self.invoke("run", "--run", run, "--call", "a", "--mode", "write", "--agent", "codex",
-                                     "--dir", self.w.repo, "--prompt", self.notes, "--schema", self.w.schema, code=3)
-                self.assertIn("RUN_CONTROL=adopted", denied)
+        before = self.files()
+        self.assertEqual(len(record["runs"]), 3)
+        self.assertIn("FAILURE=TASK_AGENT", self.take(batch, code=3))
+        self.assertEqual(self.files(), before)
+        self.nudge.assert_not_called()
 
     def test_cancel_restores_prev_without_activating_or_resuming_paused_work(self):
         runs = self.mixed()
@@ -427,17 +427,13 @@ class HandoffBatch(unittest.TestCase):
         self.assertEqual((runs[0] / "control.json").read_bytes(), adopted)
         self.assertEqual(self.hd.control(runs[1])["state"], "paused")
 
-    def test_resume_removes_only_its_run_from_the_batch(self):
+    def test_owner_resume_does_not_change_a_mixed_batch(self):
         runs = self.mixed()
         batch, _, _ = self.handoff()
-        self.invoke("resume", "--run", runs[1])
-        self.assertEqual(self.hd.control(runs[1])["state"], "paused")
-        self.assertNotIn("batch", self.hd.control(runs[1]))
-        self.assertEqual({entry["run"] for entry in self.hd.read_batch(batch)["runs"]},
-                         {runs[0].name, runs[2].name})
-        output = self.take(batch)
-        self.assertIn("OWNER_KEPT=A:k2", output)
-        self.assertEqual(self.data("A")["owner"]["terminal"], "t1")
+        before = self.files()
+        self.assertIn("FAILURE=OWNER_COORDINATES", self.invoke("resume", "--run", runs[1], code=3))
+        self.assertEqual(self.files(), before)
+        self.assertEqual(len(self.hd.read_batch(batch)["runs"]), 3)
 
     def test_panel_topic_release_never_observes_the_old_agent_or_changes_run_control(self):
         self.topic("A")
@@ -459,15 +455,15 @@ class HandoffBatch(unittest.TestCase):
 
         with mock.patch.object(self.hd, "hc_json", side_effect=unknown):
             output = self.take(batch)
-        self.assertIn(f"RUN_ADOPTED={run.name}\tk1\tpanel", output)
+        self.assertNotIn("RUN_ADOPTED=", output)
         self.assertIn("TOPIC_ADOPTED=A", output)
-        self.assertNotIn("OWNER_KEPT=", output)
-        package = Path(self.hd.control(run)["adopted"]["package"])
-        self.assertEqual(module("hd_handoff").read(package)["why"], "panel")
+        self.assertEqual(record["runs"], [])
+        self.assertEqual((run / "control.json").read_bytes(), before)
+        self.assertIn("cc-herdr-dispatch-topic", (batch / "prompt.md").read_text())
         self.assertEqual(self.data("A")["owner"]["terminal"], "t2")
         self.nudge.assert_called_once()
 
-    def test_panel_run_release_keeps_existing_single_run_topic_owner_rules(self):
+    def test_panel_run_release_preserves_topic_owner(self):
         self.topic("A")
         run = self.make_run("dev-one", "A")
         before = self.hd.control(run)
@@ -479,8 +475,9 @@ class HandoffBatch(unittest.TestCase):
         self.assertEqual(self.hd.control(run), before)
         self.assertNotIn("release", self.data("A"))
         self.assertIn(f"RUN_ADOPTED={run.name}\tk1\tpanel", self.take(batch))
-        self.assertEqual(self.data("A")["owner"]["terminal"], "t2")
-        self.assertEqual(self.data("A")["owner_changes"][-1]["why"], "task_takeover")
+        self.assertEqual(self.data("A")["owner"]["terminal"], "t1")
+        self.assertNotIn("owner_changes", self.data("A"))
+        self.assertNotIn("cc-herdr-dispatch-topic", (batch / "prompt.md").read_text())
         self.nudge.assert_called_once()
 
     def test_panel_can_include_an_existing_handoff_package(self):
@@ -509,7 +506,7 @@ class HandoffBatch(unittest.TestCase):
         self.take(batch)
         self.assertEqual(self.data("A")["owner"]["terminal"], "t2")
 
-    def test_panel_release_reuses_equal_scope_and_cancels_a_replaced_batch(self):
+    def test_topic_release_reuses_scope_when_tasks_are_added(self):
         self.topic("A")
         run = self.make_run("dev-one", "A")
         output = self.invoke("release", "--repo", self.w.repo, "--topic", "A", terminal="")
@@ -522,25 +519,24 @@ class HandoffBatch(unittest.TestCase):
         controls = {path: (path / "control.json").read_bytes() for path in (run, second)}
         output = self.invoke("release", "--repo", self.w.repo, "--topic", "A", terminal="")
         replacement = Path(self.value(output, "BATCH"))
-        self.assertNotEqual(replacement, batch)
-        self.assertEqual(self.hd.read_batch(batch)["state"], "cancelled")
+        self.assertEqual(replacement, batch)
+        self.assertEqual(self.hd.read_batch(batch)["state"], "open")
         self.assertEqual(self.data("A")["release"]["batch"], str(replacement))
-        self.assertEqual(len(self.hd.read_batch(replacement)["runs"]), 2)
+        self.assertEqual(self.hd.read_batch(replacement)["runs"], [])
         for path, content in controls.items():
             self.assertEqual((path / "control.json").read_bytes(), content)
 
-    def test_topic_takeover_with_release_delegates_to_the_entire_batch(self):
-        runs = self.mixed()
-        batch, _, _ = self.handoff()
-        output = self.invoke("topic", "takeover", "--repo", self.w.repo, "--topic", "A", terminal="t2")
-        self.assertEqual(len(self.values(output, "RUN_ADOPTED")), 3)
-        self.assertIn("OLD_MAIN=t1\tstopped\t", output)
-        self.assertIn("TAKEOVER=adopted", output)
-        self.assertNotIn("OWNER_KEPT=", output)
-        self.assertTrue(all(self.hd.control(run)["owner"] == "t2" for run in runs))
-        self.assertEqual(self.hd.read_batch(batch)["state"], "taken")
-        self.assertEqual(self.data("B")["owner"]["terminal"], "t3")
-        self.nudge.assert_called_once()
+    def test_topic_takeover_rejects_task_controller_before_batch_delegation(self):
+        self.topic("A")
+        run = self.make_run("dev-one", "A", controller="t2")
+        output = self.invoke("release", "--repo", self.w.repo, "--topic", "A", terminal="")
+        batch = Path(self.value(output, "BATCH"))
+        before = self.files()
+        output = self.invoke("topic", "takeover", "--repo", self.w.repo, "--topic", "A", terminal="t2", code=3)
+        self.assertIn("FAILURE=TASK_AGENT", output)
+        self.assertEqual(self.files(), before)
+        self.assertEqual(self.hd.control(run)["owner"], "t2")
+        self.assertEqual(self.hd.read_batch(batch)["state"], "open")
 
     def test_unreleased_live_topic_still_refuses_and_explains_the_consent_paths(self):
         self.topic("A")
@@ -590,43 +586,38 @@ class HandoffBatch(unittest.TestCase):
                       self.invoke("handoff", "--all", "--repo", self.w.repo, terminal="", code=2))
         self.assertEqual(self.files(), before)
 
-    def test_stopped_unbound_runs_and_newest_helper_controllers_are_in_scope(self):
+    def test_multiple_independent_run_batch_is_refused_before_any_writes(self):
         stopped = self.make_run("dev-stopped", state="stopped")
         self.w.dispatch("a", mode="read")
         self.hd.write_json(self.w.run_dir / "state.json", {"tasks": {"T1": {"status": "implementing"}}})
         batch, record, _ = self.handoff()
         self.assertEqual({entry["run"] for entry in record["runs"]}, {stopped.name, self.w.run_dir.name})
-        self.assertEqual(record["topics"], [])
-        output = self.take(batch)
-        self.assertEqual(len(self.values(output, "RUN_ADOPTED")), 2)
-        self.assertEqual(self.w.meta()["parent"], "t2")
-        self.assertEqual(self.hd.control(stopped)["state"], "stopped")
+        before = self.files()
+        self.assertIn("FAILURE=TASK_BUSY", self.take(batch, code=3))
+        self.assertEqual(self.files(), before)
 
     def test_third_party_adopted_run_is_skipped_while_the_rest_are_taken(self):
-        runs = self.mixed()
+        first = self.make_run("dev-one")
+        second = self.make_run("dev-two")
         batch, record, _ = self.handoff()
-        package = next(entry["package"] for entry in record["runs"] if entry["run"] == runs[0].name)
-        self.invoke("adopt", "--run", runs[0], "--from", package, terminal="t3")
-        self.hd.write_json(runs[0] / "state.json", {"phase": "implement"})
-        before = {str(path.relative_to(runs[0])): path.read_bytes()
-                  for path in runs[0].rglob("*") if path.is_file()}
+        package = next(entry["package"] for entry in record["runs"] if entry["run"] == first.name)
+        self.invoke("adopt", "--run", first, "--from", package, terminal="t3")
+        before = {str(path.relative_to(first)): path.read_bytes() for path in first.rglob("*") if path.is_file()}
         output = self.take(batch)
-        self.assertIn(f"SKIPPED_RUN={runs[0].name}\tt3", output)
-        self.assertEqual(len(self.values(output, "RUN_ADOPTED")), 2)
-        self.assertEqual({str(path.relative_to(runs[0])): path.read_bytes()
-                          for path in runs[0].rglob("*") if path.is_file()}, before)
-        self.assertEqual(self.data("A")["owner"]["terminal"], "t2")
-        self.assertEqual(self.hd.read_batch(batch)["state"], "taken")
+        self.assertIn(f"SKIPPED_RUN={first.name}\tt3", output)
+        self.assertEqual(len(self.values(output, "RUN_ADOPTED")), 1)
+        self.assertEqual(self.hd.control(second)["owner"], "t2")
+        self.assertEqual({str(path.relative_to(first)): path.read_bytes() for path in first.rglob("*") if path.is_file()}, before)
 
-    def test_new_task_outside_the_batch_keeps_the_previous_topic_owner(self):
-        self.mixed()
-        batch, _, _ = self.handoff()
+    def test_new_task_does_not_block_topic_only_takeover(self):
+        self.topic("A")
+        output = self.invoke("release", "--repo", self.w.repo, "--topic", "A", terminal="")
+        batch = Path(self.value(output, "BATCH"))
         extra = self.make_run("dev-later", "A")
-        output = self.take(batch)
-        self.assertIn("OWNER_KEPT=A:k3", output)
-        self.assertNotIn("TOPIC_ADOPTED=A", output)
-        self.assertEqual(self.data("A")["owner"]["terminal"], "t1")
-        self.assertEqual(self.hd.control(extra)["owner"], "t1")
+        before = (extra / "control.json").read_bytes()
+        self.assertIn("TOPIC_ADOPTED=A", self.take(batch))
+        self.assertEqual(self.data("A")["owner"]["terminal"], "t2")
+        self.assertEqual((extra / "control.json").read_bytes(), before)
 
     def test_changed_owner_clears_release_and_is_not_overwritten_by_batch_takeover(self):
         self.topic("A")
@@ -654,9 +645,8 @@ class HandoffBatch(unittest.TestCase):
         batch, _, _ = self.handoff()
         output = self.take(batch)
         reads = self.values(output, "READ")
-        self.assertEqual(reads, [str(batch / "notes.md"), "/A/notes.md", "/A/import.md",
+        self.assertEqual(reads, [str(batch / "notes.md"),
                                  str(self.hd.topic_dir(self.w.repo, "A") / "summary.md"),
-                                 "/B/notes.md", "/B/import.md",
                                  str(self.hd.topic_dir(self.w.repo, "B") / "summary.md")])
         self.assertIn("PENDING_REQUESTS=2", output)
         self.assertIn("UNACKED_MESSAGES=2", output)
@@ -728,42 +718,30 @@ class HandoffBatch(unittest.TestCase):
                       self.invoke("takeover", "--batch", self.w.root / "missing", terminal="", code=2))
 
     def test_panel_unknown_controller_is_included_and_lost_helpers_are_reopened(self):
-        self.topic("A")
-        unknown = self.make_run("dev-unknown", "A", controller=None)
         self.w.dispatch("a", mode="read")
-        self.make_run(self.w.run_dir.name, "A")
         helper = self.w.meta()["name"]
         state = self.w.hc_state()
         state["terminals"].pop(helper)
         self.hd.write_json(self.w.state, state)
-        output = self.invoke("release", "--repo", self.w.repo, "--topic", "A", terminal="")
+        self.hd.set_control(self.w.run_dir, state="running", owner=None)
+        output = self.invoke("release", "--run", self.w.run_dir, terminal="")
         batch = Path(self.value(output, "BATCH"))
-        self.assertEqual(len(self.hd.read_batch(batch)["runs"]), 2)
         output = self.take(batch)
         self.assertIn("FRESH=a", output)
-        self.assertEqual(self.hd.control(unknown)["owner"], "t2")
-        self.assertEqual(self.hd.control(self.w.run_dir)["state"], "paused")
-        self.assertEqual(self.hd.control(self.w.run_dir)["held"], ["a"])
-        self.assertEqual(self.data("A")["owner"]["terminal"], "t2")
+        self.assertEqual(self.hd.control(self.w.run_dir)["owner"], "t2")
+        self.assertEqual(self.w.meta()["parent"], "t2")
         self.nudge.assert_called_once()
 
-    def test_partial_panel_takeover_can_retry_and_keeps_the_first_run_package(self):
-        self.topic("A")
-        runs = [self.make_run("dev-a1", "A"), self.make_run("dev-a2", "A")]
-        output = self.invoke("release", "--repo", self.w.repo, "--topic", "A", terminal="")
-        batch = Path(self.value(output, "BATCH"))
-        self.hd.set_control(runs[1], state="stopping")
+    def test_later_stopping_run_does_not_partially_adopt_batch(self):
+        first = self.make_run("dev-a1")
+        second = self.make_run("dev-a2")
+        batch, _, _ = self.handoff()
+        self.hd.set_control(second, state="stopping", owner="t1")
+        before = self.files()
         self.assertIn("FAILURE=RUN_STOPPING", self.take(batch, code=3))
-        record = self.hd.read_batch(batch)
-        first_package = next(entry["package"] for entry in record["runs"] if entry["run"] == runs[0].name)
-        self.assertTrue(Path(first_package).is_dir())
-        self.assertEqual(record["state"], "open")
-        self.hd.set_control(runs[1], state="running")
-        output = self.take(batch)
-        self.assertIn("RUN_ADOPTED=dev-a1\tk1\tself", output)
-        self.assertIn("READ=" + str(Path(first_package) / "handoff.md"), output)
-        self.assertEqual(self.data("A")["owner"]["terminal"], "t2")
-        self.assertEqual(self.hd.read_batch(batch)["state"], "taken")
+        self.assertEqual(self.files(), before)
+        self.assertEqual(self.hd.control(first)["owner"], "t1")
+        self.assertEqual(self.hd.read_batch(batch)["state"], "open")
 
     def test_failed_package_restores_that_run_and_keeps_only_successful_batch_entries(self):
         runs = self.mixed()
@@ -797,11 +775,11 @@ class HandoffBatch(unittest.TestCase):
         self.topic("A")
         run = self.make_run("dev-one", "A")
         (run / "state.json").unlink()
-        output = self.invoke("release", "--repo", self.w.repo, "--topic", "A", terminal="")
+        output = self.invoke("release", "--run", run, terminal="")
         batch = Path(self.value(output, "BATCH"))
         self.take(batch)
         data = self.data("A")
-        self.assertEqual(data["owner"]["terminal"], "t2")
+        self.assertEqual(data["owner"]["terminal"], "t1")
         self.assertEqual(self.hd.control(run)["owner"], "t2")
         self.assertEqual(data["tasks"]["k1"]["agent"], "codex")
         self.assertEqual(data["tasks"]["k1"]["handoffs"][-1]["from"], "claude")
@@ -811,8 +789,8 @@ class HandoffBatch(unittest.TestCase):
         # While Codex runs the command its terminal's foreground is a shell, and herdr names no app.
         self.w.patch("next", argv=["/bin/zsh"], app=None)
         self.topic("A")
-        self.make_run("dev-one", "A")
-        output = self.invoke("release", "--repo", self.w.repo, "--topic", "A", terminal="")
+        run = self.make_run("dev-one", "A")
+        output = self.invoke("release", "--run", run, terminal="")
         with mock.patch.dict(os.environ, CODEX_THREAD_ID="thread-2", CLAUDE_CODE_SESSION_ID="",
                              ANTIGRAVITY_CONVERSATION_ID=""):
             self.take(Path(self.value(output, "BATCH")))

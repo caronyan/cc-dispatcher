@@ -462,14 +462,37 @@ class PurgeCommands(unittest.TestCase):
         self.assertTrue(topic_log.exists())
         self.assertTrue(run_log.exists())
 
-    def test_single_bound_run_lists_main_sessions_still_owned_by_the_topic(self):
+    def test_single_bound_run_excludes_the_topic_owner_session(self):
         run = self.run_folder()
         data = self.topic(runs=[run], owner={"agent": "claude", "session": "owner"})
         data["tasks"][run.name].update(agent="codex", session="task-main")
         self.write(self.hd.topic_dir(self.w.repo, "old") / "topic.json", data)
         plan = self.plan("--run", run)
-        self.assertEqual({item["id"] for item in plan["sessions"]["keep"]}, {"owner", "task-main"})
+        self.assertEqual({item["id"] for item in plan["sessions"]["keep"]}, {"task-main"})
         self.assertEqual(plan["sessions"]["delete"], [])
+
+    def test_topic_purge_includes_two_owner_sessions_and_run_purge_excludes_them(self):
+        self.topic(archived=None)
+        self.w.set_terminals({
+            "next": {"address": "t2", "status": "idle", "argv": ["claude"]},
+            "last": {"address": "t3", "status": "idle", "argv": ["claude"]},
+        })
+        for terminal, session in (("t2", "owner-first"), ("t3", "owner-second")):
+            self.claude(session)
+            with mock.patch.dict(os.environ, CLAUDE_CODE_SESSION_ID=session):
+                self.invoke("topic", "takeover", "--repo", self.w.repo, "--topic", "old", "--force", terminal=terminal)
+        run = self.run_folder(finished=1)
+        data = self.hd.load_topic(self.w.repo, "old")
+        self.assertEqual([entry["to"]["session"] for entry in data["owner_changes"]], ["owner-first", "owner-second"])
+        data["tasks"]["k1"] = {"run": run.name, "finished_at": 1, "agent": "codex", "session": "task-main"}
+        data["archived"] = 1
+        self.hd.save_topic(self.w.repo, "old", data)
+        plan = self.plan("--topic", "old")
+        sessions = {item["id"] for group in plan["sessions"].values() for item in group}
+        self.assertTrue({"owner-first", "owner-second"}.issubset(sessions))
+        plan = self.plan("--run", run)
+        sessions = {item["id"] for group in plan["sessions"].values() for item in group}
+        self.assertEqual(sessions, {"task-main"})
 
     def test_main_terminal_liveness_keeps_live_and_unknown_but_allows_shell_or_gone(self):
         run = self.run_folder()

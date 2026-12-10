@@ -17,6 +17,8 @@ class Topics(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.w.root)
 
     def command(self, name, *args, code=0, **env):
+        if name not in ("start", "finish", "list", "init"):
+            env.setdefault("HC_TERMINAL_ID", "")
         r = self.w.hd("topic", name, "--repo", str(self.w.repo), *map(str, args), **env)
         self.assertEqual(r.returncode, code, r.stdout + r.stderr)
         return self.w.kv(r)
@@ -52,7 +54,7 @@ class Topics(unittest.TestCase):
             args.extend(["--" + key.replace("_", "-"), value])
         return self.command("request", *args)
 
-    def start(self, topic=None, task=None, run=None, request=None, **extra):
+    def start(self, topic=None, task=None, run=None, request=None, terminal=None, **extra):
         args = ["--run", run or self.w.run_dir]
         if topic:
             args.extend(["--topic", topic, "--task", task])
@@ -60,7 +62,8 @@ class Topics(unittest.TestCase):
             args.extend(["--request", request])
         for key, value in extra.items():
             args.extend(["--" + key.replace("_", "-"), value])
-        return self.command("start", *args)
+        env = {"HC_TERMINAL_ID": terminal} if terminal is not None else {}
+        return self.command("start", *args, **env)
 
     def new_run(self, name):
         run = self.w.repo / ".cc-dispatch" / name
@@ -81,17 +84,12 @@ class Topics(unittest.TestCase):
                          (topic, "中文标题", 1, {}))
         self.assertEqual(self.data(topic, "backlog.json"), {"next_item": 1, "items": []})
 
-    def test_init_uses_current_dispatcher_or_explicit_owner(self):
+    def test_init_keeps_empty_owner_and_rejects_owner_argument(self):
         self.w.patch("parent", cwd=str(self.w.repo))
         current = self.data(self.init(CLAUDE_CODE_SESSION_ID="session-x"))["owner"]
-        self.assertEqual(current, {"terminal": "t1", "agent": "claude", "session": "session-x",
-                                   "space": "s1", "cwd": str(self.w.repo)})
-        self.w.set_terminals({"other": {"address": "t9", "argv": ["codex"], "cwd": "/other cwd",
-                                        "labels": {"herdr.space": "s9"}}})
-        topic = self.command("init", "--title", "Other", "--owner", "t9", HC_TERMINAL_ID="")["TOPIC"]
-        self.assertEqual(self.data(topic)["owner"], {"terminal": "t9", "agent": "codex", "session": None,
-                                                    "space": "s9", "cwd": "/other cwd"})
-        self.assertIn(["get", "t9", "--json"], self.w.hc_state()["calls"])
+        self.assertEqual(current, module().EMPTY_OWNER)
+        self.command("init", "--title", "Other", "--owner", "t9", code=2)
+        self.assertNotIn(["get", "t9", "--json"], self.w.hc_state()["calls"])
 
     def test_topic_commands_list_their_repository_once_for_the_panel(self):
         repos = self.w.root / "repos"
@@ -194,6 +192,7 @@ class Topics(unittest.TestCase):
 
     def test_dispatch_messages_select_owner_agent_or_explicit_agent(self):
         topic = self.init()
+        self.alter(topic, owner={"agent": "claude"})
         task = self.task(topic, kind="research")
         first = self.request(topic, task)
         self.assertEqual(json.loads(first["MESSAGE"]),
@@ -340,6 +339,7 @@ class Topics(unittest.TestCase):
 
     def test_start_with_only_a_topic_adds_a_task_there_and_retry_finds_it(self):
         original = self.start(title="Build")
+        self.command("finish", "--run", self.w.run_dir, "--line", "Built")
         review = self.new_run("review-later")
         args = ("start", "--run", review, "--topic", original["TOPIC"], "--title", "Review the build")
         result = self.command(*args)
@@ -353,18 +353,15 @@ class Topics(unittest.TestCase):
         self.command("start", "--run", self.new_run("test-x"), "--topic", original["TOPIC"],
                      "--parent", review, code=2)
 
-    def test_first_start_in_herdr_claims_a_topic_without_owner(self):
+    def test_starts_in_an_unowned_topic_keep_it_unowned(self):
         topic = self.init("Made outside herdr", HC_TERMINAL_ID="")
         self.assertIsNone(self.data(topic)["owner"]["terminal"])
         self.command("start", "--run", self.w.run_dir, "--topic", topic)
-        self.assertEqual(self.data(topic)["owner"]["terminal"], "t1")
-        before = self.snapshot(topic)
-        result = self.command("start", "--run", self.new_run("dev-next"), "--topic", topic,
-                              HC_TERMINAL_ID="t2", code=3)
-        self.assertEqual(result["FAILURE"], "NOT_OWNER")
-        self.assertEqual(self.snapshot(topic), before)
+        self.assertEqual(self.data(topic)["owner"], module().EMPTY_OWNER)
+        self.command("start", "--run", self.new_run("dev-next"), "--topic", topic, HC_TERMINAL_ID="t2")
+        self.assertEqual(self.data(topic)["owner"], module().EMPTY_OWNER)
 
-    def test_list_shows_this_terminals_open_topics_and_their_tasks(self):
+    def test_list_shows_every_open_topic_and_its_tasks(self):
         mine = self.start(title="Build")
         self.command("finish", "--run", self.w.run_dir, "--line", "built it")
         other = self.init("Someone else's", HC_TERMINAL_ID="w9:9")
@@ -374,7 +371,7 @@ class Topics(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(f"TOPIC {mine['TOPIC']}\tBuild", r.stdout)
         self.assertIn(f"  {mine['TASK']}\tdev\t{self.w.run_dir.name}\tBuild\tbuilt it", r.stdout)
-        self.assertIn(f"TOPIC {other}\tSomeone else's\t可接手", r.stdout)
+        self.assertIn(f"TOPIC {other}\tSomeone else's\n", r.stdout)
         self.assertNotIn(gone, r.stdout)
         self.assertIn("TOPICS=2", r.stdout)
 
@@ -433,7 +430,8 @@ class Topics(unittest.TestCase):
                         raise OSError("interrupted")
                     original(path, value)
 
-                with mock.patch.dict(os.environ, self.w.env()), mock.patch.object(sys, "argv", argv):
+                terminal = "t2" if entry == "fresh" else "t1"
+                with mock.patch.dict(os.environ, self.w.env(HC_TERMINAL_ID=terminal)), mock.patch.object(sys, "argv", argv):
                     with mock.patch.object(hd, "write_json", side_effect=interrupted), \
                             mock.patch.object(hd.store, "write_json", side_effect=interrupted):
                         with self.assertRaisesRegex(OSError, "interrupted"):
@@ -441,7 +439,7 @@ class Topics(unittest.TestCase):
                 self.assertEqual(calls, ["topic.json", "state.json"])
                 self.assertFalse((run / "state.json").exists())
                 found = hd.topic_binding(self.w.repo, run)
-                result = self.command("start", "--run", run, *args)
+                result = self.command("start", "--run", run, *args, HC_TERMINAL_ID=terminal)
                 self.assertEqual((result["TOPIC"], result["TASK"]), found)
                 self.assertEqual(json.loads((run / "state.json").read_text()),
                                  {"topic": found[0], "task": found[1]})
@@ -542,7 +540,7 @@ class Topics(unittest.TestCase):
         rid = self.request(topic, task)["REQUEST"]
         result = self.start(topic, task, request=rid)
         self.assertEqual(result["WORK_REPO"], str(other.resolve()))
-        self.assertNotIn("WORK_REPO", self.start(topic, own, run=self.new_run("dev-own")))
+        self.assertNotIn("WORK_REPO", self.start(topic, own, run=self.new_run("dev-own"), terminal="t2"))
         child = self.start(run=self.new_run("test-child"), parent=self.w.run_dir)
         self.assertEqual(child["WORK_REPO"], str(other.resolve()), "子运行沿用父 Task 的仓库")
         draft = self.task(topic, "draft", work_repo=other)
@@ -771,7 +769,7 @@ class Topics(unittest.TestCase):
                            ("start", ["--run", self.w.run_dir, "--request", "r123456"]),
                            ("task-add", ["--topic", topic, "--title", "T", "--kind", "probe"])):
             with self.subTest(name=name, args=args):
-                r = self.w.hd("topic", name, "--repo", str(self.w.repo), *map(str, args))
+                r = self.w.hd("topic", name, "--repo", str(self.w.repo), *map(str, args), HC_TERMINAL_ID="")
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
                 self.assertIn("error:", r.stderr)
                 self.assertNotIn("FAILURE=", r.stdout)
@@ -792,10 +790,12 @@ class Topics(unittest.TestCase):
         self.command("start", *args, **real)  # the bound run starts again without asking twice
         fix = self.task(topic, "修复", kind="fix")
         rid = self.request(topic, fix)["REQUEST"]
-        self.command("start", "--run", self.new_run("fix-a"), "--topic", topic, "--task", fix, "--request", rid, **real)
+        self.command("start", "--run", self.new_run("fix-a"), "--topic", topic, "--task", fix, "--request", rid,
+                     HC_TERMINAL_ID="t2", **real)
         self.assertNotIn("approved", self.data(topic)["tasks"][fix], "面板请求本身就是批准")
         research = self.task(topic, "调研", kind="research")
-        self.command("start", "--run", self.new_run("research-a"), "--topic", topic, "--task", research, **real)
+        self.command("start", "--run", self.new_run("research-a"), "--topic", topic, "--task", research,
+                     HC_TERMINAL_ID="t3", **real)
         self.command("start", "--run", self.new_run("retro-a"), "--topic", topic, code=3, **real)
         self.command("start", "--run", self.new_run("fix-b"), "--parent", self.w.run_dir, code=3, **real)
         self.command("start", "--run", self.new_run("test-a"), "--parent", self.w.run_dir, **real)

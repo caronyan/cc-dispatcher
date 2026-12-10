@@ -108,6 +108,8 @@ def batch_prompt(batch: Path, data: dict, hd: str) -> str:
         kind = run.name.split("-", 1)[0]
         skill = f"cc-herdr-dispatch-{kind if kind in SKILL_KINDS else 'dev'}"
         skills.append(f"{shlex.quote(str(run))} 加载 {skill}")
+    if data["topics"]:
+        skills.append("cc-herdr-dispatch-topic")
     load = "；".join(skills) if skills else "cc-herdr-dispatch-dev，读 shared/herdr.md"
     material = ("原 agent 写了交接说明 notes.md。"
                 if data["via"] == "agent" else
