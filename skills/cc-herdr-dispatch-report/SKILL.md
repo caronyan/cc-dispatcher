@@ -1,6 +1,6 @@
 ---
 name: cc-herdr-dispatch-report
-description: "herdr 内的汇报：把 Topic 里已有的结论和产出（调研、方案、测试、开发结果）改写给特定读者看，输出本地单页 HTML 或飞书文档，图用手写 SVG 或飞书原生画板；一个写手起草，一个读者挑刺，Claude 定稿。只在 herdr 终端里（HC_TERMINAL_ID 有值），且用户点名用 cc-herdr-dispatch-report、面板投递请求，或主 agent 按 herdr.md「下一步与确认点」开工时调用"
+description: "herdr 内的汇报：把 Topic 里已有的结论和产出（调研、方案、测试、开发结果）改写给特定读者看，输出本地单页 HTML 或飞书文档，图用手写 SVG 或飞书原生画板；一个写手起草，一个读者挑刺，Claude 定稿。只在 herdr 终端里（HC_TERMINAL_ID 有值），且用户点名用 cc-herdr-dispatch-report、负责人或面板派发请求，或父运行按 herdr.md 用 --parent 调用时执行"
 user-invocable: true
 argument-hint: "[汇报给谁、为什么 | 素材路径] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved <用户的批准>]"
 ---
@@ -94,7 +94,7 @@ python3 $HD run --run $RD --call reader --mode read --role reader \
 
 ### 7. 收尾
 
-运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容>" --open "<待补的事，没有就不传>" --line "<格式>汇报《<标题>》：<一句话要点>"`，`--artifact` 带上 `report.html`（或 `report.md` 和 `report-link.md`）与 `outline.md`。最终报告写标题、格式、打开的路径或链接、待补的内容和分享去向。汇报是一条链的终点，不再开下一步。
+运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容>" --open "<待补的事和建议下一步，没有就不传>" --line "<格式>汇报《<标题>》：<一句话要点>"`，`--artifact` 带上 `report.html`（或 `report.md` 和 `report-link.md`）与 `outline.md`。最终报告写标题、格式、打开的路径或链接、待补的内容和分享去向。汇报是一条链的终点，不再开下一步。
 
 ## 守则
 

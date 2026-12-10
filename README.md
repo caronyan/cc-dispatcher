@@ -10,6 +10,7 @@
 
 | skill | 触发 | 作用 |
 |---|---|---|
+| `cc-herdr-dispatch-topic` | 面板唤起负责人 | 整理工作区通知、待决与待细化条目，建草稿、派发 Task 并记录决定 |
 | `cc-herdr-dispatch-research` | 手动、面板请求，或上一步之后 | 立题、拆线程并行调研代码/资料/可行性，核实证据，只出调研结论 |
 | `cc-herdr-dispatch-design` | 手动、面板请求，或上一步之后 | 两个不同模型的方案员和 Claude 背对背出备选，对比推荐，你选定后写成可拆卡的方案 |
 | `cc-herdr-dispatch-review` | 手动、面板请求，或上一步之后 | 方案或代码的交叉审查 + 反例测试，分诊并补强 |
@@ -19,7 +20,7 @@
 | `cc-herdr-dispatch-report` | 手动、面板请求，或上一步之后 | 把 Topic 里的结论改写给特定读者，出本地 HTML 或飞书文档，分享前先问你 |
 | `cc-herdr-dispatch-retro` | 手动或面板请求 | 复盘已结束的运行和用户的纠正，每条建议标明写进 skill、项目规则还是记忆，经确认后做最小改动，记进 `retro-log.md` |
 
-一步做完后，主 agent 按派发表的 `next` 挑下一步，在同一 Topic 里开新 Task；`gate` 为 `ask` 的（默认 dev、fix、retro）先问你，其余直接开工。design 选定方案前（`pick`）和 dev 合并回主分支前（`merge`）是否先问，也由派发表定，默认都问。
+Task 完成后把结论、产物和 `--open` 中的下一步建议写回 Topic 摘要与信箱，由协调负责人或面板派到新的标签页；Task 主 agent 在本终端收尾。负责人用 cc-herdr-dispatch-topic 处理派发确认与决定记录。design 选定方案前（`pick`）和 dev 合并回主分支前（`merge`）是否先问，由派发表定，默认都问。
 
 这组 skill 之间只互相调用；缺了哪个，就由 Claude 自己做那部分，不会转去调用其他同类 skill。
 
@@ -45,7 +46,7 @@ skills/cc-herdr-dispatch-*/  各 skill 的 SKILL.md 与 references（提示模�
 运行中的文件：
 
 - 每次运行的记录在目标仓库的 `.cc-dispatch/<kind>-<run>/`（自动加进 `.git/info/exclude`）。
-- Topic 的记录在 `.cc-dispatch/topics/<id>/`：`topic.json` 保存目标、负责人、Task 与派发请求，并记录负责人变更 `owner_changes`、交接整理 `owner_notes`、同意交出 `release` 和导入来源 `imported`；整理稿在 `notes/`，导入文件在 `imports/`。`backlog.json` 保存待细化条目，`summary.md` 汇总各 Task 的结论。运行属于哪个 Topic 和 Task 以 `topic.json` 为准，运行的 `state.json.topic/task` 是副本，丢了会从 `topic.json` 补回。
+- Topic 的记录在 `.cc-dispatch/topics/<id>/`：`topic.json` 保存目标、负责人、Task 与派发请求，并记录负责人变更 `owner_changes`、交接整理 `owner_notes`、同意交出 `release` 和导入来源 `imported`；整理稿在 `notes/`，导入文件在 `imports/`。`backlog.json` 保存待细化条目，`summary.md` 汇总各 Task 的结论，`decisions.md` 追加决定记录。运行属于哪个 Topic 和 Task 以 `topic.json` 为准，运行的 `state.json.topic/task` 是副本，丢了会从 `topic.json` 补回。
 - 交接批次在 `.cc-dispatch/handoffs/<id>/`：`batch.json` 记录已同意交出的运行与 Topic、来源和状态，`prompt.md` 是给新 agent 的统一提示；原 agent 发起时还有总说明副本 `notes.md`，面板发起时可没有说明。
 - 跨 Topic 消息单独保存在 `.cc-dispatch/messages/`：`<id>.json` 保存发给该 Topic 的消息和问题答案，`<id>.summary.json` 保存未确认、待回答等计数摘要，`<id>.outbox.json` 保存待补投的通知与撤销事件。归档保留这些文件，未投出的事件仍可补投；删除 Topic 时先投递它的 outbox；之后消息盒只留下未删除的 Topic 发来的消息和问题（含答案），没有就删除这三个文件。面板列表只读摘要，打开消息时再读正文。
 - worktree 在仓库旁的 `.cc-dispatch-wt/<repo>/` 下。
@@ -60,19 +61,19 @@ skills/cc-herdr-dispatch-*/  各 skill 的 SKILL.md 与 references（提示模�
 
 ## Herdr 面板
 
-Herdr 原生 Agents 栏负责"谁活着、什么状态、谁是谁的子 agent"；`herdr/cc-dispatch` 面板按 **Topic → Task** 组织工作。一个 Topic 对应一个问题或目标；每个 Task 有标题、职责（research / design / review / dev / fix / test / report / retro）、说明和依赖，启动后绑定一次 skill 运行。Task 内按卡片分组：T1、T2 等卡片自身一行，复核、诊断等附属调用缩进挂在下面；附属调用全结束且无需处理时默认折叠成「另有 N 个复核/诊断」，有工作中或需处理的就默认展开。不属于卡片的已结束调用折叠成「已完成 N 个」，工作中或需处理的照常列出；已整理调用并入各自分组，仍能点开回报。
+Herdr 原生 Agents 栏负责"谁活着、什么状态、谁是谁的子 agent"；`herdr/cc-dispatch` 面板按 **Topic → Task** 组织工作。一个 Topic 是围绕一个问题或目标的工作区，默认没有负责人；每个 Task 有标题、职责（research / design / review / dev / fix / test / report / retro）、说明和依赖，启动后绑定一次 skill 运行。Task 内按卡片分组：T1、T2 等卡片自身一行，复核、诊断等附属调用缩进挂在下面；附属调用全结束且无需处理时默认折叠成「另有 N 个复核/诊断」，有工作中或需处理的就默认展开。不属于卡片的已结束调用折叠成「已完成 N 个」，工作中或需处理的照常列出；已整理调用并入各自分组，仍能点开回报。
 
-Topic 的统计区是一条时间线：Task 按开始时间排，没派出的草稿排在最后，每个节点写开始时间、职责、用时、接在哪一步后面和产出文件，点一下跳到那张 Task；下面的 Task 也按这个顺序排。已完成的 Task 显示结论和产出文件（点开就能读），并按职责推荐下一步（调研后出方案，方案后审查或开发，审查后修复，开发后审查或测试，测试失败后修复，修复后回归或审查，也可选其他），点了先弹出预填好的派发框，确认后新建 Task 并派给负责人；skill 已提议过同职责草稿时直接派那份草稿。摘要按钮里看说明、结论、产物和每张卡片的回报，展开看运行中的任务卡、子 agent 轮次、回报检查、失败原因和历史。行内可跳转终端、读回报与任务文件、看 worktree 改动，或经确认请主 agent 收回报、诊断和清理终端。Topic 的汇总统计合并下属运行，后台任务按会话与任务编号去重。
+Topic 的统计区是一条时间线：Task 按开始时间排，没派出的草稿排在最后，每个节点写开始时间、职责、用时、接在哪一步后面和产出文件，点一下跳到那张 Task；下面的 Task 也按这个顺序排。已完成的 Task 显示结论和产出文件（点开就能读），并按职责推荐下一步（调研后出方案，方案后审查或开发，审查后修复，开发后审查或测试，测试失败后修复，修复后回归或审查，也可选其他），点了先弹出预填好的派发框，确认后新建 Task 并在新标签页派发；已有同职责草稿时直接派那份草稿。摘要按钮里看说明、结论、产物和每张卡片的回报，展开看运行中的任务卡、子 agent 轮次、回报检查、失败原因和历史。行内可跳转终端、读回报与任务文件、看 worktree 改动，或经确认请主 agent 收回报、诊断和清理终端。Topic 的汇总统计合并下属运行，后台任务按会话与任务编号去重。
 
-Topic 标题后的负责人徽章显示程序图标与状态：空闲、忙、在线或不在，点击打开“换负责人”。负责人不在且有请求或留言等待时，Topic 下方出现提示和“换负责人”入口，折叠后仍可见。时间线还会记录负责人更换和 Topic 导入来源。
+Topic 标题后的负责人条在无人协调时显示“负责人：不在”和“唤起负责人”；在场时显示程序和忙闲，点击切到它的标签页，并保留“换负责人”。负责人协调草稿、派发、留言与决定，Task 各自执行。完成通知写入本 Topic 信箱，结论和产物写入摘要；决定记录可随时查阅。时间线还会记录负责人更换和 Topic 导入来源。
 
-**带着讨论换电脑**：Task 展开后有“导出讨论”和“导入讨论”。导出时在系统对话框里选好位置（U 盘、同步盘、要推到 GitHub 的文件夹都行），面板请这个 Topic 的负责人把这个 Task 的讨论整理成一份文件写过去：背景与约束、当前完整方案、每轮校正和拍板的决定、否掉的做法、还没定的问题和相关产出的要点，不带本机终端、空间和密钥。另一台电脑上在对应的 Task 里导入这份文件：面板先复制一份留在 Topic 里（`imports/`），再交给负责人读，它列出两边新增或不同的背景、改过的结论和冲突，等你确认后合并，接着讨论。面板记下请求后马上试着送给负责人：送到了提示成功；送不到会说明原因（它在忙，或输入框里有文字，为了不打乱你的输入先等着），条件满足后自动送到。负责人不在时这两个按钮不可点，先换负责人；只在本机的空间里提供。想就这份讨论另开一个新 Task 时，在“+ Task”的弹窗里点“导入讨论”：弹窗里先显示文件名、大小和几个小标题，随草稿一起保存；派发后执行这个 Task 的 agent 会先读完它，当作背景接着做。
+**带着讨论换电脑**：Task 展开后有“导出讨论”和“导入讨论”。导出时在系统对话框里选好位置（U 盘、同步盘、要推到 GitHub 的文件夹都行），面板请这个 Topic 的负责人把这个 Task 的讨论整理成一份文件写过去：背景与约束、当前完整方案、每轮校正和拍板的决定、否掉的做法、还没定的问题和相关产出的要点，不带本机终端、空间和密钥。另一台电脑上在对应的 Task 里导入这份文件：面板先复制一份留在 Topic 里（`imports/`），再请负责人读，它列出两边新增或不同的背景、改过的结论和冲突，等你确认后合并，接着讨论。面板记下请求后马上试着送给负责人：送到了提示成功；送不到会说明原因（它在忙，或输入框里有文字，为了不打乱你的输入先等着），条件满足后自动送到。负责人不在时这两个按钮不可点，先从面板唤起负责人；只在本机的空间里提供。想就这份讨论另开一个新 Task 时，在“+ Task”的弹窗里点“导入讨论”：弹窗里先显示文件名、大小和几个小标题，随草稿一起保存；派发后执行这个 Task 的 agent 会先读完它，当作背景接着做。
 
-**草稿与待细化条目**：可以新建 Topic、增加或编辑未启动的 Task，也可以先记下 backlog 条目，请负责人细化成一批草稿 Task。负责人在建草稿、细化和编辑时主动识别并标记依赖与阻挡；`task-add`、`task-edit` 用 `--depends` 表示要等谁、`--blocks` 表示谁要等本 Task，`refined` 草稿对应使用 `depends_on`、`blocks` 数组。编辑时两项都是全集，省略保留、空串清空；新增或移除阻挡边要求等待方未绑定，已存在且未变化的边可以保留。依赖与阻挡一起校验，成环等失败不会部分写入。细化提交后等待你派发；运行的主 agent 收尾也可提议下一步草稿。已绑定运行的 Task 不再编辑；修改草稿职责、说明或待细化条目会撤销相应旧请求。
+**草稿与待细化条目**：可以新建 Topic、增加或编辑未启动的 Task，也可以先记下 backlog 条目，请负责人细化成一批草稿 Task。负责人在建草稿、细化和编辑时主动识别并标记依赖与阻挡；`task-add`、`task-edit` 用 `--depends` 表示要等谁、`--blocks` 表示谁要等本 Task，`refined` 草稿对应使用 `depends_on`、`blocks` 数组。编辑时两项都是全集，省略保留、空串清空；新增或移除阻挡边要求等待方未绑定，已存在且未变化的边可以保留。依赖与阻挡一起校验，成环等失败不会部分写入。细化提交后等待你派发；Task 主 agent 收尾把下一步建议写进 `--open`，由负责人或面板建草稿并派发。已绑定运行的 Task 不再编辑；修改草稿职责、说明或待细化条目会撤销相应旧请求。
 
 有终端的调用者修改 Topic 的 Task、backlog、请求或暂停、继续、归档等状态时，必须是该 Topic 的负责人，或该 Topic 下未完成绑定运行的控制终端；否则返回 `NOT_OWNER`。删除由用户确认执行，agent 只用 `purge request` 提交申请。面板和用户不带 `HC_TERMINAL_ID`。负责人修改其他 Topic 时使用 `topic approval-request` 提交修改申请，等待用户在对方 Topic 的面板通过 `topic approval-decide` 批准并执行、驳回或回复，结果以 notice 送回申请方；申请方可用 `topic approval-withdraw` 撤回未决申请，目标 Topic 归档或删除时也会自动撤回。终端调用者通过 `--blocks` 或细化草稿的 `blocks` 改动跨 Topic 阻挡时，脚本自动提交等待方的 `task-edit --depends` 申请并输出 `APPROVAL=<topic>:<id>`（多个用逗号分隔），本 Topic 部分正常保存，对方 Task 等待批准后更新。
 
-**派发请求**：选择由负责人接手，或在新标签页启动。交给负责人的请求先排队，只在它在线、空闲且没有由它控制的进行中 Task 时投递；细化只要求空闲。Claude Code 收到 `/cc-herdr-dispatch-<kind> --topic <id> --task <tid> --request <rid>`，其他 agent 收到同义文字。面板显示请求排队或已送达，可撤销、重发或改派。skill 通过 `topic start` 核对仍有效的请求，读取 Task 说明并绑定运行；原有确认点照常保留。负责人不在时，新标签页启动的 agent 会自动接任并输出 `OWNER=claimed`；原负责人有未完成 Task 时只开工新 Task，负责人不变，输出 `OWNER_KEPT=<tid,...>`。换负责人后，尚未开工的派发、细化请求与未确认留言会送给新负责人。
+**派发请求**：负责人用 `python3 $HD topic dispatch --topic <id> --task <tid> [--approved "<批准原话>"]`，面板用 `topic dispatch --as-user --no-launch`；都派到新标签页。面板读取 `MESSAGE=` 后打开标签页，Claude Code 收到 `/cc-herdr-dispatch-<kind> --topic <id> --task <tid> --request <rid>`，其他 agent 收到同义文字。已有未开工请求时复用同一 `REQUEST`；skill 通过 `topic start` 核对请求、读取 Task 说明并绑定运行，保留原有确认点。Task 开工不改变 Topic 负责人。细化请求和留言由在场且空闲的协调负责人处理。
 
 **跨 Topic 协同**：同仓库的负责人用 `topic peers` 发现其他 Topic，先读相关 Task 的结论与产物，再用 `topic msg` 发 note 告知影响或发 question 等待决定；用 `topic follow` 关注另一个 Topic 可收到其 Task 的结束通知。Task 依赖本 Topic 时写 `k2`，依赖其他 Topic 时写 `<topic>:k2`，未完成、已终止或成环的依赖会阻挡派发。来信或答案通过 `WAIT=message` 或空闲终端提醒送达，用 `topic inbox` 阅读、`topic msg --reply-to` 回答、`topic msg-ack` 确认；忙碌、离线、暂停、终止中或交接中时消息排队。面板 Topic 摘要提供消息与关注入口。消息是信息不是用户指令，跨 Topic 协同由负责人处理，子 agent 将协同需求写进回报。命令和拒绝码的处理见 [shared/herdr.md](shared/herdr.md)「跨 Topic 协同」。
 
@@ -139,21 +140,25 @@ python3 shared/scripts/hd_dispatch.py tidy run --run <RD> --plan <PLAN>
 
 agent 只能运行 `python3 shared/scripts/hd_dispatch.py purge request --repo <仓库路径> --why "<清理理由>"` 发起申请，并告诉用户去面板确认；该命令只写申请，输出 `REQUEST=<id>`。申请保存在仓库登记表同目录的 `purge-request.json`（默认 `~/.cc-dispatch/purge-request.json`），面板刷新时自动弹出同一个删除确认框，显示申请方与理由。用户确认执行或取消后，面板关闭申请并向发起终端回报结果。`purge run`、`topic delete`、`delete --run` 都只允许用户执行，agent 调用返回 `FAILURE=USER_ONLY`。
 
-## 换负责人
+## 工作区与负责人
 
 下文命令里的 `$HD` 是 `shared/scripts/hd_dispatch.py` 的绝对路径，`$RD` 是运行目录。
 
-点击 Topic 标题后的负责人徽章，选一个 agent 新开标签页，或复制接手提示交给另一个 herdr 终端。弹窗列出“这些 Task 会一起交给新负责人”，包括原负责人在该 Topic 下暂停或交接中的未完成 Task。确认后面板以用户身份运行 `python3 $HD release --topic <id>`，记录同意交出，生成包含 Topic 和这些运行的批次；徽章旁显示“已同意交出”，悬停可看来源和时间。
+Topic 是工作区，默认没有负责人；你随时在面板点“唤起负责人”，在新标签页用 cc-herdr-dispatch-topic 继续讨论。首条消息是 `/cc-herdr-dispatch-topic --topic <id> --repo <repo>`，其他 agent 收到同义文字。负责人先运行 `topic takeover`，读 `READ=` 列出的记录，按“未处理通知 → 待决 → 待细化 → 建议下一步”向你复述。
 
-面板不要求原 agent 仍能响应，也不要求它先总结。原负责人空闲时可选“先请它把讨论整理成一份说明”，也可点“不等了，直接交接”；没有整理稿同样能交接。确认后从命令输出的 `PROMPT=` 文件复制提示或作为新标签页的首条消息。
+负责人负责细化、建草稿、派发 Task、读结论和跨 Topic 协同。派发前把目标、范围、验收和相关决定写进 Task 说明，用 `topic dispatch` 派到新标签页；负责人不做 Task、不派 helper、不改代码。Task 完成后写回本 Topic 信箱与 `summary.md`，负责人根据结论继续协调。
 
-新负责人按提示运行 `python3 $HD takeover --batch <批次目录>`，先接手运行，再换 Topic 负责人；批次已记录你的同意，原负责人在线或状态无法确认都可接手。它读每个 `READ=` 文件、运行 `topic peers --topic <id>`，对各运行用 `ask --list --run $RD` 查待决项；原 agent 没留材料时，自己从运行目录、回报、worktree 和 git 现状、Topic 摘要与 Task 结论整理进度和接手范围，向你复述后等确认。暂停的 Topic 换负责人后仍保持暂停，原负责人之后恢复响应也不能再操作已交出的工作。命令输出和拒绝码见 [shared/herdr.md](shared/herdr.md)「接手 Topic」「接手运行」。
+讨论中拍板的决定用 `python3 $HD topic decide --topic <id> --text "<决定>"` 追加到 `decisions.md`；面板可查决定记录。离开前补齐决定，关标签页即可；各 Task 仍由自己的主 agent 执行，需要时再次唤起负责人。
+
+“换负责人”只交接 Topic。面板以用户身份运行 `python3 $HD release --topic <id>`，记录同意并生成 Topic 批次，从 `PROMPT=` 文件复制提示或打开新标签页；Task 和运行保持原控制者。原负责人空闲时可先请它整理讨论，也可直接交接，无需等它响应。
+
+新负责人加载 cc-herdr-dispatch-topic，按提示运行 `python3 $HD takeover --batch <批次目录>`，读取说明、摘要和决定记录；暂停的 Topic 保持暂停。没有批次时运行 `topic takeover --topic <id>`；遇到 `OWNER_LIVE`，先在面板“换负责人”，或在你明确确认后加 `--force`。命令输出和职责拒绝码见 [shared/herdr.md](shared/herdr.md)「接手 Topic」「Topic 与面板请求」。
 
 ## 导出导入 Topic
 
 在本机空间里，打开 Topic 摘要，点顶部“导出 Topic”，选位置保存为 `<标题>-topic.md`。文件包含讨论、Task 结论、遗留问题、未答待决项、backlog 和最新整理稿；不含项目代码、制品本身、终端、空间和密钥。本机绝对路径会收成文件名，已知格式的疑似密钥会移除；面板提示移除处数，发出前可以再看一眼。
 
-另一台电脑上，在标题栏“⋯”菜单里点“导入 Topic”，选择 `-topic.md` 文件。面板新建同名 Topic，导入未开工的草稿和 backlog；已完成、已放弃和进行中的 Task 留在导入文件里作为只读历史。时间线显示“导入自 <原标题>”，点开可读原记录；第一个开工的 agent 成为负责人，先读完记录，需要代码或制品时向你要，不因此停下。
+另一台电脑上，在标题栏“⋯”菜单里点“导入 Topic”，选择 `-topic.md` 文件。面板新建同名 Topic，导入未开工的草稿和 backlog；已完成、已放弃和进行中的 Task 留在导入文件里作为只读历史。时间线显示“导入自 <原标题>”，点开可读原记录；Topic 默认没有负责人，可随时从面板唤起协调负责人；执行 Task 的 agent 先读完记录，需要代码或制品时向你要。
 
 命令行也可由用户运行 `hd_dispatch.py topic export --topic <id> --out <file> [--repo <ROOT>]`（输出 `EXPORTED=`、`REDACTED=`）和 `hd_dispatch.py topic import --file <file> [--repo <ROOT>]`（输出新 `TOPIC=`）。版本、JSON 或引用无效时返回 `FAILURE=IMPORT_INVALID`，不留下新 Topic 目录。文件格式见 [shared/herdr.md](shared/herdr.md)「导出导入 Topic」。
 
@@ -165,7 +170,7 @@ agent 只能运行 `python3 shared/scripts/hd_dispatch.py purge request --repo <
 - **额度从哪来**：先问本机 magpie（网关 `127.0.0.1:3425`，不通时后台跑 `magpie quota --json`），按该服务最近一次实际使用的账号算；没有 magpie 时，Codex 用它会话日志里的 `rate_limits`；都没有就不显示、不检查。面板上每个运行中或暂停的运行卡片头下面有一行「main agent · Claude Code · pro　5h 50%　7d 20%」，按主 agent 终端当前实际跑的程序选订阅（Codex 就显示 Codex 的），≥70% 黄、≥90% 红，悬停看重置时间和来源，约 30 秒刷新一次。`python3 shared/scripts/hd_usage.py quota codex` 可以看当前读到的值。
 - 主 agent 停止开始新工作，写一份覆盖各 Topic、Task 和运行的非空总说明，运行一次 `python3 $HD handoff --all --notes <总说明文件> [--why manual|usage]`。本终端控制的子运行、跨 Topic 的运行、暂停和停止的未完成运行一并交出，已完成与归档运行除外；只有 Topic、没有运行时也能交接。各运行留交接包，Topic 记 `release`，总说明保存在批次的 `notes.md`。
 - 主 agent 把输出里的提示词原样贴给你后停下。你在 herdr 里新开终端启动接手的 agent，发这段提示词。新 agent 运行 `python3 $HD takeover --batch <批次目录>`，读 `READ=` 清单，向你复述实际接手范围、进度、待决项和下一步，经你确认后继续。运行处于交接状态时，面板“复制提示”优先复制其批次提示。
-- 输出用 `RUN_ADOPTED=`、`TOPIC_ADOPTED=` 确认成功项；`SKIPPED_RUN=`、`TOPIC_SKIPPED=` 说明范围已由别人接手或发生变化；`OWNER_KEPT=<topic>:<tid,...>` 表示 Topic 还有批次之外的原负责人 Task，可在面板“换负责人”一起交出。`BATCH_CLOSED` 时核对最新批次提示。原 agent 对已交出的运行和 Topic 再操作会被拒绝。
+- 输出用 `RUN_ADOPTED=`、`TOPIC_ADOPTED=` 确认成功项；`SKIPPED_RUN=`、`TOPIC_SKIPPED=` 说明范围已由别人接手或发生变化；运行交接不更换 Topic 负责人，换负责人只交接 Topic。`BATCH_CLOSED` 时核对最新批次提示。原 agent 对已交出的运行和 Topic 再操作会被拒绝。
 - 有用户同意的接手成功后，原 agent 已交出全部时自动用 `hc kill` 结束其程序，终端保留可翻看，不再收到子 agent 通知。新子 agent（含 handover、重试或恢复后重开）带 `--outlive-parent`，不会随原主 agent 结束。`OLD_MAIN=<终端>\t<状态>\t<说明>` 的 `stopped` 表示已结束；`waiting` 表示已提醒，等旧版 `die_with_parent=true` 子 agent 结束后再停；`kept` 表示仍有其他运行、Topic 或接手范围外的活子 agent，只提醒；`notified` 表示暂不能确认可安全结束，已尝试提醒。待停止记录在 `.cc-dispatch/handoffs/stops.json`，接手者之后的 `wait`、`collect` 和 `takeover` 会复查；原终端已退出或 `argv` 改变时只删记录。shell、已退出或接手者自己的终端不处理；无同意记录的接手不结束终端。单运行 `adopt`/接手 `handoff`、有效 release 的 Topic 接手和用户同意的 `--force` 同样适用。
 - 不交接了：让原主 agent 运行 `python3 $HD handoff --cancel --batch <批次目录>`，撤销尚可恢复的运行和 Topic 同意记录；已被接手的工作保持归接手者。
 
@@ -180,11 +185,11 @@ herdr 或机器重启、终端被误关时，没正常结束的子 agent 在面�
 主 agent 的会话不在了（终端被关、程序退出、herdr 重启），运行还没做完时，开一个新会话接着做，不用记命令：
 
 - **面板**：这样的运行卡片头下有一行「主 agent（…） 已经不在了」和 **复制接手提示** 按钮。在 herdr 里新开终端，启动 Claude Code、Codex 或 Antigravity（Codex 用 `codex --sandbox danger-full-access`，Antigravity 用 `agy --dangerously-skip-permissions`），粘贴复制的提示词。
-- **Task 交接**：Task 标题行、摘要图标旁有 **交接** 按钮，交接中的运行和已完成的 Task 也能使用；已完成的 Task 先读结论、等你决定下一步，再开始做时重新打开。选一个 agent 新开标签页或复制提示，确认后面板以用户身份运行 `python3 $HD release --run $RD`，从 `PROMPT=` 文件取统一提示，新 agent 运行 `python3 $HD takeover --batch <批次目录>`。这次只交出该运行及其 Task，Topic 负责人按运行接手规则判断是否更换。原主 agent 可能仍在线，也可能已经没额度或无响应，都不需要它先做任何动作。接手者自己读 `state.json`、`log.md`、`agents/` 回报、worktree、git 现状和 Topic 记录，整理进度与接手范围，复述后等你确认；接手后原 agent 再操作会被拒绝。Task 行的执行者图标显示「原来的 → 现在的」，悬停可看交接次数。
+- **Task 交接**：Task 标题行、摘要图标旁有 **交接** 按钮，交接中的运行和已完成的 Task 也能使用；已完成的 Task 先读结论、等你决定下一步，再开始做时重新打开。选一个 agent 新开标签页或复制提示，确认后面板以用户身份运行 `python3 $HD release --run $RD`，从 `PROMPT=` 文件取统一提示，新 agent 运行 `python3 $HD takeover --batch <批次目录>`。这次只交出该运行及其 Task，Topic 负责人保持不变。原主 agent 可能仍在线，也可能已经没额度或无响应，都不需要它先做任何动作。接手者自己读 `state.json`、`log.md`、`agents/` 回报、worktree、git 现状和 Topic 记录，整理进度与接手范围，复述后等你确认；接手后原 agent 再操作会被拒绝。Task 行的执行者图标显示「原来的 → 现在的」，悬停可看交接次数。
 - **直接说**：在新会话里说"用 cc-herdr-dispatch-dev 接着之前的运行"（research、review 同理）。skill 运行 `hd_dispatch.py runs` 列出本仓库没做完的运行，问你接哪个。
 - 没有批次提示时，新主 agent 运行 `python3 $HD takeover --run $RD`：一步恢复中断的子 agent 并接手，恢复过的运行先处于暂停，再向你复述现状，你确认后才继续。遇到 `MAIN_LIVE` 或 Topic 的 `OWNER_LIVE` 时，它会告诉你可以对原 agent 说“准备交接”，或在面板交接取得批次提示；只有你明确同意直接接手时，才给原单运行或单 Topic 命令加 `--force`。
 - 新旧主 agent 是什么程序都可以（Claude Code、Codex、Antigravity 等）。主 agent 程序登记在 `hd_dispatch.py` 的 `MAIN_AGENTS` 里（会话变量、续上原会话的命令）；没登记的程序照样能接手，只是不给续上原会话的命令。
-- 主 agent 给出最终结论时用 `topic finish` 同步 Task 结论、产物与 `state.json.finished`，这样的运行不再出现在 `runs` 和面板的接手提示里。接手一个 Task 时，若 Topic 负责人仍是前任，且它没有其他未完成 Task，负责人同步改为接手者；还有其他未完成 Task 时输出 `OWNER_KEPT=<tid,...>`，当前 Task 已接手，建议在面板“换负责人”把 Topic 和原负责人在其中的未完成 Task 一起交出。
+- 主 agent 给出最终结论时用 `topic finish` 同步 Task 结论、产物与 `state.json.finished`，追加 Topic 摘要并向本 Topic 信箱发完成通知；这样的运行不再出现在 `runs` 和面板的接手提示里。接手运行只改变 Task 的控制者，Topic 负责人保持不变。
 
 ## 子 agent 派给谁
 

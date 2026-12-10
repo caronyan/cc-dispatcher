@@ -31,7 +31,7 @@ agents/            hd_dispatch.py 的调用记录（调用名 review）
 
 按 shared/herdr.md 运行 `probe`。
 
-建好 `$RD`，在 git 仓库内时把 `.cc-dispatch/` 写进 `$ROOT/.git/info/exclude`。随后运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent`、`--approved` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；选中“可接手”的 Topic 时，先按「接手 Topic」运行 `topic takeover`；没有 `--task` 时加 `--title "<本次问题>"`。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TASK_TAKEN` 或 `KIND_MISMATCH` 就停下告诉用户，不继续启动；其余拒绝及绑定输出的 `OWNER_KEPT` 按 shared/herdr.md「Topic 与面板请求」处理。输出 `WORK_REPO=` 时按 shared/herdr.md「在别的仓库干活」在那个仓库里做代码工作；Task 有依赖时按「带上上游产出」运行 `topic inputs`。带 `--task` 时将输出的 `DETAIL` 按 JSON 解码作为复盘范围与参数的输入，原有用户确认点照常保留。
+建好 `$RD`，在 git 仓库内时把 `.cc-dispatch/` 写进 `$ROOT/.git/info/exclude`。随后运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent`、`--approved` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；没有 `--task` 时加 `--title "<本次问题>"`。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TASK_TAKEN` 或 `KIND_MISMATCH` 就停下告诉用户，不继续启动；其余拒绝按 shared/herdr.md「Topic 与面板请求」处理。输出 `WORK_REPO=` 时按 shared/herdr.md「在别的仓库干活」在那个仓库里做代码工作；Task 有依赖时按「带上上游产出」运行 `topic inputs`。带 `--task` 时将输出的 `DETAIL` 按 JSON 解码作为复盘范围与参数的输入，原有用户确认点照常保留。
 
 ### 1. 生成材料
 
@@ -100,7 +100,7 @@ python3 $HD run --run $RD --call review --mode read --role reviewer \
    下次复盘的复盘员会读它，避免重复提已被拒绝的条目。
 2. `python3 $RETRO mark --root "$ROOT" --retro $RD --run <运行名> ...` 把这批运行记为已复盘（一条都没采纳也要记）。
 3. `python3 $HD cleanup --run $RD`。
-4. 运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留和待决的事，没有就不传>" --line "<复盘数量与采纳改动的一句结论>" --artifact "$RD/proposals.md"`；下一步按 shared/herdr.md「下一步与确认点」从 `NEXT=` 里挑。
+4. 运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留、待决和建议下一步，没有就不传>" --line "<复盘数量与采纳改动的一句结论>" --artifact "$RD/proposals.md"`；下一步只作建议，在收尾前写进 `--open`，由负责人或面板派到新标签页。
 5. 输出报告：
 
 ```

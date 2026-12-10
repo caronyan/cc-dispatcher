@@ -1,6 +1,6 @@
 ---
 name: cc-herdr-dispatch-research
-description: "herdr 内的调研：Claude 立题、核实、综合，子 agent（按派发表选派，不可用时自动换替补）并行调研代码、资料和可行性。只回答事实是什么、哪些做法可行，不出方案；出方案交给 cc-herdr-dispatch-design。只在 herdr 终端里（HC_TERMINAL_ID 有值），且用户点名用 cc-herdr-dispatch-research、面板投递请求，或主 agent 按 herdr.md「下一步与确认点」开工时调用"
+description: "herdr 内的调研：Claude 立题、核实、综合，子 agent（按派发表选派，不可用时自动换替补）并行调研代码、资料和可行性。只回答事实是什么、哪些做法可行，不出方案；出方案交给 cc-herdr-dispatch-design。只在 herdr 终端里（HC_TERMINAL_ID 有值），且用户点名用 cc-herdr-dispatch-research、负责人或面板派发请求，或父运行按 herdr.md 用 --parent 调用时执行"
 user-invocable: true
 argument-hint: "[调研问题 | 相关文件路径] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved <用户的批准>]"
 ---
@@ -13,7 +13,7 @@ argument-hint: "[调研问题 | 相关文件路径] [--topic <id> --task <tid> [
 
 ## 只查事实
 
-要一个答案："X 是怎么工作的""为什么会出现 Y""A 和 B 各有什么限制""这个库能不能满足 Z"。交付 `research.md`：事实、证据和哪些做法可行。选型问题可以给出推荐，但不写实施方案；要"怎么做 X""出个方案"的，调研完由下一步的 cc-herdr-dispatch-design 出方案（见第 4 步），需求已经清楚、不用调研的直接交给它。
+要一个答案："X 是怎么工作的""为什么会出现 Y""A 和 B 各有什么限制""这个库能不能满足 Z"。交付 `research.md`：事实、证据和哪些做法可行。选型问题可以给出推荐，但不写实施方案；要"怎么做 X""出个方案"的，建议下一步用 cc-herdr-dispatch-design（见第 4 步）；需求已经清楚、不用调研时，把出方案的建议写进 `--open` 或留言，由负责人或面板派发。
 
 ## 运行状态
 
@@ -36,7 +36,7 @@ agents/            hd_dispatch.py 的调用记录，调用名即线程 id（code
 
 如果 $ARGUMENTS 指向一个已有的 `.cc-dispatch/research-*` 目录，或用户要你续上、接手之前没做完或中断的运行（"接着上次的""续上""接手"，没给路径也算），这是续跑：先按 shared/herdr.md 的"接手运行"找到运行（没给路径时 `runs` 列出来问用户）并 `takeover`，向用户复述现状、等确认；再按 [references/codex-failures.md](references/codex-failures.md) 的"续跑与恢复"处理。
 
-建好 `$RD` 并按上文排除 `.cc-dispatch/` 后，运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent`、`--approved` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；选中“可接手”的 Topic 时，先按「接手 Topic」运行 `topic takeover`；没有 `--task` 时加 `--title "<本次问题>"`。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TASK_TAKEN` 或 `KIND_MISMATCH` 就停下告诉用户，不继续启动；其余拒绝及绑定输出的 `OWNER_KEPT` 按 shared/herdr.md「Topic 与面板请求」处理。输出 `WORK_REPO=` 时按 shared/herdr.md「在别的仓库干活」在那个仓库里做代码工作；Task 有依赖时按「带上上游产出」运行 `topic inputs`。带 `--task` 时将输出的 `DETAIL` 按 JSON 解码作为立题输入，原有范围核对和用户确认照常进行。
+建好 `$RD` 并按上文排除 `.cc-dispatch/` 后，运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent`、`--approved` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；没有 `--task` 时加 `--title "<本次问题>"`。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TASK_TAKEN` 或 `KIND_MISMATCH` 就停下告诉用户，不继续启动；其余拒绝按 shared/herdr.md「Topic 与面板请求」处理。输出 `WORK_REPO=` 时按 shared/herdr.md「在别的仓库干活」在那个仓库里做代码工作；Task 有依赖时按「带上上游产出」运行 `topic inputs`。带 `--task` 时将输出的 `DETAIL` 按 JSON 解码作为立题输入，原有范围核对和用户确认照常进行。
 
 ### 1. 立题
 
@@ -138,7 +138,7 @@ python3 $HD run --run $RD --call <线程> --mode read --role investigator \
 ### 4. 收尾
 
 1. `python3 $HD cleanup --run $RD` 结束剩余的子 agent，删除 spike worktree（如有），保留 `.cc-dispatch/research-$RUN/` 作为记录。
-2. 写好 `research.md`，运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留和待决的事，没有就不传>" --line "<一句调研结论或推荐>" --artifact "$RD/research.md"`。
+2. 写好 `research.md`，按下方「下一步」整理建议，运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留、待决和建议下一步，没有就不传>" --line "<一句调研结论或推荐>" --artifact "$RD/research.md"`。
 3. 输出最终报告：
 
 ```
@@ -154,9 +154,9 @@ python3 $HD run --run $RD --call <线程> --mode read --role investigator \
 记录目录：.cc-dispatch/research-$RUN/
 ```
 
-4. **下一步**：按 shared/herdr.md「下一步与确认点」，从 `topic finish` 的 `NEXT=` 里挑：有要实现的东西时，开一个 design Task 出方案，它经 `topic inputs` 拿到本次的 `research.md`；要向别人同步结论时开 report Task；纯事实问题、没有要做的事时不开。
+4. **下一步**：有要实现的东西时建议 design 出方案，要向别人同步结论时建议 report，纯事实问题没有后续时不提议。建议在收尾前写进 `--open`，注明对象、验收要求和本次 `research.md`；由负责人或面板派到新标签页，本终端不开新 Task。
 
-带 `--parent` 被调用时不做这一步，把建议的下一步写进最终报告，控制回到调用方。
+带 `--parent` 被调用时，把建议同时写进 `--open` 和最终报告，控制回到调用方。
 
 如果有阶段因 Codex 不可用而降级，在一句话结论后面加一行：`⚠️ 降级：<阶段> 由 Claude 子 agent 代替 Codex 完成，与主编属同一系列模型，视角可能重合；建议额度恢复后重跑 /cc-herdr-dispatch-research .cc-dispatch/research-$RUN`。
 

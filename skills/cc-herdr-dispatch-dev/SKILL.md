@@ -1,6 +1,6 @@
 ---
 name: cc-herdr-dispatch-dev
-description: "herdr 内的重型协作编码：Claude 定契约、拆任务卡、验收、合并，Codex 子 agent 在独立 worktree 中并行实现。只在 herdr 终端里（HC_TERMINAL_ID 有值），且用户点名用 cc-herdr-dispatch-dev，或 cc-herdr-dispatch-review 收尾时用户确认交给它时调用。普通需求、小改动和 bug 修复不要调用"
+description: "herdr 内的重型协作编码：Claude 定契约、拆任务卡、验收、合并，Codex 子 agent 在独立 worktree 中并行实现。只在 herdr 终端里（HC_TERMINAL_ID 有值），且用户点名用 cc-herdr-dispatch-dev、负责人或面板派发，或 cc-herdr-dispatch-review 用 --parent 经用户确认调用时执行。普通需求、小改动和 bug 修复不要调用"
 user-invocable: true
 argument-hint: "[方案文件路径或需求描述] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved <用户的批准>] [--checkpoints on|off]"
 ---
@@ -43,7 +43,7 @@ Worktree 放在仓库**外面**，避免被主仓库的测试和构建扫到：`
 
 1. 按 shared/herdr.md 运行 `probe`，确认 Codex 可用。
 2. 确认在 git 仓库内（`git rev-parse --show-toplevel` → `$REPO`）。如果工作区不干净，告诉用户未提交的改动不会进入 worktree，问他们是先提交/stash 还是照常继续。
-3. 建运行目录，并把 `.cc-dispatch/` 写进 `$REPO/.git/info/exclude`（不改用户的 `.gitignore`）。随后运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent`、`--approved` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；选中“可接手”的 Topic 时，先按「接手 Topic」运行 `topic takeover`；没有 `--task` 时加 `--title "<本次问题>"`。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TASK_TAKEN` 或 `KIND_MISMATCH` 就停下告诉用户，不继续启动；其余拒绝及绑定输出的 `OWNER_KEPT` 按 shared/herdr.md「Topic 与面板请求」处理。输出 `WORK_REPO=` 时按 shared/herdr.md「在别的仓库干活」在那个仓库里做代码工作；Task 有依赖时按「带上上游产出」运行 `topic inputs`。带 `--task` 时将输出的 `DETAIL` 按 JSON 解码作为本次需求。
+3. 建运行目录，并把 `.cc-dispatch/` 写进 `$REPO/.git/info/exclude`（不改用户的 `.gitignore`）。随后运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent`、`--approved` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；没有 `--task` 时加 `--title "<本次问题>"`。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TASK_TAKEN` 或 `KIND_MISMATCH` 就停下告诉用户，不继续启动；其余拒绝按 shared/herdr.md「Topic 与面板请求」处理。输出 `WORK_REPO=` 时按 shared/herdr.md「在别的仓库干活」在那个仓库里做代码工作；Task 有依赖时按「带上上游产出」运行 `topic inputs`。带 `--task` 时将输出的 `DETAIL` 按 JSON 解码作为本次需求。
 4. 记下 `base_branch`、`base_sha`，建集成分支并检出到它自己的 worktree，所有合并和全量测试都在这里做：
    ```bash
    git -C "$REPO" worktree add -b cc/$RUN/integration "$WT_ROOT/integration" $base_sha
@@ -71,7 +71,7 @@ Worktree 放在仓库**外面**，避免被主仓库的测试和构建扫到：`
 - 每张卡是子 agent 一轮能完成的量，通常只动少数几个文件，并能用一条测试命令验收。
 - 同一波次的两张卡**不改同一个文件**。共享文件（路由表、注册表、依赖清单）的改动交给一张专门的卡，或者留给你在合并时完成。
 - 在小活范围内的胶水代码（一个文件、约 20 行以内）标记为 `owner: claude`，由你自己写。超出这个量的都派发，哪怕要多开一张卡；共享文件的改动也一样，超过小活就单独成卡。
-- 卡片总数超过约 15 张时，向用户提议按子目标或阶段拆成同一 Topic 下的新 Task。用户同意后，用 `python3 $HD topic task-add --topic <当前 Topic> --title "<子目标>" --kind dev --detail "<范围、契约与验收要求>"` 建草稿，按 shared/herdr.md 标记 Task 的依赖与阻挡；当前 Task 只保留本阶段的卡片，其余范围写进对应草稿，等用户派发。
+- 卡片总数超过约 15 张时，向用户提议按子目标或阶段拆分。用户同意后，当前 Task 只保留本阶段的卡片；其余子目标的范围、契约、验收和依赖写进 `--open` 或给负责人留言，由负责人或面板建草稿、派到新标签页。
 
 完成标准：本 Task 的每个方案目标都至少落在一张卡上，每张卡都有允许改动的范围和验收命令；拆出的后续范围均有草稿 Task 承接。
 
@@ -150,9 +150,9 @@ python3 $HD card merged --run $RD --card T<n>
 
 ### 6. 清理与报告
 
-`python3 $HD cleanup --run $RD` 只关闭剩余的子 agent 终端；已交合格回报的只读调用通常已自动关终端。每张卡合入后都应已运行 `card merged --run $RD --card T<n>`。把最终结论写进 `log.md`，运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留和待决的事，没有就不传>" --line "<实现、合并与测试的一句结论>" --artifact "$RD/log.md"`，使运行完成收尾。然后按 shared/herdr.md 先 `python3 $HD tidy plan --run $RD` 查看，再用输出的计划执行 `python3 $HD tidy run --run $RD --plan <PLAN>`，整理剩余的已合并卡片及其附属调用、已结束的只读调用和其他已符合资格的写代码调用。agent 只能整理自己控制的运行；未合并、已搁置、还在工作、已中断和等移交的调用仍保留。
+`python3 $HD cleanup --run $RD` 只关闭剩余的子 agent 终端；已交合格回报的只读调用通常已自动关终端。每张卡合入后都应已运行 `card merged --run $RD --card T<n>`。把最终结论写进 `log.md`，运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留、待决和建议下一步，没有就不传>" --line "<实现、合并与测试的一句结论>" --artifact "$RD/log.md"`，使运行完成收尾。然后按 shared/herdr.md 先 `python3 $HD tidy plan --run $RD` 查看，再用输出的计划执行 `python3 $HD tidy run --run $RD --plan <PLAN>`，整理剩余的已合并卡片及其附属调用、已结束的只读调用和其他已符合资格的写代码调用。agent 只能整理自己控制的运行；未合并、已搁置、还在工作、已中断和等移交的调用仍保留。
 
-整理保留原生会话，以及 `.cc-dispatch/$RUN/` 内的各轮回报、任务、事件与交接记录；会话到删除整个 Topic 或运行时才删除。失败项按输出处理，重新预览后重试。集成 worktree 与集成分支不在整理范围内，集成 worktree 先问用户是否保留，再删除不保留的 worktree 和已合并的剩余 `cc/$RUN/*` 分支（卡片分支是 squash 合入的，用 `git branch -D` 删除）；搁置卡片的 worktree 和分支仍先问用户是否保留。下一步按 shared/herdr.md「下一步与确认点」从 `NEXT=` 里挑。然后输出：
+整理保留原生会话，以及 `.cc-dispatch/$RUN/` 内的各轮回报、任务、事件与交接记录；会话到删除整个 Topic 或运行时才删除。失败项按输出处理，重新预览后重试。集成 worktree 与集成分支不在整理范围内，集成 worktree 先问用户是否保留，再删除不保留的 worktree 和已合并的剩余 `cc/$RUN/*` 分支（卡片分支是 squash 合入的，用 `git branch -D` 删除）；搁置卡片的 worktree 和分支仍先问用户是否保留。下一步只作建议，在收尾前写进 `--open`，由负责人或面板派到新标签页。然后输出：
 
 ```
 ## cc-herdr-dispatch-dev 完成：<方案标题>
@@ -168,11 +168,11 @@ python3 $HD card merged --run $RD --card T<n>
 记录目录：.cc-dispatch/$RUN/
 ```
 
-合并后要审查、补测试或汇报的，按 shared/herdr.md「下一步与确认点」从 `NEXT=` 里挑，开同一 Topic 的新 Task；合并前已经审查过的不再开审查。
+合并后仍需要审查、补测试或汇报时，在收尾前把建议及范围写进 `--open`，由负责人或面板派到新标签页；合并前已经审查过的内容不重复建议审查。
 
 ## 被其他 skill 调用时
 
-参数带 `--parent` 时（目前只有 cc-herdr-dispatch-review 收尾、经用户确认后调用），主流程不变，只有以下几处不同：
+参数带 `--parent` 时（cc-herdr-dispatch-review 在自己的 Task 内经用户确认后调用），主流程不变，只有以下几处不同：
 
 - **第 0 步**：调用方的工作区里通常留着它的未提交改动（例如审查后的补强），这些就是本次运行的起点，不问用户要不要先提交。base 取工作区快照（含未跟踪的新文件，不动工作区和暂存区）：`base_sha=$(python3 $HD snapshot --dir "$REPO" | sed -n 's/^SNAP=//p')`。
   `base_branch` 只记录调用方所在的分支，后面不往上合并。

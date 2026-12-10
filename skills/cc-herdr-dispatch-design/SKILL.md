@@ -1,6 +1,6 @@
 ---
 name: cc-herdr-dispatch-design
-description: "herdr 内的出方案：以调研结论为输入，两个不同模型的方案员和 Claude 背对背各出备选，对比后推荐，由用户在面板或对话里选定，再写成 dev 能直接拆卡的方案（模块边界、接口、改哪些文件、验收标准）。只在 herdr 终端里（HC_TERMINAL_ID 有值），且用户点名用 cc-herdr-dispatch-design、面板投递请求，或主 agent 按 herdr.md「下一步与确认点」开工时调用"
+description: "herdr 内的出方案：以调研结论为输入，两个不同模型的方案员和 Claude 背对背各出备选，对比后推荐，由用户在面板或对话里选定，再写成 dev 能直接拆卡的方案（模块边界、接口、改哪些文件、验收标准）。只在 herdr 终端里（HC_TERMINAL_ID 有值），且用户点名用 cc-herdr-dispatch-design、负责人或面板派发请求，或父运行按 herdr.md 用 --parent 调用时执行"
 user-invocable: true
 argument-hint: "[要出方案的需求 | 调研结论路径] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved <用户的批准>]"
 ---
@@ -35,7 +35,7 @@ agents/            hd_dispatch.py 的调用记录（options-a、options-b，需�
 
 写 `brief.md`：目标（可观察的结果）、约束（必须兼容的、不能动的、时间和成本）、非目标、相关模块（写到路径）、上游结论。上游调研已经回答的不再查；它列为"未解决"的，判断会不会左右方案：会的话按 shared/herdr.md「待决项」问用户，或写成方案的前提。
 
-没有上游调研、需求小而清楚时，按 [shared/survey.md](shared/survey.md) 派一次摸底（`<用途>` 写"出实施方案"），摸底结论就是输入。要查清的事实多、超出一次摸底的，停下按 shared/herdr.md「下一步与确认点」先开一个 research Task。
+没有上游调研、需求小而清楚时，按 [shared/survey.md](shared/survey.md) 派一次摸底（`<用途>` 写"出实施方案"），摸底结论就是输入。要查清的事实多、超出一次摸底时，写清事实缺口和 research 建议，记进 `--open` 或给负责人留言，由负责人或面板派到新标签页；本次方案列明尚缺的前提。
 
 ### 2. 评估标准
 
@@ -92,7 +92,7 @@ python3 $HD run --run $RD --call options-b --mode read --role planner-alt \
 ### 6. 收尾
 
 1. `python3 $HD cleanup --run $RD` 结束剩余的子 agent。
-2. 运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留和待决的事，没有就不传>" --line "采用 <方案名>：<一句话要点>" --artifact "$RD/plan.md" --artifact "$RD/brief.md" --artifact "$RD/criteria.md"`。下游的 review、dev、report 经 `topic inputs` 直接读这几份文件。
+2. 运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留、待决和建议下一步，没有就不传>" --line "采用 <方案名>：<一句话要点>" --artifact "$RD/plan.md" --artifact "$RD/brief.md" --artifact "$RD/criteria.md"`。下游的 review、dev、report 经 `topic inputs` 直接读这几份文件。
 3. 输出最终报告：
 
 ```
@@ -109,7 +109,7 @@ python3 $HD run --run $RD --call options-b --mode read --role planner-alt \
 记录目录：.cc-dispatch/design-$RUN/
 ```
 
-4. **下一步**：按 shared/herdr.md「下一步与确认点」从 `NEXT=` 里挑：改动面大或有风险的先开 review Task 审方案；要和团队分享的开 report Task；方案已经清楚的开 dev Task（dev 要先问用户）。带 `--parent` 被调用时不做这一步，把建议写进报告，控制回到调用方。
+4. **下一步**：改动面大或有风险时建议 review 审方案，要和团队分享时建议 report，方案清楚时建议 dev。收尾前把对象、范围、验收和相关方案路径写进 `--open`，由负责人或面板派到新标签页，本终端不开新 Task。带 `--parent` 被调用时，把建议同时写进报告，控制回到调用方。
 
 ## 守则
 
