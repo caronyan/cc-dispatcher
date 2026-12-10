@@ -96,6 +96,23 @@ def problems(t: Any) -> list[str]:
     return out
 
 
+def dumps(t: Any) -> str:
+    """The table as the file keeps it: two-space indent, with each role and each next step on one line."""
+    def put(v: Any, depth: int, inline: bool) -> str:
+        if isinstance(v, dict) and v and not (inline and all(not isinstance(x, (dict, list)) for x in v.values())):
+            pad = "  " * (depth + 1)
+            items = [f"{pad}{json.dumps(k, ensure_ascii=False)}: {put(x, depth + 1, depth + 1 >= 3)}" for k, x in v.items()]
+            return "{\n" + ",\n".join(items) + "\n" + "  " * depth + "}"
+        if isinstance(v, list) and v:
+            pad = "  " * (depth + 1)
+            return "[\n" + ",\n".join(pad + put(x, depth + 1, True) for x in v) + "\n" + "  " * depth + "]"
+        if isinstance(v, dict):
+            return "{" + ", ".join(f"{json.dumps(k, ensure_ascii=False)}: {json.dumps(x, ensure_ascii=False)}"
+                                   for k, x in v.items()) + "}" if v else "{}"
+        return json.dumps(v, ensure_ascii=False)
+    return put(t, 0, False) + "\n"
+
+
 def load() -> dict[str, Any]:
     p = path()
     try:

@@ -53,6 +53,46 @@ class Table(unittest.TestCase):
             cfg.route("dev", "nobody", table)
 
 
+class TableFile(unittest.TestCase):
+    """The panel's model editor reads and saves the table with `hd_dispatch.py table`."""
+
+    def setUp(self):
+        import os, subprocess, tempfile
+        self.dir = Path(tempfile.mkdtemp())
+        self.path = self.dir / "dispatch.json"
+        self.path.write_text((ROOT / "config" / "dispatch.json").read_text())
+        env = dict(os.environ, CC_HD_TABLE=str(self.path))
+        self.hd = lambda *args: subprocess.run([sys.executable, str(ROOT / "shared" / "scripts" / "hd_dispatch.py"),
+                                                "table", *args], capture_output=True, text=True, env=env)
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.dir)
+
+    def test_saving_keeps_the_files_layout_so_an_unchanged_table_writes_the_same_bytes(self):
+        text = (ROOT / "config" / "dispatch.json").read_text()
+        self.assertEqual(cfg.dumps(json.loads(text)), text)
+
+    def test_a_save_is_checked_against_the_version_read_and_the_tables_rules(self):
+        read = json.loads(self.hd().stdout)
+        self.assertEqual(read["problems"], [])
+        table = read["table"]
+        table["agents"]["codex"]["model"] = "gpt-next"
+        table["tasks"]["dev"]["roles"]["implementer"]["effort"] = "high"
+        broken = json.loads(json.dumps(table))
+        broken["agents"]["agy"]["effort"] = "huge"
+        bad = self.hd("--save", json.dumps(broken), "--base", read["version"])
+        self.assertIn("FAILURE=TABLE", bad.stdout)
+        self.assertIn("agents.agy.effort", bad.stdout)
+        saved = self.hd("--save", json.dumps(table), "--base", read["version"])
+        self.assertEqual(saved.returncode, 0, saved.stdout)
+        on_disk = json.loads(self.path.read_text())
+        self.assertEqual(on_disk["agents"]["codex"]["model"], "gpt-next")
+        self.assertEqual(on_disk["tasks"]["dev"]["roles"]["implementer"], {"agent": "codex", "fallback": "ask", "effort": "high"})
+        stale = self.hd("--save", json.dumps(table), "--base", read["version"])
+        self.assertIn("FAILURE=TABLE_CHANGED", stale.stdout)
+
+
 class Skills(unittest.TestCase):
     def test_front_matter_reads_as_yaml(self):
         """A stray quote inside a quoted value breaks the whole header, and Claude Code then lists the skill
