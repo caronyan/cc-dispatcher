@@ -878,6 +878,9 @@ export default class Dispatch extends View {
         .child(div().flex_1())
         .child(this.renderTopicList(t))
         .child(this.renderMore(t))
+        .child(h_flex().id("locate").size(24).justify_center().items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
+          .tooltip("定位当前窗口的 Topic 或 Task").on_mouse_down("left", stop).on_click((_e, cx) => this.locate(cx))
+          .child(icon("locate", 13, t.muted)))
         .child(h_flex().id("refresh").size(24).justify_center().items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
           .on_mouse_down("left", stop).on_click((_e, cx) => this.refresh(cx))
           .child(this.loading ? icon("ring", 13, t.muted).spin(900) : icon("refresh", 13, t.muted)))
@@ -1236,6 +1239,43 @@ export default class Dispatch extends View {
     this.scroll.scroll_to_item(index);
     if (--j.steps <= 0) this.jump = null;
     else later(cx, (cx) => cx.notify());
+  }
+
+  // The Topic or Task the window in front belongs to: the Topic whose owner it is, else the Task whose
+  // run it drives or helps (a child run, such as a test run, counts for the Task that started it).
+  placeOf(address) {
+    const taskOf = (topic, dir) => topic.tasks.find((task) => (task.run?.dir ?? task.runDir) === dir)
+      ?? topic.tasks.find((task) => {
+        const own = task.run?.dir ?? task.runDir, kids = own ? this.states[own]?.children : null;
+        return Array.isArray(kids) && kids.some((child) => child === dir || child === baseName(dir));
+      }) ?? null;
+    for (const topic of this.topics) if (topic.owner?.terminal === address) return { topic, task: null };
+    const hits = [];
+    for (const topic of this.topics) for (const r of topic.runs ?? []) {
+      const helper = (r.calls ?? []).some((c) => c.address === address);
+      if (helper || (r.control?.owner || r.owner || r.parent) === address) hits.push({ topic, r, rank: (helper ? 0 : 2) + (this.states[r.dir]?.finished ? 1 : 0) });
+    }
+    hits.sort((a, b) => a.rank - b.rank);
+    return hits.length ? { topic: hits[0].topic, task: taskOf(hits[0].topic, hits[0].r.dir) } : null;
+  }
+
+  locate(cx) {
+    const f = focused();
+    const place = [f?.shown, f?.terminal, f?.agent].filter(Boolean).map((a) => this.placeOf(a)).find(Boolean);
+    if (!place) {
+      notify({ title: "没找到对应的 Topic 或 Task", level: "info", body: "当前窗口不是哪个 Topic 的负责人，也不在做哪个 Task。" });
+      return;
+    }
+    const { topic, task } = place;
+    if (!this.spaceSplit.mine.includes(topic)) return this.openListed(topic, false, cx);
+    if (topic.archived) this.showArchived = true;
+    else if (!this.topicActive(topic) && !(topic.messages?.unacked || topic.messages?.answersUnacked)) {
+      const history = this.topicOrder.ended.filter((x) => !((x.messages?.unacked ?? 0) + (x.messages?.answersUnacked ?? 0) > 0));
+      if (history.indexOf(topic) >= HISTORY) this.showOld = true;
+    }
+    this.fold.set(topicKey(topic), false);
+    if (task) return this.jumpTo(topic, task, cx);
+    this.jump = { key: `topic:${topicKey(topic)}`, steps: 1 }; cx.notify();
   }
 
   jumpTo(topic, task, cx) {

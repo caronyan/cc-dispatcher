@@ -50,7 +50,7 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
 let spaceList = [{ id: "space-a", active: true }];
 function harness(initial = {}) {
   let props = initial, terms = [], chosen = "/tmp/讨论-topic.md", reply = () => ({ ok: true, out: "" });
-  let table = dispatchConfig, programList = programs, paneList = [], runReply = () => {};
+  let table = dispatchConfig, programList = programs, paneList = [], runReply = () => {}, front = null;
   let releaseReply = () => ({ ok: true, out: `BATCH=${batch}\nPROMPT=${promptFile}\nRUNS=2\nTOPICS=1` });
   let screenReply = () => ({ code: 0, stdout: "DRAFT=false\n", stderr: "" });
   let pickReply = () => ({ code: chosen ? 0 : 1, stdout: chosen ? `${chosen}\n` : "", stderr: "" });
@@ -71,7 +71,7 @@ function harness(initial = {}) {
     Popover: { new: () => node() }, ScrollHandle: { new: () => ({}) }, settings: () => ({}), theme: () => colors,
     blockProps: () => props, agents: () => terms, terminals: () => terms, spaces: () => spaceList,
     knownAgents: async (options) => { programQueries.push(options); return programList; }, panes: () => paneList,
-    checking: () => false, layout: () => null,
+    checking: () => false, layout: () => null, focused: () => front,
     exec: async (_program, args, options) => {
       if (args.includes("owner-input")) {
         screens.push({ args: Array.from(args), options });
@@ -125,7 +125,7 @@ function harness(initial = {}) {
     setTerms(value) { terms = value; }, setChosen(value) { chosen = value; }, setReply(value) { reply = value; },
     setReleaseReply(value) { releaseReply = value; },
     setTable(value) { table = value; }, setPrograms(value) { programList = value; }, setPanes(value) { paneList = value; },
-    setRunReply(value) { runReply = value; },
+    setRunReply(value) { runReply = value; }, setFocused(value) { front = value; },
     setScreenReply(value) { screenReply = value; }, setPickReply(value) { pickReply = value; },
     async tick() { for (const fn of timers) fn(cx); await drain(); },
   };
@@ -972,4 +972,27 @@ test("a Task's agent menu jumps to a live main agent, else reopens its recorded 
   assert.deepEqual(h.actions.at(-1), { name: "tab.new", args: { space: "space-a", folder: "/r", argv: ["codex", "resume", "s-task"], task: "接回运行" } });
   const unknown = panel.renderTaskAgentMenu(colors, topic, { ...task, session: null }, "A:k1", "active");
   assert.equal(byId(unknown, "reopen-task-A:k1").attrs.tooltip, "没有记下这个 Task 的 session");
+});
+
+test("the locate button scrolls to the Topic or Task the window in front belongs to, else says none", async () => {
+  const h = harness(), panel = h.panel();
+  const run = { dir: "/r/.cc-dispatch/dev-x", parent: "t-main", calls: [{ call: "T1", address: "t-helper" }] };
+  const topic = { ...topicOf({}, { owner: { agent: "claude", terminal: "t-owner", session: "s1" } }), repo: "/r" };
+  const task = { id: "k1", runDir: run.dir, run };
+  Object.assign(topic, { tasks: [task], runs: [run] });
+  Object.assign(panel, { topics: [topic], spaceSplit: { mine: [topic], others: [] }, topicOrder: { running: [topic], paused: [], ended: [], archived: [] } });
+  panel.fold.set(model.topicKey(topic), true);
+  h.setFocused({ terminal: "t-owner" });
+  panel.locate(h.cx);
+  assert.equal(panel.fold.get(model.topicKey(topic)), false);
+  assert.deepEqual(plain(panel.jump), { key: `topic:${model.topicKey(topic)}`, steps: 1 });
+  for (const where of [{ terminal: "t-main" }, { terminal: "t-main", shown: "t-helper" }]) {
+    panel.jump = null; h.setFocused(where);
+    panel.locate(h.cx);
+    assert.deepEqual(plain(panel.jump), { key: `${model.topicKey(topic)}|k1`, steps: 2 });
+  }
+  panel.jump = null; h.setFocused({ terminal: "t-other" });
+  panel.locate(h.cx);
+  assert.equal(panel.jump, null);
+  assert.equal(h.notifications.at(-1).title, "没找到对应的 Topic 或 Task");
 });
