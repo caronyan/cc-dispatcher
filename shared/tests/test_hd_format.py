@@ -325,7 +325,9 @@ class EntryGates(unittest.TestCase):
         for command in self.hd.UNGATED:
             self.hd.gate_repo(argparse.Namespace(cmd=command, repo=str(self.w.repo)))
         for name in ("hd_migrate", "hd_ops"):
-            self.assertEqual(module(name).register(None), {})
+            registered = module(name).register(argparse.ArgumentParser().add_subparsers())
+            self.assertTrue(registered)
+            self.assertLessEqual(set(registered), self.hd.UNGATED)
 
     def test_registered_handlers_are_added_to_the_parser_and_dispatch(self):
         handler = mock.Mock()
