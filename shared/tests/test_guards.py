@@ -1,5 +1,6 @@
 """Guards over the dispatch table and the skill texts: the table is sound, every role a skill dispatches exists
 for its kind, files the skills point at exist, and models and efforts live only in config/dispatch.json."""
+import argparse
 import ast
 import hashlib
 import importlib.util
@@ -7,8 +8,10 @@ import inspect
 import json
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("hd_config", ROOT / "shared" / "scripts" / "hd_config.py")
@@ -28,6 +31,142 @@ MODEL_RE = re.compile(r"--effort\s+(low|medium|high|xhigh|max)|gemini-\d|Gemini 
 
 def texts(skill: Path):
     return [p for p in skill.rglob("*.md") if not p.is_symlink() and "shared" not in p.relative_to(skill).parts]
+
+
+def dispatch_commands():
+    dispatch_spec = importlib.util.spec_from_file_location("guard_hd_dispatch", ROOT / "shared/scripts/hd_dispatch.py")
+    dispatch = importlib.util.module_from_spec(dispatch_spec)
+    sys.modules[dispatch_spec.name] = dispatch
+    dispatch_spec.loader.exec_module(dispatch)
+    with patch.object(argparse.ArgumentParser, "parse_args", autospec=True, side_effect=SystemExit) as parse_args:
+        try:
+            dispatch.main()
+        except SystemExit:
+            pass
+    parser = parse_args.call_args.args[0]
+
+    def children(parser):
+        return {name: children(child) for action in parser._actions
+                if isinstance(action, argparse._SubParsersAction) for name, child in action.choices.items()}
+
+    return children(parser)
+
+
+def command_paths(root):
+    paths = [root / "README.md", *(root / "shared").glob("*.md"),
+             *(root / "herdr/cc-dispatch").glob("*.md"),
+             *(root / "shared/scripts").glob("*.py"),
+             *(root / "herdr/cc-dispatch/mods").rglob("*.js")]
+    paths.extend(path for path in (root / "skills").rglob("*")
+                 if path.suffix in {".md", ".json", ".py", ".js", ".sh", ".txt"}
+                 and not {"fixtures", "tests", "shared"}.intersection(path.relative_to(root / "skills").parts))
+    return sorted({path for path in paths if path.is_file() and not path.is_symlink()})
+
+
+COMMAND_RE = re.compile(
+    r'''(?:\$(?:HD\b|\{HD\})["']?|(?:\bpython3\s+["']?(?:[^\s`"']*/)?|(?<=[`"'])|^[ \t]+)hd_dispatch\.py["']?)'''
+    r'''(?P<words>(?:[ \t]+[a-z][a-z-]*){1,3})''', re.M)
+PANEL_COMMAND_RE = re.compile(
+    r"\b(?:topicCmd\([^;]*?|sh\(\s*(?P<script>TOPIC|CONTROL)_SCRIPT\s*,\s*|"
+    r"(?:const|let)\s+(?:args|argv|command|\w*(?:Args|Argv))\s*=\s*)\[(?P<items>[^\]]*)\]", re.S)
+JS_WORD_RE = re.compile(r'''\s*(["'])(?P<word>[a-z][a-z-]*)\1\s*(?:,|$)''')
+
+
+def command_reference_errors(path, text, commands):
+    references = [(match.start("words"), match.group("words").split()) for match in COMMAND_RE.finditer(text)]
+    if path.suffix == ".js":
+        for match in PANEL_COMMAND_RE.finditer(text):
+            items = match.group("items")
+            offset = items.find(",") + 1 if match.group("script") else 0
+            words = []
+            first_word = offset
+            while word := JS_WORD_RE.match(items, offset):
+                if not words:
+                    first_word = word.start("word")
+                words.append(word.group("word"))
+                offset = word.end()
+            if words:
+                references.append((match.start("items") + first_word, words))
+    errors = []
+    replacements = {"sweep": "clean plan/run --kind=orphans", "purge": "clean plan/run/request --kind=archived",
+                    "tidy": "clean plan/run --kind=tidy", "delete": "clean request --kind=archived",
+                    "topic delete": "clean request --kind=archived"}
+    for offset, words in references:
+        choices = commands
+        prefix = []
+        for word in words:
+            prefix.append(word)
+            if word not in choices:
+                name = " ".join(prefix)
+                replacement = replacements.get(name, "hd_dispatch.py " + " ".join(prefix[:-1] + ["--help"]))
+                line = text.count("\n", 0, offset) + 1
+                errors.append(f"{path}:{line} 用了不存在的子命令 {name}，改用 {replacement}")
+                break
+            choices = choices[word]
+            if not choices:
+                break
+    return errors
+
+
+class Commands(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.commands = dispatch_commands()
+
+    def errors(self, root):
+        return [error for path in command_paths(root)
+                for error in command_reference_errors(path.relative_to(root), path.read_text(), self.commands)]
+
+    def test_documented_and_panel_commands_exist_in_argparse(self):
+        self.assertEqual(self.errors(ROOT), [], "文档、面板参数和脚本提示必须使用 argparse 现存命令")
+
+    def test_temporary_document_with_removed_command_fails_the_guard(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "README.md").write_text("清理机器\npython3 $HD sweep plan\n")
+            with self.assertRaisesRegex(AssertionError, "README.md:2 用了不存在的子命令 sweep，改用 clean"):
+                self.assertEqual(self.errors(root), [])
+
+    def test_removed_commands_in_scripts_panel_arrays_and_nested_commands_are_located(self):
+        examples = [
+            ("skills/example/SKILL.md", "\npython3 $HD tidy plan", "tidy"),
+            ("shared/herdr-example.md", "\n`hd_dispatch.py purge run`", "purge"),
+            ("shared/scripts/example.py", '\nprint("python3 shared/scripts/hd_dispatch.py delete --run DIR")', "delete"),
+            ("shared/scripts/example.py", '\nprint("hd_dispatch.py sweep plan")', "sweep"),
+            ("shared/scripts/example.py", "\n  hd_dispatch.py sweep plan", "sweep"),
+            ("herdr/cc-dispatch/mods/cc-dispatch/main.js", '\nawait topicCmd(io(on), hd, ["sweep", "plan"]);', "sweep"),
+            ("herdr/cc-dispatch/mods/cc-dispatch/main.js", "\nawait topicCmd(io(on), hd, ['topic', 'delete', '--topic', id]);", "topic delete"),
+            ("herdr/cc-dispatch/mods/cc-dispatch/main.js", '\nconst args = ["sweep", "plan"];', "sweep"),
+            ("herdr/cc-dispatch/mods/cc-dispatch/loader.js", '\nawait sh(TOPIC_SCRIPT, [hd, "purge", "plan"]);', "purge"),
+            ("herdr/cc-dispatch/mods/cc-dispatch/loader.js", '\nawait sh(CONTROL_SCRIPT, [r.hd ?? "", "tidy", r.dir]);', "tidy"),
+            ("README.md", '\npython3 "$HD" clean missing', "clean missing"),
+            ("README.md", "\npython3 ${HD} migrate restore missing", "migrate restore missing"),
+        ]
+        for name, text, command in examples:
+            with self.subTest(path=name, command=command):
+                errors = command_reference_errors(Path(name), text, self.commands)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(f"{name}:2 用了不存在的子命令 {command}，改用 ", errors[0])
+
+    def test_multiline_panel_command_reports_the_command_line(self):
+        text = 'await topicCmd(io(on), hd, [\n  "topic", "delete",\n  "--topic", id]);'
+        errors = command_reference_errors(Path("main.js"), text, self.commands)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("main.js:2 用了不存在的子命令 topic delete，改用 clean", errors[0])
+
+    def test_current_commands_and_unrelated_panel_arrays_are_accepted(self):
+        text = '''python3 $HD clean plan --kind=tidy
+python3 shared/scripts/hd_dispatch.py check --brief
+python3 $HD migrate restore plan --repo DIR
+await topicCmd(io(on), hd, ["topic", "task-edit", "--topic", id]);
+await topicCmd(io(on), hd, ["clean", "run", "--plan", id]);
+await sh(TOPIC_SCRIPT, ["", "owner-input", "--terminal", terminal]);
+await sh(CONTROL_SCRIPT, [r.hd ?? "", "handover", r.dir]);
+const states = ["paused", "stopping", "handoff"];
+// The repositories hd_dispatch.py has worked in.
+hd_dispatch.py reaches Topic data only through a Store.
+'''
+        self.assertEqual(command_reference_errors(Path("main.js"), text, self.commands), [])
 
 
 class Table(unittest.TestCase):

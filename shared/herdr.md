@@ -9,8 +9,9 @@
 | 情形 | 文件与章节 |
 |---|---|
 | Task 类 skill 开始、准备派子 agent 时 | shared/herdr-dispatch.md「派发」「等待与回报」 |
-| 遇到 dev 派发上限、卡片合入、收尾整理或清理机器时 | shared/herdr-tidy.md「dev 派发上限」「整理已完成的子 agent」「面板整理提醒」「兜底清理（sweep）」 |
+| 遇到 dev 派发上限、卡片合入、收尾整理或清理机器时 | shared/herdr-tidy.md「dev 派发上限」「整理已完成的子 agent」「面板整理提醒」「清理机器」 |
 | 遇到 `FAILURE=`、`lost` 或需要 `recover` 时 | shared/herdr-failures.md「调用失败」「中断后恢复」 |
+| 遇到数据版本失败、迁移中断或仓库占用时 | shared/herdr-failures.md「数据版本与迁移」 |
 | 主 agent 不是 Claude Code 时 | shared/herdr-other-agents.md「不是 Claude Code 时」 |
 | Topic 负责人协调，或 Task 遇到面板细化、建草稿、依赖阻挡、放弃、清理申请时 | shared/herdr-topic.md「Topic 记录」 |
 | 收到 `WAIT=message`、`MESSAGES_UNACKED=`、`[cc-dispatch 跨 Topic]`，或工作会影响别的 Topic 时 | shared/herdr-cross-topic.md「跨 Topic 协同」 |
@@ -137,7 +138,7 @@ python3 $HD topic finish --run "$RD" --line "<一句结论>" --done "<已完成>
 - `decision`：2–4 个具体做法，每项写范围、代价和风险，给 `recommend` 和 `why`；不放“其他”，面板支持补充。
 - `question`：账号、环境、业务规则、期望行为等信息，可用 `options` 给猜测答案，也可让用户直接写。
 
-只用 `ask --add` 写入，不手写 `state.json.pending_decisions`（后者只能显示无选项问题）。将 `{"<id>": {...}, ...}` 或带 `id` 的单对象存为 JSON 文件：
+待决项用 `ask --add` 写入 `asks.json`。将 `{"<id>": {...}, ...}` 或带 `id` 的单对象存为 JSON 文件：
 
 ```bash
 python3 $HD ask --run $RD --add <文件>
@@ -174,6 +175,8 @@ python3 $HD ask --run $RD --resolve <id> --decision "<定下的做法，一句�
 脚本删除待决并记入 `state.json.decisions`；面板补的卡片项用 `card:<卡片>` 关闭，卡片继续或放弃时也会消失。答案含糊或冲突时追问，或以同一 `id` 再 `--add` 改写，不自行猜测。交接将未关闭项及已回答未处理情况写入 `handoff-notes.md`；接手者复述现状时用 `ask --list` 列出。
 
 ## 通用守则
+
+文档、面板参数和脚本提示使用现存子命令，由 `shared/tests/test_guards.py` 的 `Commands` 检查。
 
 - **只有你派发**：子 agent 只做任务范围内工作，协作需求写回报交还。`wait`/`collect` 发现它自行启动终端（`NESTED=`）会清理；将该工作拆成自己派发的新调用，下次 `send` 提醒规则。
 - 用户中途发消息，先处理完手头这批结果、更新 `state.json`，再优先处理用户消息。

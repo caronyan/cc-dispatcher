@@ -11,6 +11,7 @@
 | skill | 触发 | 作用 |
 |---|---|---|
 | `cc-herdr-dispatch-topic` | 面板唤起负责人 | 整理工作区通知、待决与待细化条目，建草稿、派发 Task 并记录决定 |
+| `cc-herdr-dispatch-ops` | 用户要求体检、迁移、清理或面板提示唤起 | 在当前终端检查安装与仓库数据，确认清单后迁移或清理；不建 Topic 或 Task |
 | `cc-herdr-dispatch-research` | 手动、面板请求，或上一步之后 | 立题、拆线程并行调研代码/资料/可行性，核实证据，只出调研结论 |
 | `cc-herdr-dispatch-design` | 手动、面板请求，或上一步之后 | 两个不同模型的方案员和 Claude 背对背出备选，对比推荐，你选定后写成可拆卡的方案 |
 | `cc-herdr-dispatch-review` | 手动、面板请求，或上一步之后 | 方案或代码的交叉审查 + 反例测试，分诊并补强 |
@@ -30,7 +31,7 @@ Task 完成后把结论、产物和 `--open` 中的下一步建议写回 Topic �
 shared/herdr.md              必读核心：职责、Topic/Task、待决项、守则
 shared/herdr-*.md            按情形读取的分册：派发、整理、失败恢复、协同与交接等
 shared/survey.md             代码摸底的做法
-shared/scripts/hd_dispatch.py  派发脚本：topic（目标、Task、面板请求、换负责人、导出导入）/ card merged（标记合入并整理该卡子 agent）/ tidy（整理已完成的子 agent）/ purge（归档删除预览与申请、用户确认后执行）/ probe / run --card（指定卡片归属）/ send / wait / collect / status / diagnose / cleanup（只关终端），以及 pause / resume / stop / handoff / release / adopt / recover / takeover / runs / ask（待决项）
+shared/scripts/hd_dispatch.py  派发脚本：topic（目标、Task、面板请求、换负责人、导出导入）/ card merged（标记合入并整理该卡子 agent）/ check（只读体检）/ migrate（预览、迁移与恢复数据）/ clean（统一预览、执行与申请清理）/ probe / run --card（指定卡片归属）/ send / wait / collect / status / diagnose / cleanup（只关终端），以及 pause / resume / stop / handoff / release / adopt / recover / takeover / runs / ask（待决项）
 shared/scripts/hd_purge.py   归档删除的会话文件清理与分支合入检查
 shared/scripts/hd_check.py   按 schema 检查回报 JSON
 shared/scripts/hd_handoff.py 交接包：子 agent 移交（handover）和主 agent 交接（handoff / adopt）用的材料
@@ -55,7 +56,7 @@ skills/cc-herdr-dispatch-*/  各 skill 的 SKILL.md 与 references（提示模�
 - 用过的仓库记在 `~/.cc-dispatch/repos`（可用 `CC_DISPATCH_REPOS` 改），面板据此读出各空间发起的 Topic，不论它记在哪个仓库里。
 - 每个调用有一份只追加的事件流 `agents/<call>/events.jsonl`：派发、返工、自动重试、每次交回的状态与回报检查、卡住、关闭终端、整理，以及交回时 Codex 会话的累计 token / 命令 / 改动文件数。面板的用量和 Timeline、`hd_retro.py` 的复盘材料都读它；Codex 清掉自己的日志后历史仍在。格式见 `hd_dispatch.py --help`。
 - 用户在面板上暂停、继续或终止一次运行时，状态写在 `.cc-dispatch/<kind>-<run>/control.json`（`running|paused|stopping|stopped|handoff`、被挂起的调用；主 agent 交接时另记交接包、交接前的状态和所属批次 `batch`，新主 agent 接手后记 `owner`）；终止后另有 `stop.md`（各调用状态、回报路径、未交合格回报者的屏幕末尾）和 `stop.log`。
-- skill 在准备时用 `topic start` 绑定 Task，收尾用 `topic finish` 写回结论与产物，同时标记 Task 和运行完成；`wait`/`collect` 收到合格只读回报后自动关闭空闲终端，写代码调用由主 agent `cleanup` 关终端。未中断、未整理的调用用 `send` 时会先恢复已正常关闭的原会话，再投递追问。卡片合入后用 `card merged` 自动整理该卡全部符合资格的调用，其他调用可用 `tidy` 整理；会话和运行文件夹保留到用户删除整个 Topic 或运行，供接手和复盘读取。
+- skill 在准备时用 `topic start` 绑定 Task，收尾用 `topic finish` 写回结论与产物，同时标记 Task 和运行完成；`wait`/`collect` 收到合格只读回报后自动关闭空闲终端，写代码调用由主 agent `cleanup` 关终端。未中断、未整理的调用用 `send` 时会先恢复已正常关闭的原会话，再投递追问。卡片合入后用 `card merged` 自动整理该卡全部符合资格的调用，其他调用可用 `clean plan --kind=tidy` 与对应执行命令整理；会话和运行文件夹保留到用户删除整个 Topic 或运行，供接手和复盘读取。
 - 归档和删除按 Topic 操作。所有已绑定 Task 都完成或其运行已终止，且没有未回答的待决项时才可归档；草稿不挡归档。归档会撤销未确认请求，并同步下属运行的 `archived` 标记，列表底部可显示和取消归档。用户确认后删除已归档 Topic 的全部内容，资源范围与会话保留规则见下文「删除已归档 Topic」。
 - Topic 归档时，收到的未确认 note/notice 和仍待回答的 question 标记为已作废，本 Topic 发出仍待回答的问题经发件队列撤销；归档期间可查已有答案，取消归档不会恢复已作废的问题。删除时只保留未删除的 Topic 发给它的消息和问题（含答案），其余消息文件清除。向已归档或删除中的 Topic 发送新消息会被拒绝。
 - 每个子 agent 终端带 hc 标签：`cc.run cc.call cc.kind cc.dir cc.mode cc.round`（派发时），`cc.report=ok|bad|missing`、`cc.failure`（collect / wait 时更新），`cc.retry`（服务端繁忙或限流、正在自动重试时）。同样的验收结果也写进 `meta.json` 的 `report_check`、`failure`，终端没了也能看。`meta.json` 还记下派发它的主 agent：`parent`（终端）、`space`（herdr space）、`dispatcher_agent`、`session`（Claude Code 会话或 Codex 线程，面板据此读它的后台任务；没记下时按运行目录去找）、`claude_cwd`。面板对每种主 agent 程序各有一个读会话日志的适配器（目前 Claude Code、Codex），后台任务按同一种样子显示。
@@ -72,7 +73,7 @@ Topic 标题后的负责人条在无人协调时显示“负责人：不在”�
 
 **草稿与待细化条目**：可以新建 Topic、增加或编辑未启动的 Task，也可以先记下 backlog 条目，请负责人细化成一批草稿 Task。负责人在建草稿、细化和编辑时主动识别并标记依赖与阻挡；`task-add`、`task-edit` 用 `--depends` 表示要等谁、`--blocks` 表示谁要等本 Task，`refined` 草稿对应使用 `depends_on`、`blocks` 数组。编辑时两项都是全集，省略保留、空串清空；新增或移除阻挡边要求等待方未绑定，已存在且未变化的边可以保留。依赖与阻挡一起校验，成环等失败不会部分写入。细化提交后等待你派发；Task 主 agent 收尾把下一步建议写进 `--open`，由负责人或面板建草稿并派发。已绑定运行的 Task 不再编辑；修改草稿职责、说明或待细化条目会撤销相应旧请求。
 
-有终端的调用者修改 Topic 的 Task、backlog、请求或暂停、继续、归档等状态时，必须是该 Topic 的负责人，或该 Topic 下未完成绑定运行的控制终端；否则返回 `NOT_OWNER`。删除由用户确认执行，agent 只用 `purge request` 提交申请。面板和用户不带 `HC_TERMINAL_ID`。负责人修改其他 Topic 时使用 `topic approval-request` 提交修改申请，等待用户在对方 Topic 的面板通过 `topic approval-decide` 批准并执行、驳回或回复，结果以 notice 送回申请方；申请方可用 `topic approval-withdraw` 撤回未决申请，目标 Topic 归档或删除时也会自动撤回。终端调用者通过 `--blocks` 或细化草稿的 `blocks` 改动跨 Topic 阻挡时，脚本自动提交等待方的 `task-edit --depends` 申请并输出 `APPROVAL=<topic>:<id>`（多个用逗号分隔），本 Topic 部分正常保存，对方 Task 等待批准后更新。
+有终端的调用者修改 Topic 的 Task、backlog、请求或暂停、继续、归档等状态时，必须是该 Topic 的负责人，或该 Topic 下未完成绑定运行的控制终端；否则返回 `NOT_OWNER`。删除由用户确认执行，agent 只用 `clean request --kind=archived` 提交申请。面板和用户不带 `HC_TERMINAL_ID`。负责人修改其他 Topic 时使用 `topic approval-request` 提交修改申请，等待用户在对方 Topic 的面板通过 `topic approval-decide` 批准并执行、驳回或回复，结果以 notice 送回申请方；申请方可用 `topic approval-withdraw` 撤回未决申请，目标 Topic 归档或删除时也会自动撤回。终端调用者通过 `--blocks` 或细化草稿的 `blocks` 改动跨 Topic 阻挡时，脚本自动提交等待方的 `task-edit --depends` 申请并输出 `APPROVAL=<topic>:<id>`（多个用逗号分隔），本 Topic 部分正常保存，对方 Task 等待批准后更新。
 
 **派发请求**：负责人用 `python3 $HD topic dispatch --topic <id> --task <tid> [--approved "<批准原话>"]`，面板用 `topic dispatch --as-user --no-launch`；都派到新标签页。面板读取 `MESSAGE=` 后打开标签页，Claude Code 收到 `/cc-herdr-dispatch-<kind> --topic <id> --task <tid> --request <rid>`，其他 agent 收到同义文字。已有未开工请求时复用同一 `REQUEST`；skill 通过 `topic start` 核对请求、读取 Task 说明并绑定运行，保留原有确认点。Task 开工不改变 Topic 负责人。细化请求和留言由在场且空闲的协调负责人处理。
 
@@ -84,7 +85,7 @@ Topic 标题行提供暂停、继续、终止，确认后作用于下属运行�
 - **继续**：只恢复这次 Topic 暂停时挂起的运行；之前单独暂停的运行保持暂停，排队请求恢复投递。
 - **终止**：撤销未确认请求，草稿保留；逐个终止尚未结束的运行，让子 agent 写下已完成部分、关终端并保留 worktree，再请主 agent 汇总。各运行的 `stop.md` 可在明细中打开。
 
-Topic 的暂停状态与子 agent 自身状态分别显示，Task 运行内仍可查看暂停、终止、交接和接手信息。历史运行自动显示成只有一个 Task 的隐式 Topic，原有记录可继续查看和操作。`./install.sh` 会一并安装面板（装了 Herdr app 时），然后切到 `herdr-cc-dispatch` layout。
+Topic 的暂停状态与子 agent 自身状态分别显示，Task 运行内仍可查看暂停、终止、交接和接手信息。历史运行经迁移绑定实体 Topic 和 Task，迁移完成后继续查看和操作。`./install.sh` 会一并安装面板（装了 Herdr app 时），然后切到 `herdr-cc-dispatch` layout。
 
 **待决项**：主 agent 需要你拍板或只有你知道答案的事，显示在所属 Topic → Task 的运行明细里。分两种：**decision** 是在 2–4 个具体做法里选一个，每个选项写明代价，主 agent 标出推荐（★）和理由；**question** 是要你提供的信息，可能附几个猜测的答案。点开后能看到上下文（含子 agent 回报里的 open questions）、选项和要发给主 agent 的消息，选一个、写补充，点“发送”后答案记进运行目录的 `answers.jsonl` 并发给主 agent；主 agent 不在时只保存，接手的主 agent 会读到。主 agent 处理完用 `hd_dispatch.py ask --resolve` 关掉这一项。你在对话里回答同一件事也一样：Claude Code 里你在它的提问框中点选后，本机的 hook 按选项找到对应的待决项、写进 `answers.jsonl`，面板随即显示为已回答，不用再到面板上答一遍；Codex 等其他 agent 由主 agent 拿到回答后立刻关掉这一项。搁置等你决定的卡没有写待决项时，面板给它补一个"继续做 / 不做了"。
 
@@ -116,17 +117,29 @@ Task 标题行的“整理”按钮在有未整理、终端不在工作的调用
 python3 shared/scripts/hd_dispatch.py run --run <RD> --call T<n> --card T<n> \
   --mode write --role implementer --dir <WT> --schema <SCHEMA> --prompt <PROMPT>
 python3 shared/scripts/hd_dispatch.py card merged --run <RD> --card T<n>
-python3 shared/scripts/hd_dispatch.py tidy plan --run <RD> [--json]
-python3 shared/scripts/hd_dispatch.py tidy run --run <RD> --plan <PLAN>
+python3 shared/scripts/hd_dispatch.py clean plan --kind=tidy --run <RD> [--json]
+python3 shared/scripts/hd_dispatch.py clean run --kind=tidy --run <RD> --plan <PLAN>
 ```
 
-`--card` 必须是 `state.json.tasks` 的键；未传时按调用名 `T<n>` / `T<n>-…` 推断，多个匹配取最长编号。`card merged` 可重复执行，`TIDY_PARTIAL=1` 时处理 `FAILED=` 后重试。`tidy plan` 只读，不查找或列出原生会话；`PLAN_CHANGED` 时重新预览，核对后使用新的计划。部分失败可重新预览后重试剩余项。`cleanup` 仍只关闭并移除终端，保留会话、worktree 和临时文件；整理保留会话、运行记录与回报，删除已归档 Topic 则会删除这些记录和会话。
+`--card` 必须是 `state.json.tasks` 的键；未传时按调用名 `T<n>` / `T<n>-…` 推断，多个匹配取最长编号。`card merged` 可重复执行，`TIDY_PARTIAL=1` 时处理 `FAILED=` 后重试。`clean plan --kind=tidy` 只读，不查找或列出原生会话；`PLAN_CHANGED` 时重新预览，核对后使用新的计划。部分失败可重新预览后重试剩余项。`cleanup` 仍只关闭并移除终端，保留会话、worktree 和临时文件；整理保留会话、运行记录与回报，删除已归档 Topic 则会删除这些记录和会话。
 
-跨全部仓库的兜底清理：`sweep plan` 只读列出没有进行中运行在用的 `.cc-dispatch-wt` 工作区和 `/tmp/cc-dispatch` 临时文件夹（`SAFE=` 可直接删，`ASK=` 有未提交改动、没进主分支的提交或不是 git 工作区，要用户定），以及已结束但还有子 agent 没整理的运行（`TIDY_RUN=`）；用户确认后 `sweep run --plan <PLAN> [--also <ASK 路径>]` 只删 SAFE 项和点名的 ASK 项。
+清理本机资源时用 `clean plan --kind=orphans,backups --json` 预览闲置 worktree、临时目录、孤儿分支、导入暂存和旧备份；确认后以相同范围执行 `clean run --kind=orphans,backups --plan <PLAN> [--select <项id> ...]`。SAFE 项随范围清理，ASK 项逐项选择；最近的恢复备份单独说明。全部类别、权限和阻挡处理见 [shared/herdr-tidy.md](shared/herdr-tidy.md)「清理机器」。
+
+## 本机体检与数据迁移
+
+```bash
+python3 shared/scripts/hd_dispatch.py check --brief
+python3 shared/scripts/hd_dispatch.py migrate plan --json [--repo <仓库路径> ...]
+python3 shared/scripts/hd_dispatch.py migrate run --plan <PLAN> [--repo <仓库路径> ...]
+```
+
+`check` 只读检查 skill 链接、hook、面板副本、仓库数据版本和遗留资源；`./install.sh` 结束时自动运行 `check --brief`。迁移前展示各仓库的版本变化、修改内容和备份位置，用户确认后再执行对应计划；`plan` 与 `run` 使用相同仓库范围，不给 `--repo` 就是本机全部登记仓库。`PLAN_CHANGED` 时重新预览并确认。
+
+面板在没有 Topic 时也显示数据版本提示，按目标机器的 `LATEST` 判断；点击可在该机器唤起 cc-herdr-dispatch-ops。`DATA_FORMAT_NEWER` 表示工具落后于数据，先更新工具并重新安装；面板此状态不可点击迁移。遇到 `DATA_OUTDATED`、`MIGRATION_INTERRUPTED`、`DATA_FORMAT_BAD`、`REPO_BUSY` 等，按 [shared/herdr-failures.md](shared/herdr-failures.md)「数据版本与迁移」处理，保留运行，完成后重试原命令并重新启动 `wait`。
 
 ## 删除已归档 Topic
 
-列表底部“已归档 N 个”旁在 N 大于 0 时显示“全部删除”，用于清理面板归档列表里的全部 Topic，包含没有 `topic.json` 的历史运行。标题栏右侧的 Topic 列表按空间分组列出全部 Topic（组内最新的在前），每行可删除：已归档的直接进入删除确认，已结束未归档的先归档再进入确认，还有在跑或待处理 Task 的不能删。单个 Topic 的“删除”和“全部删除”共用同一套预览、确认与删除实现。用户确认后删除这些 Topic 的全部内容：
+列表底部“已归档 N 个”旁在 N 大于 0 时显示“全部删除”，用于清理面板归档列表里的全部 Topic，包含迁移后绑定实体 Topic 的历史运行。标题栏右侧的 Topic 列表按空间分组列出全部 Topic（组内最新的在前），每行可删除：已归档的直接进入删除确认，已结束未归档的先归档再进入确认，还有在跑或待处理 Task 的不能删。单个 Topic 的“删除”和“全部删除”共用同一套预览、确认与删除实现。用户确认后删除这些 Topic 的全部内容：
 
 - Topic 与运行目录，包括任务文件、回报、进度笔记、运行内交接包；同时清理子 agent 终端、`$CC_HD_HOME` 下对应的回报与临时目录、快照 ref、面板缓存和复盘台账条目。
 - 仓库旁 `.cc-dispatch-wt/<repo>/` 下属于这些运行的 worktree：运行登记的，以及运行自己的工作文件夹（以运行名命名，没有别的运行同名时也认不带职责前缀的名字）里的全部 worktree、嵌套仓库的 worktree 和已不是 worktree 的残留文件夹，最后整个删除这个工作文件夹（不跟随符号链接）；还有空的 worktree 根目录、`cc/<run>/*` 及运行状态中记录的分支。主仓库和 `state.target.path` 指向的目标目录保留。
@@ -137,9 +150,9 @@ python3 shared/scripts/hd_dispatch.py tidy run --run <RD> --plan <PLAN>
 
 这些 Topic 和运行的主 agent、子 agent 终端所在的标签页一并关闭：标签页里每个终端都属于这次删除，才关这个标签页；一个空间的标签页全部要关、且删除范围之外的 Topic、未归档运行或交接都没记这个空间时，关整个空间。下列标签页保留并在确认框“保留的空间和标签页”里写明原因，不挡删除：标签页里还有别的终端；终端还被删除范围之外的 Topic、运行或交接记着；终端正在工作或等待处理；终端是发起删除的那个；终端的会话也在别的工作上用过；终端停在这次不删的工作区里；终端状态查不到。读不到窗口布局时全部保留。关闭先于删除会话，关掉的终端不再让它的会话保留。
 
-确认框列出将删除的 Topic 数和标题、运行数、worktree 数、全部分支，单独醒目列出未合入主分支的分支；分别列出将删除的子 agent、主 agent 会话数，以及保留的主 agent 会话与原因。脚本先整体检查运行已归档、目录有效、没有正在工作的子 agent，也没有暂停、终止中或交接中的运行；要删的运行目录、worktree、工作文件夹或分支若还被删除范围之外的运行写在 `state.json` 或运行目录顶层文件（脚本、笔记）里，显示“还被运行 X 用着”并挡住删除；阻挡原因显示在确认框中，有阻挡时禁用确认。预览使用 `purge plan --json`，确认后面板以用户身份运行 `purge run --plan <id>`；`PLAN_CHANGED` 时刷新预览并提示“内容有变化，请再确认”。已不存在的分支、已不是 worktree 的残留文件夹（按普通文件夹删除）、还被这次删除之外的 worktree 检出的分支（保留）记为 `SKIPPED=`，确认框列为“已跳过”，不算失败，不挡 Topic 和运行的删除；真正的失败（如权限不足）才列为失败项、保留 Topic 供重试。删除不能撤销。
+确认框列出将删除的 Topic 数和标题、运行数、worktree 数、全部分支，单独醒目列出未合入主分支的分支；分别列出将删除的子 agent、主 agent 会话数，以及保留的主 agent 会话与原因。脚本先整体检查运行已归档、目录有效、没有正在工作的子 agent，也没有暂停、终止中或交接中的运行；要删的运行目录、worktree、工作文件夹或分支若还被删除范围之外的运行写在 `state.json` 或运行目录顶层文件（脚本、笔记）里，显示“还被运行 X 用着”并挡住删除；阻挡原因显示在确认框中，有阻挡时禁用确认。预览使用 `clean plan --kind=archived --json`，确认后面板以用户身份运行 `clean run --kind=archived --plan <id>`；`PLAN_CHANGED` 时刷新预览并提示“内容有变化，请再确认”。已不存在的分支、已不是 worktree 的残留文件夹（按普通文件夹删除）、还被这次删除之外的 worktree 检出的分支（保留）记为 `SKIPPED=`，确认框列为“已跳过”，不算失败，不挡 Topic 和运行的删除；真正的失败（如权限不足）才列为失败项、保留 Topic 供重试。删除不能撤销。
 
-agent 只能运行 `python3 shared/scripts/hd_dispatch.py purge request --repo <仓库路径> --why "<清理理由>"` 发起申请，并告诉用户去面板确认；该命令只写申请，输出 `REQUEST=<id>`。申请保存在仓库登记表同目录的 `purge-request.json`（默认 `~/.cc-dispatch/purge-request.json`），面板刷新时自动弹出同一个删除确认框，显示申请方与理由。用户确认执行或取消后，面板关闭申请并向发起终端回报结果。`purge run`、`topic delete`、`delete --run` 都只允许用户执行，agent 调用返回 `FAILURE=USER_ONLY`。
+agent 只能运行 `python3 shared/scripts/hd_dispatch.py clean request --kind=archived --repo <仓库路径> --why "<清理理由>"` 发起申请，并告诉用户去面板确认；该命令只写申请，输出 `REQUEST=<id>`。申请保存在仓库登记表同目录的 `clean-request.json`（默认 `~/.cc-dispatch/clean-request.json`），面板刷新时自动弹出同一个删除确认框，显示申请方与理由。用户确认执行或取消后，面板关闭申请并向发起终端回报结果。`clean run --kind=archived` 只允许用户执行，agent 调用返回 `FAILURE=USER_ONLY`。
 
 ## 工作区与负责人
 

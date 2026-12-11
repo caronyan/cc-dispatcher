@@ -100,7 +100,7 @@ python3 $HD run --run $RD --call fix --mode write --role fixer \
 
 ### 5. 应用与交还
 
-收尾整理时，读 shared/herdr-tidy.md「整理已完成的子 agent」；清理机器时，读 shared/herdr-tidy.md「兜底清理（sweep）」。
+收尾整理时，读 shared/herdr-tidy.md「整理已完成的子 agent」；清理机器时，读 shared/herdr-tidy.md「清理机器」。
 
 把修复应用到目标工作区，然后结束子 agent、删除修复 worktree：
 

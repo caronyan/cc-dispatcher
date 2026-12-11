@@ -132,7 +132,7 @@ git -C "$WT_ROOT/integration" merge --squash cc/$RUN/T<n>
 git -C "$WT_ROOT/integration" commit -m "<type>(<scope>): <行为变化>"
 python3 $HD card merged --run $RD --card T<n>
 ```
-合入成功后立即运行上面的 `card merged`，由脚本把该卡写为 `merged`，并自动整理归属该卡的全部符合资格的子 agent（实现、复核、诊断等），无需另写状态或先跑 `tidy plan`。整理关闭终端，删除专用 worktree、卡片分支、临时文件和快照引用，保留原生会话、回报与记录；会话到删除整个 Topic 或运行时才删除。还在工作、已中断或等移交的调用保留；尚未合入、已搁置的其他卡片也保留。`TIDY_PARTIAL=1` 时按 `FAILED=` 处理后重试 `card merged`，重复执行幂等。卡片分支上的临时提交不会进入集成分支，随整理删除；未整理的留到收尾处理。合并冲突在小活范围内的就自己解决；冲突多、或涉及逻辑取舍的按"返工"处理，用 `send` 让它在卡片 worktree 里 rebase 到最新的集成分支后解决，终端已正常关闭时自动恢复原会话。
+合入成功后立即运行上面的 `card merged`，由脚本把该卡写为 `merged`，并自动整理归属该卡的全部符合资格的子 agent（实现、复核、诊断等），无需另写状态或先跑 `clean plan --kind=tidy`。整理关闭终端，删除专用 worktree、卡片分支、临时文件和快照引用，保留原生会话、回报与记录；会话到删除整个 Topic 或运行时才删除。还在工作、已中断或等移交的调用保留；尚未合入、已搁置的其他卡片也保留。`TIDY_PARTIAL=1` 时按 `FAILED=` 处理后重试 `card merged`，重复执行幂等。卡片分支上的临时提交不会进入集成分支，随整理删除；未整理的留到收尾处理。合并冲突在小活范围内的就自己解决；冲突多、或涉及逻辑取舍的按"返工"处理，用 `send` 让它在卡片 worktree 里 rebase 到最新的集成分支后解决，终端已正常关闭时自动恢复原会话。
 
 一个波次全部合入后跑回归测试，交给 cc-herdr-dispatch-test，测试输出就不会进入你的上下文：用 Skill 工具调用它，参数写 `<范围> --path "$WT_ROOT/integration" --parent .cc-dispatch/$RUN`，把子运行目录记进 `state.json.children`，子运行继承同一 Topic。范围：中间波次写本波次的改动（`<上一波次合入点>..HEAD`），最后一个波次写 `full`。技能列表里没有 cc-herdr-dispatch-test 时，你自己在集成 worktree 里跑全量测试。
 
@@ -156,9 +156,9 @@ python3 $HD card merged --run $RD --card T<n>
 
 ### 6. 清理与报告
 
-收尾整理时，读 shared/herdr-tidy.md「整理已完成的子 agent」；清理机器时，读 shared/herdr-tidy.md「兜底清理（sweep）」。
+收尾整理时，读 shared/herdr-tidy.md「整理已完成的子 agent」；清理机器时，读 shared/herdr-tidy.md「清理机器」。
 
-`python3 $HD cleanup --run $RD` 只关闭剩余的子 agent 终端；已交合格回报的只读调用通常已自动关终端。每张卡合入后都应已运行 `card merged --run $RD --card T<n>`。把最终结论写进 `log.md`，运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留、待决和建议下一步，没有就不传>" --line "<实现、合并与测试的一句结论>" --artifact "$RD/log.md"`，使运行完成收尾。然后按 shared/herdr-tidy.md「整理已完成的子 agent」先 `python3 $HD tidy plan --run $RD` 查看，再用输出的计划执行 `python3 $HD tidy run --run $RD --plan <PLAN>`，整理剩余的已合并卡片及其附属调用、已结束的只读调用和其他已符合资格的写代码调用。agent 只能整理自己控制的运行；未合并、已搁置、还在工作、已中断和等移交的调用仍保留。
+`python3 $HD cleanup --run $RD` 只关闭剩余的子 agent 终端；已交合格回报的只读调用通常已自动关终端。每张卡合入后都应已运行 `card merged --run $RD --card T<n>`。把最终结论写进 `log.md`，运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留、待决和建议下一步，没有就不传>" --line "<实现、合并与测试的一句结论>" --artifact "$RD/log.md"`，使运行完成收尾。然后按 shared/herdr-tidy.md「整理已完成的子 agent」先 `python3 $HD clean plan --kind=tidy --run $RD` 查看，再用输出的计划执行 `python3 $HD clean run --kind=tidy --run $RD --plan <PLAN>`，整理剩余的已合并卡片及其附属调用、已结束的只读调用和其他已符合资格的写代码调用。agent 只能整理自己控制的运行；未合并、已搁置、还在工作、已中断和等移交的调用仍保留。
 
 整理保留原生会话，以及 `.cc-dispatch/$RUN/` 内的各轮回报、任务、事件与交接记录；会话到删除整个 Topic 或运行时才删除。失败项按输出处理，重新预览后重试。集成 worktree 与集成分支不在整理范围内，集成 worktree 先问用户是否保留，再删除不保留的 worktree 和已合并的剩余 `cc/$RUN/*` 分支（卡片分支是 squash 合入的，用 `git branch -D` 删除）；搁置卡片的 worktree 和分支仍先问用户是否保留。下一步只作建议，在收尾前写进 `--open`，由负责人或面板派到新标签页。然后输出：
 

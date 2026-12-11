@@ -105,10 +105,10 @@ python3 $HD topic task-edit --topic <id> --task <tid> --depends "<依赖全集>"
 用户要求清理已归档内容时，只发申请：
 
 ```bash
-python3 $HD purge request --repo "$ROOT" --why "<清理理由>"
+python3 $HD clean request --kind=archived --repo "$ROOT" --why "<清理理由>"
 ```
 
-收到 `REQUEST=<id>` 后告诉用户去面板确认，不尝试 `purge run`、`topic delete` 或 `delete --run`。
+收到 `REQUEST=<id>` 后告诉用户去面板确认。删除已归档内容由面板以用户身份执行，agent 保留当前终端身份。
 
 只有用户明确要求放弃已绑定 Task，主 agent 才运行：
 

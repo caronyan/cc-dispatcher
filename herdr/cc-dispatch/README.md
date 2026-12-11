@@ -25,10 +25,25 @@ To put it in your own layout instead, add:
 After editing the mod, rerun `./install.sh` (the installed copy is not a link: Herdr does not load a
 mod's icons through one).
 
+安装会记录源码、commit、dirty 和面板哈希到副本内的 `.cc-dispatcher`，结尾运行
+`python3 shared/scripts/hd_dispatch.py check --brief` 检查安装与数据状态。
+
+## 数据版本与运维
+
+面板按目标机器的 `migrations/LATEST` 检查 `.cc-dispatch/format.json`，数据不是最新时显示提示行，
+没有 Topic 时也显示。点击提示通过 `mainArgv` 在对应机器打开 cc-herdr-dispatch-ops，远程 `on` 原样传递；
+`NEWER` 提示先更新工具，不提供迁移入口。落后数据迁移后再读取，历史运行由迁移绑定实体 Topic 和 Task。
+
+体检用 `python3 $HD check --json`，迁移先 `python3 $HD migrate plan --json`，
+展示并确认清单后用 `python3 $HD migrate run --plan <PLAN>`，再体检确认。
+指定仓库时，每条命令都带相同的 `--repo` 范围；未指定就是本机全部登记仓库。
+失败恢复与重新启动 `wait` 见 [shared/herdr-failures.md](../../shared/herdr-failures.md)「数据版本与迁移」。
+
 ## Data
 
 - `<repo>/.cc-dispatch/<kind>-<run>/agents/<call>/meta.json`, written by `shared/scripts/hd_dispatch.py`,
   including `report_check` and `failure` after `collect`.
+- `<repo>/.cc-dispatch/format.json` 保存数据版本；迁移先备份，再切换数据目录。
 - hc labels on each helper terminal: `cc.run cc.call cc.kind cc.dir cc.mode cc.round cc.report cc.failure`.
 - `.cc-dispatch/topics/*/topic.json` 提供负责人、Task 绑定、`depends_on`、`follows`、
   `owner_changes`、`owner_notes`、`release` 和 `imported`；`buildTopics` 映射为
@@ -40,7 +55,7 @@ mod's icons through one).
 - `.cc-dispatch/messages/*.summary.json` 提供消息计数。列表脚本在运行状态之后只读摘要，
   打开消息时再读正文，缺失摘要按零计数；各 Topic 的未确认答案和外发待答问题从现存摘要的
   `by_sender[topic]` 汇总，排除 `by_sender.user`。
-- 仓库登记表同目录的 `purge-request.json`（默认 `~/.cc-dispatch/purge-request.json`）
+- 仓库登记表同目录的 `clean-request.json`（默认 `~/.cc-dispatch/clean-request.json`）
   保存 agent 的归档删除申请，面板刷新时读取。
 
 ## 卡片归属与派发上限
@@ -138,8 +153,8 @@ dev 卡片已搁置时保留并说明“已搁置，等你决定”；未合入�
 python3 $HD run --run $RD --call T<n> --card T<n> \
   --mode write --role implementer --dir <WT> --schema <SCHEMA> --prompt <PROMPT>
 python3 $HD card merged --run $RD --card T<n>
-python3 $HD tidy plan --run $RD [--json]
-python3 $HD tidy run --run $RD --plan <PLAN>
+python3 $HD clean plan --kind=tidy --run $RD [--json]
+python3 $HD clean run --kind=tidy --run $RD --plan <PLAN>
 ```
 
 `card merged` 可重复执行，`TIDY_PARTIAL=1` 时按 `FAILED=` 处理后重试；
@@ -152,7 +167,7 @@ python3 $HD tidy run --run $RD --plan <PLAN>
 
 归档要求所有已绑定 Task 完成或其运行已终止，且没有未回答待决项，草稿不挡归档。
 归档撤销未确认请求并同步运行的 `archived` 标记，归档列表可查看和取消归档。
-“已归档 N 个”旁在 N 大于 0 时显示“全部删除”，包含列表中没有 `topic.json` 的历史运行；
+“已归档 N 个”旁在 N 大于 0 时显示“全部删除”，包含迁移后绑定实体 Topic 的历史运行；
 标题栏的定位按钮跳到当前窗口所属的 Topic（它是负责人）或 Task（它是主 agent 或子 agent；用“唤回”续上的窗口按它的 session 认），标题高亮 5 秒；都不是时弹出提示。
 标题栏右侧的 Topic 列表按空间分组列出全部 Topic（组内最新的在前），点一行打开它，每行可删除：已归档的直接进入删除确认，
 已结束未归档的先归档再确认，还有在跑或待处理 Task 的不能删。
@@ -176,12 +191,12 @@ Antigravity 的原生文件与配套目录，以及 Codex 的线程、线程历�
 （`state.json` 或运行目录顶层文件）用着时，显示阻挡原因并禁用确认。
 确认框还列出将关闭的空间和标签页，以及保留的空间和标签页与原因；结果里计入关闭的空间和标签页数。
 
-面板先用 `purge plan --json` 预览，用户确认后以用户身份运行 `purge run --plan <id>`。
+面板先用 `clean plan --kind=archived --json` 预览，用户确认后以用户身份运行 `clean run --kind=archived --plan <id>`。
 `PLAN_CHANGED` 时刷新预览并提示“内容有变化，请再确认”。已不存在的分支、已不是 worktree 的残留文件夹、
 还被别的 worktree 检出的分支列为“已跳过”，不算失败；真正的失败才列出原因并保留 Topic 供重试。
-agent 只能运行 `python3 $HD purge request --repo <仓库路径> --why "<清理理由>"` 发起申请，
-告诉用户去面板确认；申请本身只写记录。`purge run`、`topic delete`、`delete --run`
-均只允许用户执行，agent 调用返回 `FAILURE=USER_ONLY`。新申请自动打开同一个确认框，
+agent 只能运行 `python3 $HD clean request --kind=archived --repo <仓库路径> --why "<清理理由>"` 发起申请，
+告诉用户去面板确认；申请本身只写记录。`clean run --kind=archived`
+只允许用户执行，agent 调用返回 `FAILURE=USER_ONLY`。新申请自动打开同一个确认框，
 标题注明申请方并显示理由；用户执行或取消后，面板关闭申请并向发起终端回报结果。
 完整资源范围与主会话保留原因见 [README.md](../../README.md)「删除已归档 Topic」。
 
