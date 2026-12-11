@@ -229,6 +229,30 @@ test("bg script: a running shell whose output file says it ended is ended, and t
   assert.equal(bg(home, { runs: [{ dir: run, agent: "claude", session: SID, cwd: null, since: 0 }] }).sessions[SID].find((x) => x.id === "b9").status, "failed");
 });
 
+test("bg script: a Monitor expiry notification (event without status) ends the monitor as stopped", () => {
+  const { home, run, log } = fixture();
+  const req = { runs: [{ dir: run, agent: "claude", session: SID, cwd: null, since: 0 }] };
+  assert.equal(bg(home, req).sessions[SID].find((x) => x.id === "m1").status, "running");
+  const msg = "[Monitor expired after 30m with no events delivered. Re-arm it if you still need the watch — and widen the filter if silence was unexpected.]";
+  appendFileSync(log, note("33:00", `<task-id>m1</task-id>\n<summary>Monitor event: "Watch logs"</summary>\n<event>${msg}</event>`));
+  const m = bg(home, req).sessions[SID].find((x) => x.id === "m1");
+  assert.equal(m.status, "stopped");
+  assert.equal(m.ended, Date.parse(ts("33:00")));
+  assert.equal(m.summary, msg);
+});
+
+test("bg script: a running monitor whose output file says it ended is ended", () => {
+  const { home, run, log } = fixture();
+  const out = join(home, "m9.output");
+  writeFileSync(out, "\n[killed]\n");
+  appendFileSync(log,
+    use("00:10", "u10", "Monitor", { command: "tail -f y", description: "Watch y" }) +
+    result("00:10", "u10", `Monitor started (task m9, expires in 30m). Output is being written to: ${out}.`, { taskId: "m9" }));
+  const m = bg(home, { runs: [{ dir: run, agent: "claude", session: SID, cwd: null, since: 0 }] }).sessions[SID].find((x) => x.id === "m9");
+  assert.equal(m.status, "killed");
+  assert.ok(m.ended > 0);
+});
+
 test("a run read by every main agent session that dispatched to it", () => {
   const r = { dir: "/r", mains: [{ agent: "codex", session: "s2" }, { agent: "claude", session: "s1" }], startedAt: 1000, repo: "/repo" };
   assert.deepEqual(bgRequest([r]).runs.map((x) => [x.agent, x.session]), [["codex", "s2"], ["claude", "s1"]]);

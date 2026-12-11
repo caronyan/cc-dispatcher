@@ -12,7 +12,8 @@
 //           ~/.claude/projects/<slug>/<session>.jsonl. A tool_use (Bash with run_in_background, Monitor,
 //           async Agent) starts a task once its result says it went to the background (a foreground Bash
 //           call too, when it outlived its timeout and was moved there); a <task-notification> with a
-//           <status> ends it, one with only an <event> (a Monitor's) updates it; a TaskStop kills it.
+//           <status> ends it, one with only an <event> (a Monitor's) updates it (or ends it when
+//           "[Monitor expired …]"); a TaskStop kills it.
 //   codex   Codex. Its threads are in <CODEX_HOME>/state_*.sqlite (every ~/.codex* home), each with a
 //           rollout log. An exec_command that outlives its yield keeps running as a process ("Process
 //           running with session ID N"), which write_stdin then polls until "Process exited with code X".
@@ -42,8 +43,8 @@ try:
 except Exception:
     cache = {}
 resolved = cache.get("resolved") if isinstance(cache.get("resolved"), dict) else {}
-# v5: tasks carry the runs their session named before them ("near"); older caches are read again.
-fresh = cache.get("v") == 5
+# v6: Monitor expiry notices end the task; older caches are read again.
+fresh = cache.get("v") == 6
 logs = cache.get("logs") if isinstance(cache.get("logs"), dict) and fresh else {}
 resolved = resolved if fresh else {}
 missed = cache.get("missed") if isinstance(cache.get("missed"), dict) and fresh else {}
@@ -89,6 +90,7 @@ def claude_path(sid):
 
 TAG = lambda block, name: (re.search("<%s>(.*?)</%s>" % (name, name), block, re.S) or [None, None])[1]
 OUT_RE = re.compile(r"Output is being written to: (\S+?\.output)")
+MONITOR_EXPIRED = re.compile(r"^\[Monitor expired\b")
 
 def notices(text):
     for block in re.findall(r"<task-notification>(.*?)</task-notification>", text or "", re.S):
@@ -221,6 +223,10 @@ def claude_scan(path, sid):
                             t["status"] = n["status"]
                             t["ended"] = t.get("ended") or ts
                             t["summary"] = n["summary"]
+                        elif t["kind"] == "monitor" and n["event"] and MONITOR_EXPIRED.search(t["event"]):
+                            t["status"] = "stopped"
+                            t["ended"] = t.get("ended") or ts
+                            t["summary"] = t["event"]
             e["off"] += end + 1
     logs[path] = e
     return tasks
@@ -479,7 +485,7 @@ for sid, (agent, start) in want.items():
             t["tail"] = tail(t["output"]) if t.get("output") else tail_text(t.get("log"))
         else:
             t["tail"] = []
-        end = ending(t["output"]) if t["status"] == "running" and t["kind"] in ("shell", "wait") and t.get("output") else None
+        end = ending(t["output"]) if t["status"] == "running" and t["kind"] in ("shell", "wait", "monitor") and t.get("output") else None
         if end:
             t["status"], t["ended"] = end
     out["sessions"][sid] = tasks
@@ -490,7 +496,7 @@ try:
     os.makedirs(cache_dir, exist_ok=True)
     tmp = cache_path + ".%d" % os.getpid()
     with open(tmp, "w") as f:
-        json.dump({"v": 5, "resolved": resolved, "missed": missed, "logs": dict(keep),
+        json.dump({"v": 6, "resolved": resolved, "missed": missed, "logs": dict(keep),
                    "packages": {p: s for p, s in packages.items() if os.path.exists(p)}}, f)
     os.replace(tmp, cache_path)
 except OSError:
