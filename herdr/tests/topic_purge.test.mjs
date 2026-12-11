@@ -17,9 +17,12 @@ const plan = (extra = {}) => ({
   runs: [], worktrees: [], branches: [], sessions: { delete: [], keep: [] },
   temp: [], batches: { delete: [], trim: [] }, blocked: [], ...extra,
 });
+const cleanJSON = (value) => JSON.stringify({ plan: value?.plan,
+  scope: { kind: ["archived"], repo: value?.repos, run: [], topic: [] },
+  kinds: { archived: value && { ...value, plan: "aaaaaaaaaaaaaaaa" } } });
 const request = (id = "req-1") => ({
-  id, at: 10, by: { terminal: "t2", agent: "codex", session: "s1" },
-  repos: ["/one", "/two"], why: "请清理\n全部归档记录 $(literal)", state: "open", result: null,
+  id, terminal: "t2", scope: { kind: ["archived"], repo: ["/one", "/two"], run: [], topic: [] },
+  why: "请清理\n全部归档记录 $(literal)", state: "open", result: null,
 });
 function topic(repo = "/one", id = "A", extra = {}) {
   return model.buildTopics([], model.parseTopics(`\n${model.TOPIC_SEP}${repo}/.cc-dispatch/topics/${id}/topic.json\n${JSON.stringify({
@@ -58,7 +61,7 @@ function harness(initial = snapshot()) {
       const repos = values(args, "--repo"), ids = values(args, "--topic"), runs = values(args, "--run");
       const topics = data.topics.filter((t) => repos.includes(model.topicRepo(t))
         && (ids.length ? ids.includes(t.id) : !runs.length));
-      return { code: 0, stdout: JSON.stringify(plan({
+      return { code: 0, stdout: cleanJSON(plan({
         repos, topics: topics.map((t) => ({ repo: model.topicRepo(t), id: t.id, title: t.title })),
         runs: runs.map((run) => ({ repo: model.topicRepo({ runs: [{ dir: run }] }), run, topic: null })),
       })) };
@@ -72,13 +75,13 @@ function harness(initial = snapshot()) {
     Popover: { new: () => node() }, ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
     settings: () => ({}), theme: () => colors, blockProps: () => props,
     spaces: () => [{ id: "space", active: true, folder: "/one" }], focused: () => null,
-    agents: () => [], terminals: () => [], layout: () => null, checking: () => true,
+    agents: () => [], terminals: () => [{ address: "t2", program: { key: "codex" } }], layout: () => null, checking: () => true,
     findRepo: async (_files, folder) => folder, knownRoots: async () => ["/one/.cc-dispatch", "/two/.cc-dispatch"],
     loadRuns: async () => data, knownAgents: async () => [],
     openOverlay: (p) => overlays.push(plain(p)), closeOverlay: (id) => closed.push(id),
     exec: async (program, argv, options) => {
       const entry = { program, args: Array.from(argv).slice(3), on: options.on, script: argv[1] };
-      if (entry.script.includes("purge-request.json")) {
+      if (entry.script.includes("clean-request.json")) {
         reads++;
         return { code: 0, stdout: req ? JSON.stringify(req) : "" };
       }
@@ -115,7 +118,7 @@ function harness(initial = snapshot()) {
     async drain() { while (pending.size) await Promise.all([...pending]); },
   };
 }
-const argsOf = (h, verb) => h.calls.filter((call) => call.args[1] === "purge" && call.args[2] === verb);
+const argsOf = (h, verb) => h.calls.filter((call) => call.args[1] === "clean" && call.args[2] === verb);
 async function openSingle(h, panel, target) {
   panel.openTopicControl(target, "delete");
   const p = h.overlays.at(-1).props, view = h.dialog(p);
@@ -124,12 +127,27 @@ async function openSingle(h, panel, target) {
 }
 
 test("purge previews reject incomplete or malformed destructive plans", () => {
-  assert.deepEqual(model.parsePurgePlan(JSON.stringify(plan())), plan());
-  assert.ok(model.parsePurgePlan(JSON.stringify(plan({ topics: [{ repo: "/one", id: "A", title: "" }] }))));
+  assert.deepEqual(model.parsePurgePlan(cleanJSON(plan())), plan());
+  assert.ok(model.parsePurgePlan(cleanJSON(plan({ topics: [{ repo: "/one", id: "A", title: "" }] }))));
   for (const value of [null, [], {}, plan({ plan: "" }), plan({ branches: [{ merged: "false" }] }),
-    plan({ blocked: "blocked" }), plan({ sessions: { delete: [{ role: "main" }], keep: [] } })]) {
-    assert.equal(model.parsePurgePlan(JSON.stringify(value)), null);
+    plan({ blocked: 1 }), plan({ sessions: { delete: [{ role: "main" }], keep: [] } })]) {
+    assert.equal(model.parsePurgePlan(cleanJSON(value)), null);
   }
+  assert.equal(model.parsePurgePlan(JSON.stringify(plan())), null);
+  const blocked = JSON.parse(cleanJSON(plan()));
+  delete blocked.kinds.archived.plan;
+  blocked.kinds.archived.blocked = "先迁移 /two";
+  assert.deepEqual(model.parsePurgePlan(JSON.stringify(blocked)).blocked, ["先迁移 /two"]);
+});
+
+test("clean archived migration blocks keep deletion disabled", async () => {
+  const h = harness(), panel = h.panel();
+  h.respond(({ args }) => args[2] === "plan" ? { code: 0, stdout: cleanJSON(plan({ blocked: "先迁移 /two" })) } : null);
+  const d = await openSingle(h, panel, panel.topics[0]);
+  assert.ok(texts(d.root()).includes("先迁移 /two"));
+  assert.equal(byId(d.root(), "go").attrs.on_click, undefined);
+  d.view.runPurge(h.cx, d.p); await h.drain();
+  assert.equal(argsOf(h, "run").length, 0);
 });
 
 test("request loader reads beside the configured registry and rejects damaged requests", async () => {
@@ -141,14 +159,14 @@ test("request loader reads beside the configured registry and rejects damaged re
   };
   try {
     assert.deepEqual(await loader.loadPurgeRequest({ sh }), { request: null, error: null });
-    writeFileSync(join(root, "purge-request.json"), JSON.stringify(request()));
+    writeFileSync(join(root, "clean-request.json"), JSON.stringify(request()));
     assert.deepEqual((await loader.loadPurgeRequest({ sh })).request, request());
-    writeFileSync(join(root, "purge-request.json"), JSON.stringify({ ...request(), by: { terminal: "t2", agent: null } }));
+    writeFileSync(join(root, "clean-request.json"), JSON.stringify({ ...request(), terminal: "gone-terminal" }));
     assert.equal((await loader.loadPurgeRequest({ sh })).error, null);
-    writeFileSync(join(root, "purge-request.json"), JSON.stringify({ ...request(), state: "done" }));
+    writeFileSync(join(root, "clean-request.json"), JSON.stringify({ ...request(), state: "done" }));
     assert.equal((await loader.loadPurgeRequest({ sh })).request, null);
-    for (const text of ["{bad", "null", JSON.stringify({ ...request(), repos: ["relative"] })]) {
-      writeFileSync(join(root, "purge-request.json"), text);
+    for (const text of ["{bad", "null", JSON.stringify({ ...request(), scope: { ...request().scope, repo: ["relative"] } })]) {
+      writeFileSync(join(root, "clean-request.json"), text);
       assert.match((await loader.loadPurgeRequest({ sh })).error, /格式/);
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -168,8 +186,8 @@ test("panel scripts remove an inherited agent identity for direct and background
   };
   try {
     for (const invoke of [
-      () => loader.topicCmd({ sh }, hd, ["purge", "plan", "--repo", root, "--json"]),
-      () => loader.topicCmd({ sh }, hd, ["purge", "run", "--plan", "literal"]),
+      () => loader.topicCmd({ sh }, hd, ["clean", "plan", "--kind", "archived", "--repo", root, "--json"]),
+      () => loader.topicCmd({ sh }, hd, ["clean", "run", "--kind", "archived", "--plan", "literal"]),
       () => loader.topicCmd({ sh }, hd, ["topic", "stop", "--repo", root, "--topic", "A"]),
       () => loader.controlRun({ sh }, { hd, dir: run }, "pause"),
       () => loader.controlRun({ sh }, { hd, dir: run }, "stop"),
@@ -200,8 +218,8 @@ test("archived list exposes delete all only for its own archived items, grouped 
   const dialog = h.dialog(p);
   await h.drain();
   assert.deepEqual(argsOf(h, "plan").map((call) => [call.on, call.args.slice(1)]), [
-    [null, ["purge", "plan", "--repo", "/one", "--repo", "/two", "--topic", "A", "--topic", "B", "--json"]],
-    ["remote", ["purge", "plan", "--repo", "/one", "--topic", "C", "--json"]],
+    [null, ["clean", "plan", "--kind", "archived", "--repo", "/one", "--repo", "/two", "--topic", "A", "--topic", "B", "--json"]],
+    ["remote", ["clean", "plan", "--kind", "archived", "--repo", "/one", "--topic", "C", "--json"]],
   ]);
   assert.equal(typeof byId(h.render(dialog, p), "go").attrs.on_click, "function");
   panel.topics = [topic("/one", "active", { archived: null })]; panel.rebuildDerived();
@@ -210,7 +228,7 @@ test("archived list exposes delete all only for its own archived items, grouped 
 
 test("preview shows resources, unmerged branches, retained main sessions and blocked reasons", async () => {
   const h = harness(), panel = h.panel();
-  h.respond(({ args }) => args[2] === "plan" ? { code: 0, stdout: JSON.stringify(plan({
+  h.respond(({ args }) => args[2] === "plan" ? { code: 0, stdout: cleanJSON(plan({
     runs: [{ repo: "/one", run: "dev-one", topic: "A" }], worktrees: ["/wt/task"], folders: ["/wt/one"],
     spaces: [{ id: "s1", name: "old-space", tabs: ["old-space / 1", "old-space / 2"], terminals: ["t1", "t2"] }],
     tabs: [{ id: "tab1", space: "s2", where: "main / 3", terminals: ["t3"] }],
@@ -241,9 +259,9 @@ test("repeated IDs across spaces split the machine plan by repository without ex
   const p = h.overlays[0].props, d = h.dialog(p);
   await h.drain();
   assert.deepEqual(argsOf(h, "plan").map((call) => call.args.slice(1)), [
-    ["purge", "plan", "--repo", "/one", "--repo", "/two", "--topic", "A", "--topic", "B", "--json"],
-    ["purge", "plan", "--repo", "/one", "--topic", "A", "--json"],
-    ["purge", "plan", "--repo", "/two", "--topic", "B", "--json"],
+    ["clean", "plan", "--kind", "archived", "--repo", "/one", "--repo", "/two", "--topic", "A", "--topic", "B", "--json"],
+    ["clean", "plan", "--kind", "archived", "--repo", "/one", "--topic", "A", "--json"],
+    ["clean", "plan", "--kind", "archived", "--repo", "/two", "--topic", "B", "--json"],
   ]);
   assert.equal(typeof byId(h.render(d, p), "go").attrs.on_click, "function");
   click(h.render(d, p), "go", h.cx); await h.drain();
@@ -270,7 +288,7 @@ test("confirmation uses its preview ID and shares pending locks with panel, othe
   assert.equal(argsOf(h, "run").length, 1);
   assert.equal(argsOf(h, "plan").length, 2, "a stale refresh callback cannot replace a plan while deleting");
   assert.deepEqual(argsOf(h, "run")[0].args.slice(1),
-    ["purge", "run", "--plan", "1111111111111111", "--repo", "/one", "--topic", "A"]);
+    ["clean", "run", "--plan", "1111111111111111", "--kind", "archived", "--repo", "/one", "--topic", "A"]);
   finish({ code: 0, stdout: "DELETED_TOPICS=1\nDELETED_RUNS=2\nWORKTREES=1\nBRANCHES=1\nSESSIONS=2\nSPACES=1\nTABS=2" });
   await h.drain();
   assert.match(texts(d.root()).join("\n"), /成功 10 项.*空间 1、标签页 2/);
@@ -286,7 +304,7 @@ test("PLAN_CHANGED refreshes the preview and waits for a second confirmation", a
   const h = harness(), panel = h.panel();
   let generation = 1;
   h.respond(({ args }) => {
-    if (args[2] === "plan") return { code: 0, stdout: JSON.stringify(plan({ plan: String(generation).repeat(16) })) };
+    if (args[2] === "plan") return { code: 0, stdout: cleanJSON(plan({ plan: String(generation).repeat(16) })) };
     if (args[2] === "run" && generation === 1) {
       generation = 2;
       return { code: 3, stdout: "FAILURE=PLAN_CHANGED\nPLAN=2222222222222222" };
@@ -317,7 +335,7 @@ test("a changed remote plan refreshes only unfinished groups and does not delete
       changed = true;
       return { code: 3, stdout: "FAILURE=PLAN_CHANGED\nPLAN=2222222222222222" };
     }
-    if (args[2] === "plan" && on === "remote" && changed) return { code: 0, stdout: JSON.stringify(plan({
+    if (args[2] === "plan" && on === "remote" && changed) return { code: 0, stdout: cleanJSON(plan({
       plan: "2222222222222222", repos: ["/two"], topics: [{ repo: "/two", id: "B", title: "归档 B" }],
     })) };
     return null;
@@ -376,10 +394,10 @@ ${JSON.stringify({
   const d = await openSingle(h, panel, migrated);
   assert.equal(d.p.role, "purge");
   assert.deepEqual(argsOf(h, "plan")[0].args.slice(1),
-    ["purge", "plan", "--repo", "/two", "--topic", "hreview-old", "--json"]);
+    ["clean", "plan", "--kind", "archived", "--repo", "/two", "--topic", "hreview-old", "--json"]);
   click(d.root(), "go", h.cx); await h.drain();
   assert.deepEqual(argsOf(h, "run")[0].args.slice(1),
-    ["purge", "run", "--plan", "1111111111111111", "--repo", "/two", "--topic", "hreview-old"]);
+    ["clean", "run", "--plan", "1111111111111111", "--kind", "archived", "--repo", "/two", "--topic", "hreview-old"]);
   assert.equal(argsOf(h, "run")[0].on, "remote");
 });
 
@@ -397,7 +415,7 @@ test("each refresh reads requests, auto opens once per machine and ID, and cance
   assert.deepEqual(p.groups[0].repos, ["/one", "/two"]);
   assert.deepEqual(values(argsOf(h, "plan")[0].args, "--topic"), []);
   click(h.render(dialog, p), "cancel", h.cx); await h.drain();
-  assert.deepEqual(argsOf(h, "request")[0].args.slice(1), ["purge", "request", "--close", "req-1", "--state", "cancelled"]);
+  assert.deepEqual(argsOf(h, "request")[0].args.slice(1), ["clean", "request", "--close", "req-1", "--state", "cancelled"]);
   assert.equal(argsOf(h, "request")[0].on, "remote");
   assert.equal(argsOf(h, "run").length, 0);
   panel.startOver(); panel.refresh(h.cx); await h.drain();
@@ -418,7 +436,7 @@ test("a request completes with a literal result after execution, and close failu
   click(h.render(d, p), "go", h.cx); await h.drain();
   assert.match(d.failed, /关闭删除申请失败/);
   const receipt = argsOf(h, "request")[0];
-  assert.deepEqual(receipt.args.slice(1, 7), ["purge", "request", "--close", "req-1", "--state", "done"]);
+  assert.deepEqual(receipt.args.slice(1, 7), ["clean", "request", "--close", "req-1", "--state", "done"]);
   assert.match(values(receipt.args, "--result")[0], /成功 1 项/);
   assert.equal(receipt.on, "remote");
   rejectClose = false;
@@ -426,6 +444,22 @@ test("a request completes with a literal result after execution, and close failu
   assert.equal(argsOf(h, "request").length, 2);
   assert.equal(argsOf(h, "run").length, 1);
   assert.equal(h.closed.length, 1);
+});
+
+test("clean requests preserve their selected runs and Topics without expanding to other repositories", async () => {
+  const target = topic("/two", "B"), h = harness(snapshot([target])), panel = h.panel("remote");
+  const scope = { kind: ["archived"], repo: [], run: ["/two/.cc-dispatch/dev-selected"], topic: ["B"] };
+  h.request({ ...request(), scope });
+  panel.refresh(h.cx); await h.drain();
+  const p = h.overlays[0].props, dialog = h.dialog(p);
+  await h.drain();
+  assert.deepEqual(p.groups[0].repos, ["/two"]);
+  assert.deepEqual(argsOf(h, "plan")[0].args.slice(1), ["clean", "plan", "--kind", "archived",
+    "--repo", "/two", "--topic", "B", "--run", "/two/.cc-dispatch/dev-selected", "--json"]);
+  click(h.render(dialog, p), "go", h.cx); await h.drain();
+  assert.deepEqual(argsOf(h, "run")[0].args.slice(1), ["clean", "run", "--plan", "1111111111111111",
+    "--kind", "archived", "--repo", "/two", "--topic", "B", "--run", "/two/.cc-dispatch/dev-selected"]);
+  assert.ok(h.calls.every((call) => call.on === "remote"));
 });
 
 test("a request remains open after PLAN_CHANGED and records partial failures when finally executed", async () => {
@@ -450,7 +484,7 @@ test("a request remains open after PLAN_CHANGED and records partial failures whe
 
 test("invalid previews, source errors and scopes expanded by repeated IDs never enable deletion", async () => {
   const h = harness(), panel = h.panel();
-  h.respond(({ args }) => args[2] === "plan" ? { code: 0, stdout: JSON.stringify(plan({
+  h.respond(({ args }) => args[2] === "plan" ? { code: 0, stdout: cleanJSON(plan({
     topics: [...plan().topics, { repo: "/one", id: "outside", title: "其他空间" }],
   })) } : null);
   const d = await openSingle(h, panel, panel.topics[0]);

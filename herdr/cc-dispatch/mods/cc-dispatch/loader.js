@@ -1,6 +1,6 @@
 // What the panel reads from disk. Takes its I/O as arguments ({ sh, py, readText }) so
 // herdr/tests/loader.test.mjs can run it under node; main.js passes Herdr's exec/readTextFile.
-import { LIST_SCRIPT, EXISTS_SCRIPT, DIFF_SCRIPT, CONTROL_SCRIPT, TOPIC_SCRIPT, QUOTA_SCRIPT, parseJSON, parseMetaDump, parseControls, parseArchived, parseAsks, parseTopics, parseStates, parseMessageSummaries, queuedByRun, ANSWER_SCRIPT, buildRuns, buildTopics, topicDir, runRoots, prettyReport, taskPath, mainKey } from "./model.js";
+import { LIST_SCRIPT, EXISTS_SCRIPT, DIFF_SCRIPT, CONTROL_SCRIPT, TOPIC_SCRIPT, QUOTA_SCRIPT, parseJSON, parseFormats, parseMetaDump, parseControls, parseArchived, parseAsks, parseTopics, parseStates, parseMessageSummaries, queuedByRun, ANSWER_SCRIPT, buildRuns, buildTopics, topicDir, runRoots, prettyReport, taskPath, mainKey } from "./model.js";
 import { STATS_PY, statsRequest } from "./stats.js";
 import { BG_PY, bgRequest, LIVE_SCRIPT, parseLive } from "./bg.js";
 
@@ -16,40 +16,44 @@ export async function findRepo({ sh }, folder) {
  * that still has one, so a space shows the Topics it started wherever they are kept.
  */
 export async function knownRoots({ sh }) {
-  const r = await sh('f="${CC_DISPATCH_REPOS:-$HOME/.cc-dispatch/repos}"; [ -f "$f" ] || exit 0; while IFS= read -r d; do [ -d "$d/.cc-dispatch" ] && printf "%s/.cc-dispatch\\n" "$d"; done < "$f"; exit 0');
+  const r = await sh('f="${CC_DISPATCH_REPOS:-$HOME/.cc-dispatch/repos}"; [ -f "$f" ] || exit 0; while IFS= read -r d; do { [ -d "$d/.cc-dispatch" ] || [ -e "$d/.cc-dispatch.migrating" ] || [ -e "$d/.cc-dispatch.old" ]; } && printf "%s/.cc-dispatch\\n" "$d"; done < "$f"; exit 0');
   return (r.stdout ?? "").split("\n").filter(Boolean);
 }
 
 /** One request per execution machine, beside that machine's repository registry. */
 export async function loadPurgeRequest({ sh }) {
-  const r = await sh('f="${CC_DISPATCH_REPOS:-$HOME/.cc-dispatch/repos}"; d=$(dirname "$f"); [ -f "$d/purge-request.json" ] || exit 0; cat "$d/purge-request.json"');
+  const r = await sh('f="${CC_DISPATCH_REPOS:-$HOME/.cc-dispatch/repos}"; d=$(dirname "$f"); [ -f "$d/clean-request.json" ] || exit 0; cat "$d/clean-request.json"');
   if (r.code !== 0) return { request: null, error: (r.stderr ?? "").trim() || `退出码 ${r.code}` };
   if (!(r.stdout ?? "").trim()) return { request: null, error: null };
   const p = parseJSON(r.stdout);
+  const strings = (items) => Array.isArray(items) && items.every((item) => typeof item === "string" && item.length > 0);
   if (!p || !["open", "done", "cancelled"].includes(p.state) || typeof p.id !== "string" || !p.id
-    || !Array.isArray(p.repos) || !p.repos.every((repo) => typeof repo === "string" && repo.startsWith("/"))
-    || typeof p.why !== "string" || !p.by || (p.by.agent !== null && typeof p.by.agent !== "string")) {
-    return { request: null, error: "purge-request.json 格式不正确，请检查删除申请。" };
+    || !strings(p.scope?.kind) || p.scope.kind.length !== 1 || p.scope.kind[0] !== "archived"
+    || !strings(p.scope.repo) || !p.scope.repo.every((repo) => repo.startsWith("/"))
+    || !strings(p.scope.run) || !p.scope.run.every((dir) => dir.startsWith("/")) || !strings(p.scope.topic)
+    || typeof p.why !== "string" || typeof p.terminal !== "string" || !p.terminal
+    || (p.result !== null && typeof p.result !== "string")) {
+    return { request: null, error: "clean-request.json 格式不正确，请检查删除申请。" };
   }
   return { request: p.state === "open" ? p : null, error: null };
 }
 
 /**
  * Runs under the shown repo, under the `known` run folders (knownRoots) and under every live helper's run
- * folder, merged with the live terminals. Returns { runs, topics, states, error }; Topics include drafts
+ * folder, merged with the live terminals. Returns { runs, topics, states, formats, error }; Topics include drafts
  * without helpers.
  */
 export async function loadRuns({ sh }, repo, terminals, known = []) {
   const roots = [...new Set([...runRoots(repo, terminals), ...known])].sort();
-  if (!roots.length) return { runs: [], topics: [], states: {}, error: null };
+  if (!roots.length) return { runs: [], topics: [], states: {}, formats: {}, error: null };
   const r = await sh(LIST_SCRIPT, roots);
-  if (r.code !== 0 && !r.stdout) return { runs: [], topics: [], states: {}, error: (r.stderr ?? "").trim() || `退出码 ${r.code}` };
+  if (r.code !== 0 && !r.stdout) return { runs: [], topics: [], states: {}, formats: {}, error: (r.stderr ?? "").trim() || `退出码 ${r.code}` };
   const states = parseStates(r.stdout);
   const topics = parseTopics(r.stdout);
   const runs = buildRuns(parseMetaDump(r.stdout), terminals, parseControls(r.stdout), parseArchived(r.stdout), parseAsks(r.stdout), states, topics);
   const queue = queuedByRun(r.stdout);
   for (const run of runs) run.queued = queue[run.dir] ?? [];
-  return { runs, topics: buildTopics(runs, topics, states, parseMessageSummaries(r.stdout)), states, error: null };
+  return { runs, topics: buildTopics(runs, topics, states, parseMessageSummaries(r.stdout)), states, formats: parseFormats(r.stdout), error: null };
 }
 
 /** Records the person's answer to one of a run's open items (model.js answerRecord) in <run>/answers.jsonl. */
@@ -78,8 +82,8 @@ export async function controlRun({ sh }, r, op) {
   return { ok: res.code === 0, text };
 }
 
-/** Tidy and purge look up every helper's native sessions and can run past exec's 30-second default. */
-const LONG_COMMANDS = new Set(["tidy", "purge"]);
+/** Clean looks up every helper's native sessions and can run past exec's 30-second default. */
+const LONG_COMMANDS = new Set(["clean"]);
 export const LONG_COMMAND_TIMEOUT = 600000;
 
 /** Invoke hd_dispatch.py with literal argv, including the leading command ("topic", "release", ...). */

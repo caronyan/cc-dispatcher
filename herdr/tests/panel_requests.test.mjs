@@ -42,7 +42,7 @@ function harness(kind) {
     focused: () => ({ space: "space", cwd: folder }),
     agents: () => [], terminals: () => [], layout: () => null, checking: () => true,
     findRepo: async () => "/r", knownRoots: async () => [],
-    loadRuns: async () => ({ runs: [run], topics: [], states: {}, error: null }),
+    loadRuns: async () => ({ runs: [run], topics: [], states: {}, formats: {}, error: null }),
     loadStats: async () => ({ calls: {}, runs: {}, finished: {}, pending: {} }),
     loadBg: async () => ({ runs: {}, sessions: {} }),
     loadQuota: async () => kind === "quota" ? query() : null,

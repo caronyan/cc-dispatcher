@@ -83,7 +83,7 @@ test("loadRuns keeps its public shape while both raw consumers receive the compo
     calls.push({ script, roots });
     return { code: 0, stdout: mixedDump() };
   } }, "/r", [], ["/other/.cc-dispatch"]);
-  assert.deepEqual(Object.keys(loaded).sort(), ["error", "runs", "states", "topics"]);
+  assert.deepEqual(Object.keys(loaded).sort(), ["error", "formats", "runs", "states", "topics"]);
   assert.equal(loaded.error, null);
   assert.equal(loaded.runs.length, 4);
   assert.equal(loaded.topics.length, 4);

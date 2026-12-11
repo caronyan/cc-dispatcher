@@ -93,8 +93,10 @@ const tidyResult = (r) => {
     : skipped?.[0] === "skipped" ? `未通知主 agent：${skipped.slice(1).join(" · ") || "未提供原因"}` : null };
 };
 const purgeArgs = (group) => [
+  "--kind", "archived",
   ...group.repos.flatMap((repo) => ["--repo", repo]),
-  ...[...new Set((group.items ?? []).map((topic) => topic.id))].flatMap((id) => ["--topic", id]),
+  ...[...new Set(group.topics ?? (group.items ?? []).map((topic) => topic.id))].flatMap((id) => ["--topic", id]),
+  ...(group.runs ?? []).flatMap((dir) => ["--run", dir]),
 ];
 const purgeRunDir = (run) => run.run.startsWith("/") ? run.run : `${run.repo === "/" ? "" : run.repo}/.cc-dispatch/${run.run}`;
 const purgeSources = (entry) => [
@@ -577,7 +579,7 @@ export default class Dispatch extends View {
       return;
     }
     if (this.role !== "panel") return;
-    this.runs = []; this.topics = []; this.states = {}; this.error = null; this.repo = null; this.on = null; this.ctxKey = null; this.place = null; this.liveKey = null;
+    this.runs = []; this.topics = []; this.states = {}; this.formats = {}; this.error = null; this.repo = null; this.on = null; this.ctxKey = null; this.place = null; this.liveKey = null;
     this.open = null; this.fold = new Map(); this.groupFold = new Map(); this.bgMore = new Map(); this.showOld = false; this.showArchived = false; this.headerMenu = null; this.loading = false; this.token = 0; this.lastAgent = null;
     this.stats = { calls: {}, runs: {}, finished: {}, pending: {} }; this.statsFor = new Map(); this.statsBusy = false;
     this.bg = { runs: {}, sessions: {} };
@@ -686,11 +688,11 @@ export default class Dispatch extends View {
         const repo = ctx ? await findRepo(files, ctx.folder) : null;
         const known = await knownRoots(files);
         if (token !== this.token) return;
-        const { runs, topics, states, error } = await loadRuns(files, repo, terminals() ?? [], known);
+        const { runs, topics, states, formats, error } = await loadRuns(files, repo, terminals() ?? [], known);
         if (token !== this.token) return;
         const place = `${ctx?.on ?? null}|${repo}`;
         if (place !== this.place) { this.place = place; this.startOver(); }
-        this.repo = repo; this.runs = runs; this.topics = topics; this.states = states; this.error = error;
+        this.repo = repo; this.runs = runs; this.topics = topics; this.states = states; this.formats = formats ?? {}; this.error = error;
         this.rebuildDerived();
         // Operations that finished before this read began are now shown as they are; later ones read again.
         let again = false;
@@ -708,6 +710,8 @@ export default class Dispatch extends View {
         let reread = false;
         const places = new Set([repo, ...this.split().mine.map(topicRepo)].filter(Boolean));
         for (const place of places) {
+          const state = this.formats[`${place === "/" ? "" : place}/.cc-dispatch`]?.state;
+          if (state && !["CURRENT", "NEW"].includes(state)) continue;
           const canDeliver = !checking() && (topics.some((topic) => topicRepo(topic) === place)
             || (await files.sh('test -d "$1/.cc-dispatch/topics"', [place])).code === 0);
           if (token !== this.token) return;
@@ -720,7 +724,7 @@ export default class Dispatch extends View {
         if (reread) {
           const next = await loadRuns(files, repo, terminals() ?? [], known);
           if (token !== this.token) return;
-          this.runs = next.runs; this.topics = next.topics; this.states = next.states; this.error = next.error;
+          this.runs = next.runs; this.topics = next.topics; this.states = next.states; this.formats = next.formats ?? {}; this.error = next.error;
           this.rebuildDerived();
         }
         const purge = await loadPurgeRequest(files);
@@ -846,6 +850,7 @@ export default class Dispatch extends View {
     // another folder of the same repo) only re-reads; what is shown starts over only when the repo changes.
     const ctx = this.context(), key = ctx ? `${ctx.on}|${ctx.folder}` : "";
     if (key !== this.ctxKey) {
+      if ((ctx?.on ?? null) !== (this.ctx?.on ?? null)) this.formats = {};
       this.ctxKey = key; this.ctx = ctx; this.token++; this.loading = false; this.statsBusy = false;
       later(cx, (cx) => this.refresh(cx));
     }
@@ -1199,6 +1204,17 @@ export default class Dispatch extends View {
     const done = () => { body.children(items); this.scrollToJump(cx); return this.renderOthers(t, body, others); };
     const { mine, others } = this.spaceSplit;
     if (this.error) items.push(note(t, this.error, t.ansi1).mt(8));
+    const space = (spaces() ?? []).find((space) => space.active), on = this.ctx?.on ?? null;
+    for (const [root, format] of Object.entries(this.formats ?? {})) {
+      if (!["OUTDATED", "BAD", "INTERRUPTED", "NEWER"].includes(format.state)) continue;
+      const repo = root.replace(/\/\.cc-dispatch\/?$/, "") || "/", newer = format.state === "NEWER";
+      const text = newer ? "这台机器的 cc-dispatcher 比数据旧，请更新"
+        : format.state === "OUTDATED" ? `${baseName(repo)} 的数据需要升级（第 ${format.format} 版 → 第 ${format.latest} 版）`
+          : `${baseName(repo)} 的数据需要处理`;
+      items.push(div().id(`ops-${root}`).mt(8).text_color(t.ansi3).child(text)
+        .when(!newer, (el) => el.cursor_pointer().hover((style) => style.opacity(0.82))
+          .on_click((_event, cx) => this.summonOps(cx, { on, space: space?.id, folder: repo, repo }))));
+    }
     items.push(...this.addingRows(t, "topic").map((row) => row.mt(8).rounded(8).border_1().border_color(t.border)));
     if (!mine.length && !this.addingRows(t, "topic").length) {
       items.push(v_flex().mt(8).p(8).gap(6)
@@ -1500,6 +1516,24 @@ export default class Dispatch extends View {
         const argv = parseJSON(outputValue(res.out, "ARGV")), message = parseJSON(outputValue(res.out, "MESSAGE"));
         if (!Array.isArray(argv) || !argv.length || typeof message !== "string") throw new Error("读不到续上 session 的命令。");
         await run("tab.new", { space: p.space, folder: outputValue(res.out, "CWD") || sourceRepo(p), argv, task: message });
+      } catch (e) { this.error = String(e?.message ?? e); }
+      finally { busy.delete(key); cx.notify(); }
+    });
+  }
+
+  summonOps(cx, p) {
+    const key = JSON.stringify([p.on ?? null, p.repo]), busy = this.summoningOps ??= new Set();
+    if (busy.has(key)) return;
+    busy.add(key); cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const [table, programs] = await Promise.all([dispatchTable(io(p.on), null), knownAgents({ on: p.on })]);
+        const program = programs.find((program) => program.installed && program.run?.length && mainKey(program.key) === mainKey(table.topic.owner));
+        if (!program) throw new Error("找不到派发表指定的负责人程序，请先安装后重试。");
+        const args = `--repo=${p.repo}`;
+        const task = mainKey(program.key) === "claude" ? `/cc-herdr-dispatch-ops ${args}`
+          : `按 cc-herdr-dispatch-ops skill 执行，参数：${args}`;
+        await run("tab.new", { space: p.space, folder: p.folder, argv: await mainArgv(program, p.on), task });
       } catch (e) { this.error = String(e?.message ?? e); }
       finally { busy.delete(key); cx.notify(); }
     });
@@ -1974,11 +2008,14 @@ export default class Dispatch extends View {
     this.tidyLoading = true; this.tidyPlan = null; this.failed = null; cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const res = await topicCmd(io(p.on ?? null), p.hd, ["tidy", "plan", "--run", p.run.dir, "--json"]);
+        const res = await topicCmd(io(p.on ?? null), p.hd, ["clean", "plan", "--kind", "tidy", "--run", p.run.dir, "--json"]);
         if (this.tidyClosed) return;
         const plan = res.ok ? parseTidyPlan(res.out) : null;
+        const blocked = parseJSON(res.out)?.kinds?.tidy?.blocked;
         if (!res.ok) this.failed = `读取整理预览失败：${outputValue(res.out, "FAILURE") ?? ""} ${commandError(res.out)}`.trim();
+        else if (typeof blocked === "string" && blocked) this.failed = blocked;
         else if (!plan || plan.run !== p.run.dir) this.failed = "整理预览格式或来源不正确，请刷新后重试。";
+        else if (plan.blocked.length) this.failed = plan.blocked.join("；");
         else this.tidyPlan = plan;
       } catch (e) {
         if (!this.tidyClosed) this.failed = `读取整理预览失败：${e?.message ?? e}`;
@@ -2006,7 +2043,7 @@ export default class Dispatch extends View {
     cx.spawn(async (cx) => {
       let changed = false;
       try {
-        const res = await topicCmd(io(p.on ?? null), p.hd, ["tidy", "run", "--run", p.run.dir, "--plan", plan.plan])
+        const res = await topicCmd(io(p.on ?? null), p.hd, ["clean", "run", "--kind", "tidy", "--run", p.run.dir, "--plan", plan.plan])
           .catch((e) => ({ ok: false, out: String(e?.message ?? e) }));
         if (outputValue(res.out, "FAILURE") === "PLAN_CHANGED") {
           changed = true; this.tidyNotice = "内容有变化，请再确认";
@@ -2060,14 +2097,15 @@ export default class Dispatch extends View {
       group.items.push({ ...this.topicProps(topic), on });
     }
     if (request) {
-      const repos = request.repos.length ? request.repos : [this.repo,
-        ...known.map((root) => topicRepo(runScope({ dir: `${root}/_` })))].filter(Boolean);
+      const scope = request.scope;
+      const repos = scope.repo.length ? scope.repo : scope.run.length ? scope.run.map((dir) => topicRepo(runScope({ dir })))
+        : [this.repo, ...known.map((root) => topicRepo(runScope({ dir: `${root}/_` })))].filter(Boolean);
       const on = this.ctx?.on ?? null;
-      groups.set(on, { on, hd: this.topicHD(null), repos: [...new Set(repos)], items: null });
+      groups.set(on, { on, hd: this.topicHD(null), repos: [...new Set(repos)], items: null, topics: scope.topic, runs: scope.run });
     }
     openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 660, height: 640,
       props: { role: "purge", groups: [...groups.values()], request, on: this.ctx?.on ?? null, hd: this.topicHD(null),
-        title: request ? `${agentLabel(request.by.agent) || "agent"} 申请删除全部已归档 Topic`
+        title: request ? `${agentLabel((terminals() ?? []).find((terminal) => terminal.address === request.terminal)?.program?.key) || "agent"} 申请删除全部已归档 Topic`
           : all || topics.length !== 1 ? "删除全部已归档 Topic？" : `删除 ${topics[0].title}？` } });
   }
 
@@ -2085,7 +2123,7 @@ export default class Dispatch extends View {
           return "无法确定删除内容的来源仓库，已停止操作。请刷新面板后重试。";
         }
         try {
-          const res = await topicCmd(io(group.on), group.hd, ["purge", "plan", ...purgeArgs(group), "--json"]);
+          const res = await topicCmd(io(group.on), group.hd, ["clean", "plan", ...purgeArgs(group), "--json"]);
           if (!res.ok) return `读取删除预览失败：${outputValue(res.out, "FAILURE") ?? ""} ${commandError(res.out)}`.trim();
           const plan = parsePurgePlan(res.out);
           if (!plan || plan.repos.some((repo) => !group.repos.includes(repo))) return "删除预览格式或来源不正确，请刷新后重试。";
@@ -2124,7 +2162,7 @@ export default class Dispatch extends View {
 
   async closePurgeRequest(p, state, result = null) {
     if (!p.request || this.requestClosed) return true;
-    const res = await topicCmd(io(p.on ?? null), p.hd, ["purge", "request", "--close", p.request.id, "--state", state,
+    const res = await topicCmd(io(p.on ?? null), p.hd, ["clean", "request", "--close", p.request.id, "--state", state,
       ...(result == null ? [] : ["--result", result])]).catch((e) => ({ ok: false, out: String(e?.message ?? e) }));
     if (!res.ok) {
       this.failed = `关闭删除申请失败：${outputValue(res.out, "FAILURE") ?? ""} ${commandError(res.out)}`.trim();
@@ -2161,7 +2199,7 @@ export default class Dispatch extends View {
       try {
         for (const entry of entries) {
           const group = entry.group;
-          const res = await topicCmd(io(group.on), group.hd, ["purge", "run", "--plan", entry.plan.plan, ...purgeArgs(group)])
+          const res = await topicCmd(io(group.on), group.hd, ["clean", "run", "--plan", entry.plan.plan, ...purgeArgs(group)])
             .catch((e) => ({ ok: false, out: String(e?.message ?? e) }));
           if (outputValue(res.out, "FAILURE") === "PLAN_CHANGED") {
             changed = true; this.purgeNotice = "内容有变化，请再确认";

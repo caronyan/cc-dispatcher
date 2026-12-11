@@ -34,8 +34,11 @@ const plan = (extra = {}) => ({
     { call: "T3", name: "dev-T3", title: "尚未合入", reason: "unmerged", text: "已完成，改动还没合进集成分支" },
     { call: "working", name: "dev-working", title: "正在实现", reason: "working", text: "还在工作" },
   ],
-  unmerged: ["T3"], main: { address: "t-main" }, ...extra,
+  unmerged: ["T3"], main: { address: "t-main" }, blocked: [], ...extra,
 });
+const cleanJSON = (value) => JSON.stringify({ plan: value?.plan,
+  scope: { kind: ["tidy"], repo: [], run: [value?.run], topic: [] },
+  kinds: { tidy: value && { ...value, plan: "aaaaaaaaaaaaaaaa" } } });
 
 function snapshot({ repo = "/one", topicId = "A", taskId = "k1", runId = "dev-one", metas = [{}], cards = {} } = {}) {
   const dir = `${repo}/.cc-dispatch/${runId}`, states = { [dir]: { topic: topicId, task: taskId, title: "Task 标题", tasks: cards } };
@@ -100,12 +103,12 @@ function harness(initial = snapshot()) {
     exec: async (program, argv, options) => {
       const entry = { program, args: Array.from(argv).slice(3), on: options.on, script: argv[1] };
       scripts.push(entry);
-      if (entry.args[1] !== "tidy") return { code: 0, stdout: entry.args.filter((path) => files.has(path)).join("\n") };
+      if (entry.args[1] !== "clean") return { code: 0, stdout: entry.args.filter((path) => files.has(path)).join("\n") };
       calls.push(entry);
       const reply = respond && await respond(entry);
       if (reply) return reply;
       return entry.args[2] === "plan"
-        ? { code: 0, stdout: JSON.stringify(plan({ run: valueOf(entry.args, "--run") })) }
+        ? { code: 0, stdout: cleanJSON(plan({ run: valueOf(entry.args, "--run") })) }
         : { code: 0, stdout: "TIDIED=2\nTIDIED_CALLS=T1,check\nKEPT=2\nUNMERGED=T3\nNOTIFIED=t-main" };
     },
   });
@@ -151,18 +154,18 @@ const taskRoot = (panel, topic = panel.topics[0]) => {
 };
 
 test("tidy previews validate the full contract before confirmation", () => {
-  assert.deepEqual(model.parseTidyPlan(JSON.stringify(plan())), plan());
-  assert.ok(model.parseTidyPlan(JSON.stringify(plan({ main: { address: null } }))));
+  assert.deepEqual(model.parseTidyPlan(cleanJSON(plan())), plan());
+  assert.ok(model.parseTidyPlan(cleanJSON(plan({ main: { address: null } }))));
   for (const sessions of [[], [{ agent: "codex", id: "legacy", files: 3 }], null, "ignored legacy field"]) {
     const legacy = plan({ tidy: [tidyCall("T1", { sessions })] });
-    assert.deepEqual(model.parseTidyPlan(JSON.stringify(legacy)), legacy);
+    assert.deepEqual(model.parseTidyPlan(cleanJSON(legacy)), legacy);
   }
   for (const value of [null, [], {}, plan({ plan: "old" }), plan({ run: "relative" }),
     plan({ tidy: [{ ...tidyCall(), terminal: "true" }] }), plan({ tidy: [tidyCall(), tidyCall()] }),
     plan({ tidy: [tidyCall("T1", { worktree: false })] }), plan({ tidy: [tidyCall("T1", { refs: null })] }),
     plan({ keep: [{ call: "T3", reason: "unmerged" }] }), plan({ unmerged: [] }),
     plan({ unmerged: ["missing"] }), plan({ main: {} })]) {
-    assert.equal(model.parseTidyPlan(JSON.stringify(value)), null, JSON.stringify(value));
+    assert.equal(model.parseTidyPlan(cleanJSON(value)), null, JSON.stringify(value));
   }
 });
 
@@ -215,13 +218,13 @@ test("tidy preview shows titles, retained reasons and the main agent follow-up",
   }
   assert.doesNotMatch(text, /删除会话|删除 session/i);
   assert.deepEqual(argsOf(h, "plan").map((c) => [c.on, c.args.slice(1)]),
-    [["remote", ["tidy", "plan", "--run", d.p.run.dir, "--json"]]]);
+    [["remote", ["clean", "plan", "--kind", "tidy", "--run", d.p.run.dir, "--json"]]]);
   assert.equal(typeof byId(d.root(), "go").attrs.on_click, "function");
 });
 
 test("zero tidy calls keep confirmation disabled even when unmerged cards remain", async () => {
   const h = harness(), panel = h.panel();
-  h.respond(() => ({ code: 0, stdout: JSON.stringify(plan({ tidy: [] })) }));
+  h.respond(() => ({ code: 0, stdout: cleanJSON(plan({ tidy: [] })) }));
   const d = await openTidy(h, panel);
   assert.match(texts(d.root()).join("\n"), /将整理 0 个子 agent/);
   assert.equal(byId(d.root(), "go").attrs.on_click, undefined);
@@ -229,8 +232,20 @@ test("zero tidy calls keep confirmation disabled even when unmerged cards remain
   assert.equal(argsOf(h, "run").length, 0);
 });
 
+test("clean tidy blocks confirmation with the migration reason even without a per-run plan", async () => {
+  const h = harness(), panel = h.panel();
+  const envelope = JSON.parse(cleanJSON(plan()));
+  envelope.kinds.tidy = { runs: [], tidy: [], keep: [], unmerged: [], blocked: "先迁移 /two" };
+  h.respond(() => ({ code: 0, stdout: JSON.stringify(envelope) }));
+  const d = await openTidy(h, panel);
+  assert.ok(texts(d.root()).includes("先迁移 /two"));
+  assert.equal(byId(d.root(), "go").attrs.on_click, undefined);
+  d.view.runTidy(h.cx, d.p); await h.drain();
+  assert.equal(argsOf(h, "run").length, 0);
+});
+
 test("unreadable, incomplete or wrong-run previews cannot execute", async () => {
-  for (const stdout of ["{broken", "{}", JSON.stringify(plan({ run: "/two/.cc-dispatch/dev-one" }))]) {
+  for (const stdout of ["{broken", "{}", cleanJSON(plan({ run: "/two/.cc-dispatch/dev-one" }))]) {
     const h = harness(), panel = h.panel();
     h.respond(() => ({ code: 0, stdout }));
     const d = await openTidy(h, panel);
@@ -266,7 +281,7 @@ test("confirmation uses the preview id and locks duplicate dialogs, controls and
   assert.equal(argsOf(h, "run").length, 1);
   assert.equal(argsOf(h, "plan").length, 2);
   assert.deepEqual(argsOf(h, "run")[0].args.slice(1),
-    ["tidy", "run", "--run", d.p.run.dir, "--plan", "1111111111111111"]);
+    ["clean", "run", "--kind", "tidy", "--run", d.p.run.dir, "--plan", "1111111111111111"]);
   waiting.resolve({ code: 0, stdout: "TIDIED=2\nNOTIFIED=t-main" }); await h.drain();
   assert.match(texts(d.root()).join("\n"), /已整理 2 个子 agent/);
   assert.match(texts(d.root()).join("\n"), /已请主 agent 验收合并/);
@@ -283,7 +298,7 @@ test("PLAN_CHANGED refreshes the preview and requires another confirmation", asy
   const h = harness(), panel = h.panel();
   let generation = 1;
   h.respond(({ args }) => {
-    if (args[2] === "plan") return { code: 0, stdout: JSON.stringify(plan({ plan: String(generation).repeat(16) })) };
+    if (args[2] === "plan") return { code: 0, stdout: cleanJSON(plan({ plan: String(generation).repeat(16) })) };
     if (args[2] === "run" && generation === 1) {
       generation++;
       return { code: 3, stdout: "PLAN=2222222222222222\nFAILURE=PLAN_CHANGED" };
@@ -444,7 +459,7 @@ test("closing a loading preview discards its late result", async () => {
   panel.openTidy(panel.topics[0], panel.topics[0].tasks[0]);
   const p = h.overlays.at(-1).props, d = h.dialog(p);
   click(h.render(d, p), "cancel", h.cx);
-  waiting.resolve({ code: 0, stdout: JSON.stringify(plan()) }); await h.drain();
+  waiting.resolve({ code: 0, stdout: cleanJSON(plan()) }); await h.drain();
   assert.equal(d.tidyPlan, null);
   assert.equal(h.closed.length, 1);
 });
@@ -459,8 +474,8 @@ test("tidy plan and run shell calls remove inherited HC_TERMINAL_ID and preserve
   };
   try {
     for (const args of [
-      ["tidy", "plan", "--run", `${root}/Task '$()' \`literal\`\n中文`, "--json"],
-      ["tidy", "run", "--run", `${root}/Task '$()' \`literal\`\n中文`, "--plan", "1111111111111111"],
+      ["clean", "plan", "--kind", "tidy", "--run", `${root}/Task '$()' \`literal\`\n中文`, "--json"],
+      ["clean", "run", "--kind", "tidy", "--run", `${root}/Task '$()' \`literal\`\n中文`, "--plan", "1111111111111111"],
     ]) {
       const r = await loader.topicCmd({ sh }, hd, args);
       assert.equal(r.ok, true, r.out);
@@ -469,11 +484,11 @@ test("tidy plan and run shell calls remove inherited HC_TERMINAL_ID and preserve
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("tidy and purge commands from the panel get the long timeout; other commands keep the default", async () => {
+test("clean commands from the panel get the long timeout; other commands keep the default", async () => {
   const seen = [];
   const sh = async (_script, args, timeout) => { seen.push([args[1], timeout]); return { code: 0, stdout: "", stderr: "" }; };
-  for (const cmd of ["tidy", "purge", "topic", "cleanup"]) await loader.topicCmd({ sh }, "/hd.py", [cmd, "plan"]);
-  assert.deepEqual(seen, [["tidy", loader.LONG_COMMAND_TIMEOUT], ["purge", loader.LONG_COMMAND_TIMEOUT],
+  for (const cmd of ["clean", "topic", "cleanup"]) await loader.topicCmd({ sh }, "/hd.py", [cmd, "plan"]);
+  assert.deepEqual(seen, [["clean", loader.LONG_COMMAND_TIMEOUT],
     ["topic", undefined], ["cleanup", undefined]]);
   assert.ok(loader.LONG_COMMAND_TIMEOUT > 30000);
 });

@@ -263,9 +263,9 @@ test("loadRuns scans Topic drafts, bound runs without helpers and corrupt files 
 });
 
 test("loadRuns exposes consistent Topic data when no roots exist or scanning fails", async () => {
-  assert.deepEqual(await loadRuns(io, null, []), { runs: [], topics: [], states: {}, error: null });
+  assert.deepEqual(await loadRuns(io, null, []), { runs: [], topics: [], states: {}, formats: {}, error: null });
   const failed = await loadRuns({ sh: async () => ({ code: 1, stdout: "", stderr: "failed" }) }, "/repo", []);
-  assert.deepEqual(failed, { runs: [], topics: [], states: {}, error: "failed" });
+  assert.deepEqual(failed, { runs: [], topics: [], states: {}, formats: {}, error: "failed" });
 });
 
 test("topicCmd passes each literal argument to sh and returns command output and code", async () => {

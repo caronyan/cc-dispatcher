@@ -296,8 +296,21 @@ export function findTopic(topics, id, repo = null) {
 }
 
 /** A destructive action needs a complete preview; unreadable plans never enable confirmation. */
+function parseCleanPlan(text, kind) {
+  const data = parseJSON(text), scope = data?.scope, child = data?.kinds?.[kind];
+  const strings = (items) => Array.isArray(items) && items.every((item) => typeof item === "string" && item.length > 0);
+  if (!objectJSON(data) || typeof data.plan !== "string" || !/^[0-9a-f]{16}$/.test(data.plan)
+    || !objectJSON(scope) || !strings(scope.kind) || scope.kind.length !== 1 || scope.kind[0] !== kind
+    || !strings(scope.repo) || !scope.repo.every((repo) => repo.startsWith("/"))
+    || !strings(scope.run) || !scope.run.every((dir) => dir.startsWith("/")) || !strings(scope.topic)
+    || !objectJSON(child)) return null;
+  const blocked = child.blocked === null ? [] : typeof child.blocked === "string" && child.blocked ? [child.blocked] : child.blocked;
+  if (!Array.isArray(blocked) || !blocked.every((item) => typeof item === "string")) return null;
+  return { ...child, plan: data.plan, blocked };
+}
+
 export function parsePurgePlan(text) {
-  const p = parseJSON(text);
+  const p = parseCleanPlan(text, "archived");
   const strings = (xs) => Array.isArray(xs) && xs.every((x) => typeof x === "string" && x.length > 0);
   if (!p || typeof p.plan !== "string" || !p.plan || !strings(p.repos)
     || !Array.isArray(p.topics) || !p.topics.every((x) => x && strings([x.repo, x.id]) && typeof x.title === "string")
@@ -313,7 +326,7 @@ export function parsePurgePlan(text) {
 
 /** Tidy only confirms a complete plan for the selected run. */
 export function parseTidyPlan(text) {
-  const p = parseJSON(text);
+  const p = parseCleanPlan(text, "tidy");
   const string = (s) => typeof s === "string" && s.length > 0;
   const strings = (xs) => Array.isArray(xs) && xs.every(string);
   const optional = (s) => s === null || string(s);
