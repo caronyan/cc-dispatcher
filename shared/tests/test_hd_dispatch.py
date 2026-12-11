@@ -50,6 +50,7 @@ class Env:
                         "commit", "-q", "--allow-empty", "-m", "init"], check=True)
         self.run_dir = self.repo / ".cc-dispatch" / "dev-x"
         self.run_dir.mkdir(parents=True)
+        module("hd_format").write_latest(self.repo)
         self.schema = self.root / "schema.json"
         self.schema.write_text(json.dumps(SCHEMA))
         self.set_terminals({"parent": {"address": "t1", "status": "working", "app": "claude-code",

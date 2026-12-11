@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from test_hd_dispatch import module
+
 USAGE = Path(__file__).resolve().parent.parent / "scripts" / "hd_usage.py"
 
 
@@ -15,6 +17,7 @@ class Usage(unittest.TestCase):
         self.home = self.root / "hd"
         self.repo = self.root / "repo"
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        module("hd_format").write_latest(self.repo)
         self.run_dir = self.repo / ".cc-dispatch" / "dev-x"
         (self.run_dir / "agents" / "a").mkdir(parents=True)
         (self.run_dir / "agents" / "a" / "meta.json").write_text(json.dumps({"call": "a", "parent": "t1", "session": "s1"}))
@@ -100,6 +103,24 @@ class Usage(unittest.TestCase):
         (self.run_dir / "control.json").write_text(json.dumps({"state": "running"}))
         (self.root / "quota.json").unlink()
         self.assertIsNone(self.hook())  # nothing known
+
+    def test_hook_skips_unsupported_repository_formats_without_output(self):
+        self.magpie(95)
+        version = self.repo / ".cc-dispatch" / "format.json"
+        for content in (None, "broken", '{"format":999999}'):
+            with self.subTest(content=content):
+                if content is None:
+                    version.unlink(missing_ok=True)
+                else:
+                    version.write_text(content)
+                before = {str(path): path.read_bytes() for path in self.repo.rglob("*") if path.is_file()}
+                result = self.sh("hook", stdin=json.dumps({"session_id": "s1", "cwd": str(self.repo),
+                                      "hook_event_name": "PostToolUse", **self.ask_call([], {})}))
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+                self.assertEqual(before, {str(path): path.read_bytes() for path in self.repo.rglob("*") if path.is_file()})
+        module("hd_format").write_latest(self.repo)
+        (self.repo / ".cc-dispatch.old").mkdir()
+        self.assertIsNone(self.hook())
 
     def ask_call(self, questions, answers):
         return {"tool_name": "AskUserQuestion", "tool_input": {"questions": questions},

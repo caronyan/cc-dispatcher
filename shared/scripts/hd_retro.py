@@ -22,6 +22,7 @@ Output is KEY=value lines: RUNS=<n>, OUT=<file>, BYTES=<n>, then RUN=<name> per 
 """
 import argparse
 import glob
+import importlib.util
 import json
 import os
 import re
@@ -29,6 +30,11 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+
+_spec = importlib.util.spec_from_file_location("hd_format", Path(__file__).with_name("hd_format.py"))
+assert _spec is not None and _spec.loader is not None
+hd_format = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(hd_format)
 
 LEDGER = ".retro-reviewed.json"
 LOG_MAX = 6000        # chars of a run's log.md
@@ -55,6 +61,7 @@ def ledger(root):
 
 
 def runs_of(root, days, include_reviewed):
+    hd_format.require_current(Path(root))
     base = Path(root) / ".cc-dispatch"
     done = ledger(root)
     since = time.time() - days * 86400
@@ -238,8 +245,18 @@ def said(path, windows):
     return sorted(out, key=lambda x: x[0])
 
 
+def require_repositories(root, runs):
+    repos = list(dict.fromkeys([root, *(Path(run).resolve().parent.parent for run in runs)]))
+    for repo in repos:
+        if not hd_format.is_current(repo):
+            hd_format.require_current(repo)
+    for repo in repos:
+        hd_format.require_current(repo)
+
+
 def cmd_digest(a):
     root = Path(a.root).resolve()
+    require_repositories(root, a.run)
     runs = [Path(r).resolve() for r in a.run] if a.run else runs_of(root, a.days, a.include_reviewed)
     parts = [f"# 复盘材料：{root.name}", "",
              f"生成于 {datetime.now().strftime('%Y-%m-%d %H:%M')}，共 {len(runs)} 个运行。",
@@ -283,6 +300,7 @@ def cmd_digest(a):
 
 def cmd_mark(a):
     root = Path(a.root).resolve()
+    require_repositories(root, a.run)
     path = root / ".cc-dispatch" / LEDGER
     done = ledger(root)
     for r in a.run:

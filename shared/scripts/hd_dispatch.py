@@ -232,6 +232,7 @@ def _sibling(name):
 
 
 store = _sibling("hd_store")
+hd_format = _sibling("hd_format")
 STORE = store.LocalFiles()
 read_json, write_json, file_lock = store.read_json, store.write_json, store.file_lock
 SETTLED = {"done", "idle", "error", "blocked"}
@@ -1379,7 +1380,23 @@ def working_helpers() -> list:
     and not done or idle (the same count as dev's per-run limit)."""
     repos = [Path(line) for line in REPOS.read_text().splitlines() if line.strip()] if REPOS.exists() else []
     found = []
+    terminals: list | None = None
     for repo in dict.fromkeys(repos):
+        if not hd_format.is_current(repo):
+            out(outdated=repo)
+            if terminals is None:
+                listing = hc_json("ls") or {}
+                terminals = (listing.get("terminals", []) if isinstance(listing, dict) else listing) or []
+            for terminal in terminals or []:
+                labels = terminal.get("labels") or {}
+                directory = labels.get("cc.dir")
+                status = terminal.get("status") or {}
+                status = status.get("state") if isinstance(status, dict) else status
+                if (directory and terminal.get("state") == "live"
+                        and status not in ("done", "idle")
+                        and Path(directory).resolve().is_relative_to(repo.resolve())):
+                    found.append(f"{directory}/{labels.get('cc.call') or terminal.get('name') or terminal.get('address')}")
+            continue
         for path in sorted((repo / ".cc-dispatch").glob("*/agents/*/meta.json")):
             meta = read_json(path, {})
             if not isinstance(meta, dict) or "name" not in meta or is_tidied(meta) or meta.get("open") is False:
@@ -1394,10 +1411,23 @@ def queue_rows() -> list:
     """The queue in order, without the calls of runs that are gone or no longer running and places offered
     too long ago. Read under queue_lock."""
     rows, now = read_json(QUEUE, []), time.time()
-    return [r for r in rows if isinstance(r, dict) and Path(r.get("run", "")).is_dir()
-            and not (Path(r["run"]) / "archived").exists()
-            and control(Path(r["run"]))["state"] in ("running", "paused")
-            and now - (r.get("offered") or now) < OFFER_TTL]
+    found = []
+    outdated = set()
+    for row in rows:
+        if not isinstance(row, dict) or not row.get("run"):
+            continue
+        run = Path(row["run"])
+        repo = repo_of_run(run)
+        if not hd_format.is_current(repo):
+            if repo not in outdated:
+                out(outdated=repo)
+                outdated.add(repo)
+            continue
+        if (run.is_dir() and not (run / "archived").exists()
+                and control(run)["state"] in ("running", "paused")
+                and now - (row.get("offered") or now) < OFFER_TTL):
+            found.append(row)
+    return found
 
 
 def take_place(run: Path, call: str, title):
@@ -3465,6 +3495,7 @@ def topic_repo(a):
         if r.returncode:
             a.topic_parser.error("--repo is required outside a git repository")
         repo = Path(r.stdout.strip()).resolve()
+    hd_format.require_current(repo)
     remember_repo(repo)
     return repo
 
@@ -7640,7 +7671,13 @@ def purge_known_repos(repos):
     known.add(purge_current_repo())
     if REPOS.exists():
         known.update(Path(line).expanduser().resolve() for line in REPOS.read_text().splitlines() if line.strip())
-    return sorted(known)
+    found = []
+    for repo in sorted(known):
+        if not hd_format.is_current(repo):
+            out(outdated=repo)
+            continue
+        found.append(repo)
+    return found
 
 
 def purge_scope(a):
@@ -9617,9 +9654,44 @@ def cmd_owner_input(a):
     out(draft="unknown" if typed is None else "true" if typed else "false")
 
 
+UNGATED = {"check", "migrate", "clean", "probe", "gate", "table", "main-settings", "owner-input", "snapshot"}
+
+
+def gate_repo(a):
+    if a.cmd in UNGATED:
+        return
+    runs = getattr(a, "run", None)
+    repos = getattr(a, "repo", None)
+    batch = getattr(a, "batch", None)
+    if runs:
+        targets = [repo_of_run(run) for run in (runs if isinstance(runs, list) else [runs])]
+    elif repos:
+        targets = [purge_current_repo(Path(repo).expanduser()) for repo in (repos if isinstance(repos, list) else [repos])]
+    elif batch:
+        directory = Path(batch).expanduser().resolve()
+        repo = next((parent.parent for parent in directory.parents if parent.name == ".cc-dispatch"), None)
+        targets = [repo] if repo is not None else []
+    elif getattr(a, "topic", None) or a.cmd in ("topic", "runs", "handoff"):
+        # These fall back to the repository of the working directory.
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+        targets = [Path(top.stdout.strip()).resolve()] if top.returncode == 0 else []
+    else:
+        targets = []
+    targets = list(dict.fromkeys(targets))
+    # Refuse on any outdated repository before marking a new one current, so a refusal writes nothing.
+    for repo in targets:
+        if not hd_format.is_current(repo):
+            hd_format.require_current(repo)
+    for repo in targets:
+        hd_format.require_current(repo)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
+    handlers = {}
+    handlers.update(_sibling("hd_migrate").register(sub))
+    handlers.update(_sibling("hd_ops").register(sub))
     sub.add_parser("probe")
     sub.add_parser("main-settings")
     g = sub.add_parser("gate", help="GATE=auto|ask: whether a kind of Task starts, or passes a point, without asking")
@@ -9768,6 +9840,7 @@ def main():
     rl.add_argument("--as-user", action="store_true")
     register_topic_parser(sub)
     a = p.parse_args()
+    gate_repo(a)
     if a.cmd == "purge" and a.purge_cmd == "request":
         if bool(a.close) != bool(a.state):
             p.error("--close and --state must be used together")
@@ -9783,7 +9856,7 @@ def main():
     try:
         {"main-settings": cmd_main_settings, "owner-input": cmd_owner_input, "topic": cmd_topic, "purge": cmd_purge, "tidy": cmd_tidy, "sweep": cmd_sweep, "card": cmd_card, "recover": cmd_recover, "adopt": cmd_adopt, "takeover": cmd_takeover, "release": cmd_release, "runs": cmd_runs, "delete": cmd_delete, "retire": cmd_retire, "ask": cmd_ask, "handoff": cmd_handoff, "handover": cmd_handover, "probe": cmd_probe, "gate": cmd_gate, "table": cmd_table, "snapshot": cmd_snapshot, "run": cmd_run, "send": cmd_send, "wait": cmd_wait, "collect": cmd_collect,
          "status": cmd_status, "diagnose": cmd_diagnose, "cleanup": cmd_cleanup, "freeze": cmd_freeze,
-         "pause": cmd_pause, "resume": cmd_resume, "stop": cmd_stop}[a.cmd](a)
+         "pause": cmd_pause, "resume": cmd_resume, "stop": cmd_stop, **handlers}[a.cmd](a)
     except FileUnreadable as e:
         fail(str(e), failure="FILE_DAMAGED" if e.damaged else "READ_FAILED", code=3)
     if a.cmd in ("wait", "collect"):

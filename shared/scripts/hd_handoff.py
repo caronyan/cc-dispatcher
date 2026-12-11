@@ -12,6 +12,7 @@ A package is a folder (a helper's: <run>/agents/<call>/handoff/r<k>/; a dispatch
 Everything is built from disk (task files, git, the session logs), so a package can be made for a helper
 whose terminal is long gone. Any agent that can run the cc-herdr-dispatch skills can read it.
 """
+import importlib.util
 import json
 import os
 import shlex
@@ -19,6 +20,11 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+
+_spec = importlib.util.spec_from_file_location("hd_format", Path(__file__).with_name("hd_format.py"))
+assert _spec is not None and _spec.loader is not None
+hd_format = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(hd_format)
 
 # Run folder prefixes that name their own skill; any other run is a dev run.
 SKILL_KINDS = ("research", "design", "review", "fix", "test", "report", "retro")
@@ -357,12 +363,19 @@ def read(pkg) -> dict:
     p = Path(pkg)
     if p.name == "handoff.json":
         p = p.parent
+    for parent in p.resolve().parents:
+        if parent.name == ".cc-dispatch":
+            hd_format.require_current(parent.parent)
+            break
     try:
         data = json.loads((p / "handoff.json").read_text())
     except (OSError, ValueError) as e:
         raise ValueError(f"no readable handoff.json in {p}: {e}")
     if data.get("format") != FORMAT:
         raise ValueError(f"{p}: format {data.get('format')!r}, expected {FORMAT}")
+    run = data.get("run")
+    if isinstance(run, str) and Path(run).parent.name == ".cc-dispatch":
+        hd_format.require_current(Path(run).resolve().parent.parent)
     missing = [f for f in data.get("files") or [] if not (p / f).exists()]
     if missing:
         raise ValueError(f"{p}: missing {', '.join(missing)}")

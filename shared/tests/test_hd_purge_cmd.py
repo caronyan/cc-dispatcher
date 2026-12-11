@@ -446,6 +446,7 @@ class PurgeCommands(unittest.TestCase):
         self.helper(run, dispatcher_agent="claude", session="shared-run")
         topic_log, run_log = self.claude("shared-topic"), self.claude("shared-run")
         other = self.w.root / "other-repo"
+        module("hd_format").write_latest(other)
         self.write(other / ".cc-dispatch" / "topics" / "other" / "topic.json", {
             "title": "Other Topic", "archived": None, "tasks": {"k1": {"agent": "claude", "session": "shared-topic"}}})
         directory = other / ".cc-dispatch" / "dev-finished"

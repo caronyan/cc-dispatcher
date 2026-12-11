@@ -252,6 +252,13 @@ def my_runs(cwd: str, sid: str, term: str) -> list:
     """Running cc-dispatch runs in cwd's repository whose main agent is this session or terminal."""
     top = subprocess.run(["git", "-C", cwd or ".", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
     base = Path(top.stdout.strip() if top.returncode == 0 else (cwd or "."))
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("hd_format", Path(__file__).with_name("hd_format.py"))
+    assert spec is not None and spec.loader is not None
+    hd_format = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hd_format)
+    if not hd_format.is_current(base):
+        return []
     runs = []
     for run in sorted((base / ".cc-dispatch").glob("*/")):
         c = _read(run / "control.json") or {"state": "running"}

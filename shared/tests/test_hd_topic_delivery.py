@@ -202,9 +202,13 @@ class TopicDelivery(unittest.TestCase):
     def test_delivery_in_an_unused_repository_creates_no_dispatch_files(self):
         unused = self.w.root / "unused"
         unused.mkdir()
+        module("hd_format").write_latest(unused)
+        before = self.hd.hd_format.fingerprint(unused)
+        directories = sorted(path.relative_to(unused) for path in unused.rglob("*") if path.is_dir())
         output = self.invoke("topic", "deliver", "--repo", unused)
         self.assertIn("DELIVERED=", output)
-        self.assertEqual(list(unused.iterdir()), [])
+        self.assertEqual(self.hd.hd_format.fingerprint(unused), before)
+        self.assertEqual(sorted(path.relative_to(unused) for path in unused.rglob("*") if path.is_dir()), directories)
 
     def test_delivery_reports_updates_when_only_a_summary_or_outbox_changed(self):
         mid = self.send()
