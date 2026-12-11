@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { STATS_PY, statsRequest, runTotals, topicTotals, fmtTok, fmtDur, callSpend } from "../cc-dispatch/mods/cc-dispatch/stats.js";
@@ -15,6 +15,11 @@ function fixture() {
   const codex = join(home, ".codex-api"), run = join(home, "repo/.cc-dispatch/dev-20261108-x");
   mkdirSync(join(codex, "sessions"), { recursive: true });
   mkdirSync(join(run, "agents/T1"), { recursive: true });
+  const scripts = join(home, ".claude/skills/cc-herdr-dispatch-dev/shared/scripts");
+  mkdirSync(join(scripts, "migrations"), { recursive: true });
+  writeFileSync(join(scripts, "hd_dispatch.py"), "raise RuntimeError('must not execute hd_dispatch.py')\n");
+  writeFileSync(join(scripts, "migrations/LATEST"), "3\n");
+  writeFileSync(join(home, "repo/.cc-dispatch/format.json"), '{"format":3}\n');
   const log = join(codex, "sessions/rollout-a.jsonl");
   writeFileSync(log,
     line("2026-11-08T03:00:00Z", "session_meta", { cwd: "/wt/T1" }) +
@@ -34,6 +39,57 @@ function fixture() {
 const stats = (home, req) => JSON.parse(execFileSync("python3", ["-I", "-c", STATS_PY, JSON.stringify(req)], {
   encoding: "utf8", env: { ...process.env, HOME: home, CODEX_HOME: "", CC_HD_HOME: join(home, "hd") },
 }));
+
+test("stats script: skips every incompatible repository before reading calls or state", () => {
+  const { home, run, r } = fixture();
+  try {
+    const runs = [r];
+    for (const [name, format] of [
+      ["outdated", '{"format":2}'], ["legacy", undefined], ["newer", '{"format":4}'],
+      ["broken", "{broken"], ["boolean", '{"format":true}'], ["negative", '{"format":-1}'],
+      ["fraction", '{"format":1.5}'], ["float", '{"format":3.0}'], ["array", "[]"],
+      ["migrating", '{"format":3}'], ["old-tree", '{"format":3}'],
+    ]) {
+      const root = join(home, name, ".cc-dispatch"), dir = join(root, "dev-one"), agentDir = join(dir, "agents/T1");
+      mkdirSync(agentDir, { recursive: true });
+      if (format !== undefined) writeFileSync(join(root, "format.json"), format);
+      if (name === "migrating") mkdirSync(root + ".migrating");
+      if (name === "old-tree") mkdirSync(root + ".old");
+      writeFileSync(join(dir, "state.json"), JSON.stringify({ tasks: { T1: { status: "merged" } }, finished: 1, pending_decisions: { bad: "skip" } }));
+      writeFileSync(join(agentDir, "events.jsonl"), JSON.stringify({ ev: "codex", commands: 99, files: 99 }) + "\n");
+      runs.push({ dir, calls: [{ key: `${dir}#T1`, agentDir }] });
+    }
+    const output = stats(home, statsRequest(runs));
+    assert.deepEqual(Object.keys(output.calls), [`${run}#T1`]);
+    assert.deepEqual(Object.keys(output.runs), [run]);
+    assert.deepEqual(Object.keys(output.finished), [run]);
+    assert.deepEqual(Object.keys(output.pending), [run]);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("stats script: compares whitespace JSON against the target installation's LATEST", () => {
+  const { home, run, r } = fixture();
+  try {
+    writeFileSync(join(home, ".claude/skills/cc-herdr-dispatch-dev/shared/scripts/migrations/LATEST"), " 7\t\r\n");
+    assert.deepEqual(stats(home, statsRequest([r])), { calls: {}, runs: {}, finished: {}, pending: {} });
+    writeFileSync(join(home, "repo/.cc-dispatch/format.json"), '{\n\t"format" : 7\r\n}\n');
+    const output = stats(home, statsRequest([r]));
+    assert.deepEqual(Object.keys(output.calls), [`${run}#T1`]);
+    assert.equal(output.runs[run].status.T1, "merged");
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("stats script: skips business data when installed LATEST is missing or malformed", () => {
+  const { home, r } = fixture();
+  try {
+    const path = join(home, ".claude/skills/cc-herdr-dispatch-dev/shared/scripts/migrations/LATEST");
+    for (const latest of ["bad", null]) {
+      if (latest === null) rmSync(path);
+      else writeFileSync(path, latest);
+      assert.deepEqual(stats(home, statsRequest([r])), { calls: {}, runs: {}, finished: {}, pending: {} });
+    }
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
 
 test("stats script: finds the helper's thread by its task file and totals its log", () => {
   const { home, run, r } = fixture();

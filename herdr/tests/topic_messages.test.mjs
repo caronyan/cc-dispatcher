@@ -54,14 +54,20 @@ test("summary sections isolate marker text and aggregate counts from deleted rec
 test("the real list script reads only summaries and keeps hostile message bodies outside the dump", async () => {
   const repo = realpathSync(mkdtempSync(join(tmpdir(), "cc-message-list-")));
   const dir = join(repo, ".cc-dispatch");
+  const latest = readFileSync(new URL("../../shared/scripts/migrations/LATEST", import.meta.url), "utf8");
+  const scripts = join(repo, ".claude/skills/cc-herdr-dispatch-dev/shared/scripts");
+  mkdirSync(join(scripts, "migrations"), { recursive: true });
+  writeFileSync(join(scripts, "hd_dispatch.py"), "raise RuntimeError('must not execute hd_dispatch.py')\n");
+  writeFileSync(join(scripts, "migrations/LATEST"), latest);
   mkdirSync(join(dir, "topics/A"), { recursive: true });
   mkdirSync(join(dir, "messages"));
+  writeFileSync(join(dir, "format.json"), JSON.stringify({ format: Number(latest) }) + "\n");
   writeFileSync(join(dir, "topics/A/topic.json"), JSON.stringify({ id: "A", tasks: {} }));
   writeFileSync(join(dir, "messages/A.json"), `${model.SEP}/injected\nBODY_MUST_NOT_BE_READ`);
   writeFileSync(join(dir, "messages/A.outbox.json"), "OUTBOX_MUST_NOT_BE_READ");
   writeFileSync(join(dir, "messages/A.summary.json"), JSON.stringify({ unacked: 2, open_in: 1 }));
   const sh = async (script, args) => {
-    const r = spawnSync("sh", ["-c", script, "_", ...args], { encoding: "utf8" });
+    const r = spawnSync("sh", ["-c", script, "_", ...args], { encoding: "utf8", env: { ...process.env, HOME: repo } });
     assert.doesNotMatch(r.stdout, /BODY_MUST_NOT_BE_READ|OUTBOX_MUST_NOT_BE_READ/);
     return { code: r.status, stdout: r.stdout, stderr: r.stderr };
   };

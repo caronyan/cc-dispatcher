@@ -1,16 +1,24 @@
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { findRepo, knownRoots, loadRuns, loadReport, loadTask, loadDiff, earlierReports, handOver, topicCmd, loadSummary, loadOwnerDraft, loadHandoffPrompt } from "../cc-dispatch/mods/cc-dispatch/loader.js";
 import { TOPIC_SCRIPT, topicRepo, topicKey, findTopic } from "../cc-dispatch/mods/cc-dispatch/model.js";
 
+const latest = readFileSync(new URL("../../shared/scripts/migrations/LATEST", import.meta.url), "utf8");
+const panelHome = realpathSync(mkdtempSync(join(tmpdir(), "ccd-panel-home-")));
+const panelScripts = join(panelHome, ".claude/skills/cc-herdr-dispatch-dev/shared/scripts");
+mkdirSync(join(panelScripts, "migrations"), { recursive: true });
+writeFileSync(join(panelScripts, "hd_dispatch.py"), "raise RuntimeError('must not execute hd_dispatch.py')\n");
+writeFileSync(join(panelScripts, "migrations/LATEST"), latest);
+after(() => rmSync(panelHome, { recursive: true, force: true }));
+
 // The same I/O main.js gives the loader, on a real shell.
 const io = {
   sh: async (script, args = []) => {
-    const r = spawnSync("sh", ["-c", script, "cc-dispatch-panel", ...args], { encoding: "utf8" });
+    const r = spawnSync("sh", ["-c", script, "cc-dispatch-panel", ...args], { encoding: "utf8", env: { ...process.env, HOME: panelHome } });
     return { code: r.status, stdout: r.stdout, stderr: r.stderr };
   },
   readText: async (p) => (existsSync(p) ? readFileSync(p, "utf8") : null),
@@ -54,6 +62,7 @@ function fixture() {
   const run = join(repo, ".cc-dispatch", "review-0107");
   const agent = join(run, "agents", "a");
   mkdirSync(agent, { recursive: true });
+  writeFileSync(join(repo, ".cc-dispatch/format.json"), JSON.stringify({ format: Number(latest) }) + "\n");
   const report = join(repo, "report.json");
   writeFileSync(join(agent, "meta.json"), JSON.stringify({ call: "a", name: "review-a", mode: "read", effort: "high",
     dir: repo, round: 2, report, agent_dir: agent, started_at: 1, report_check: "ok" }));

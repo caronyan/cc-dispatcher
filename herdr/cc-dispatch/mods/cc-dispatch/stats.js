@@ -16,6 +16,8 @@
 // live helper's gives the rollout paths, so the sqlite search is skipped. A handover after the last one
 // voids it: the new session is not in it yet.
 
+import { FORMAT_PY } from "./model.js";
+
 // argv[1]: {"calls": [{"key", "needle", "events", "live", "claude": [session], "cwd"}], "runs": [dir, ...]}
 // stdout:  {"calls": {key: {tokens, model, commands, files, first, last}},
 //           "runs": {dir: {status: {card: status}, cards: {card: {status, title, note, result, parked_why, by,
@@ -30,6 +32,27 @@ from datetime import datetime
 
 req = json.loads(sys.argv[1])
 home = os.path.expanduser("~")
+${FORMAT_PY}
+
+installed = sorted(path for path in glob.glob(os.path.join(home, ".claude/skills/cc-herdr-dispatch-*/shared/scripts/hd_dispatch.py")) if os.path.isfile(path))
+try:
+    with open(os.path.join(os.path.dirname(installed[0]), "migrations/LATEST")) as stream:
+        latest = format_latest(stream.read())
+except (OSError, ValueError, IndexError):
+    latest = None
+formats = {}
+
+def current_path(path):
+    repo, marker, rest = os.path.abspath(path).rpartition(os.sep + ".cc-dispatch" + os.sep)
+    if not marker:
+        return False
+    root = os.path.join(repo, ".cc-dispatch")
+    if root not in formats:
+        formats[root] = format_state(root, latest)[0]
+    return formats[root] in ("CURRENT", "NEW")
+
+req["runs"] = [path for path in req.get("runs", []) if current_path(path)]
+req["calls"] = [call for call in req.get("calls", []) if call.get("events") and current_path(call["events"])]
 homes, seen = [], set()
 for h in [os.environ.get("CODEX_HOME")] + sorted(glob.glob(os.path.join(home, ".codex*"))):
     if h and os.path.isdir(h) and os.path.realpath(h) not in seen:

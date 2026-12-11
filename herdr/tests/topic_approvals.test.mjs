@@ -65,14 +65,21 @@ test("damaged approval files are flagged without inventing pending or handled en
 test("LIST_SCRIPT reads approvals alongside Topics through loadRuns and isolates every older section parser", async () => {
   const repo = mkdtempSync(join(tmpdir(), "cc-approvals-")), root = join(repo, ".cc-dispatch");
   try {
+    const latest = readFileSync(new URL("../../shared/scripts/migrations/LATEST", import.meta.url), "utf8");
+    const scripts = join(repo, ".claude/skills/cc-herdr-dispatch-dev/shared/scripts");
+    mkdirSync(join(scripts, "migrations"), { recursive: true });
+    writeFileSync(join(scripts, "hd_dispatch.py"), "raise RuntimeError('must not execute hd_dispatch.py')\n");
+    writeFileSync(join(scripts, "migrations/LATEST"), latest);
+    const env = { ...process.env, HOME: repo };
     const topicDir = join(root, "topics/A"), runDir = join(root, "dev-one");
     mkdirSync(topicDir, { recursive: true }); mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(root, "format.json"), JSON.stringify({ format: Number(latest) }) + "\n");
     writeFileSync(join(topicDir, "topic.json"), JSON.stringify({ id: "A", title: "Target", tasks: {} }));
     writeFileSync(join(topicDir, "backlog.json"), JSON.stringify({ items: [{ id: "b1", text: "idea" }] }));
     writeFileSync(join(topicDir, "approvals.json"), JSON.stringify({ items: [item()], next: 2 }));
     writeFileSync(join(runDir, "asks.json"), JSON.stringify({ q: { kind: "question", title: "Question" } }));
     writeFileSync(join(runDir, "state.json"), JSON.stringify({ finished: 30 }));
-    const dump = execFileSync("sh", ["-c", model.LIST_SCRIPT, "test", root], { encoding: "utf8" });
+    const dump = execFileSync("sh", ["-c", model.LIST_SCRIPT, "test", root], { encoding: "utf8", env });
     const loaded = await loader.loadRuns({ sh: async () => ({ code: 0, stdout: dump }) }, repo, []);
     assert.equal(loaded.error, null);
     assert.deepEqual(target(loaded.topics).approvals.open.map((entry) => entry.id), ["a1"]);
@@ -84,7 +91,7 @@ test("LIST_SCRIPT reads approvals alongside Topics through loadRuns and isolates
     assert.deepEqual(model.parseArchived(dump), {});
     assert.deepEqual(model.parseMessageSummaries(dump), []);
     writeFileSync(join(topicDir, "approvals.json"), "{broken");
-    const broken = execFileSync("sh", ["-c", model.LIST_SCRIPT, "test", root], { encoding: "utf8" });
+    const broken = execFileSync("sh", ["-c", model.LIST_SCRIPT, "test", root], { encoding: "utf8", env });
     assert.equal(model.parseTopics(broken)[model.topicKey({ id: "A" }, repo)].approvals.readFailed, true);
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });

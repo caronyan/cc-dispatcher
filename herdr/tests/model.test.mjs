@@ -1,5 +1,8 @@
 import { test } from "node:test";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 import * as bgModule from "../cc-dispatch/mods/cc-dispatch/bg.js";
 import * as statsModule from "../cc-dispatch/mods/cc-dispatch/stats.js";
@@ -10,7 +13,8 @@ import {
   CONTROL_SEP, parseControls, controlOps, controlBanner, quotaAgent, runQuotaAgent, quotaView, runParent, activeRuns, callTags,
   ARCHIVE_SEP, parseArchived, canArchive, archivedAway, cardView, parkedWhy, handoffAsks,
   agentIn, mainLive, needsTakeover, takeoverBanner, skillOf, canTakeOverTask, taskHandoff,
-  ASKS_SEP, ANSWERS_SEP, parseAsks, pendingItems, pendingMap, itemLine, answerRecord, answerText, LIST_SCRIPT,
+  ASKS_SEP, ANSWERS_SEP, parseAsks, pendingItems, pendingMap, itemLine, answerRecord, answerText, LIST_SCRIPT, ANSWER_SCRIPT,
+  FORMAT_SEP, parseFormats, parseMessageSummaries,
   TOPIC_SEP, BACKLOG_SEP, STATE_SEP, parseTopics, parseStates, buildTopics, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicKey,
 } from "../cc-dispatch/mods/cc-dispatch/model.js";
 
@@ -22,6 +26,203 @@ const section = (sep, path, value) => `\n${sep}${path}\n${JSON.stringify(value)}
 const topicRecord = (tasks = {}, extra = {}) => ({
   topic: { id: "topic-a", title: "Topic", created_at: 10, tasks, ...extra },
   backlog: { items: [] },
+});
+
+function formatFixture(context, latest = "3\n") {
+  const home = mkdtempSync(join(tmpdir(), "cc-panel-format "));
+  context.after(() => rmSync(home, { recursive: true, force: true }));
+  const scripts = join(home, ".claude/skills/cc-herdr-dispatch-dev/shared/scripts");
+  mkdirSync(join(scripts, "migrations"), { recursive: true });
+  writeFileSync(join(scripts, "hd_dispatch.py"), "raise RuntimeError('must not execute hd_dispatch.py')\n");
+  writeFileSync(join(scripts, "migrations/LATEST"), latest);
+  const env = { ...process.env, HOME: home, CC_DISPATCH_REPOS: join(home, "registry/repos") };
+  const root = (name, format, business = true) => {
+    const dir = join(home, name, ".cc-dispatch"), run = join(dir, "dev-one");
+    mkdirSync(dir, { recursive: true });
+    if (format !== undefined) writeFileSync(join(dir, "format.json"), format);
+    if (business) {
+      mkdirSync(join(run, "agents/a"), { recursive: true });
+      mkdirSync(join(dir, "topics/topic-a"), { recursive: true });
+      mkdirSync(join(dir, "messages"), { recursive: true });
+      for (const [path, value] of [
+        ["dev-one/agents/a/meta.json", { call: "a", agent_dir: join(run, "agents/a"), dir: join(home, name) }],
+        ["dev-one/state.json", { topic: "topic-a", task: "k1" }],
+        ["dev-one/control.json", { state: "paused" }],
+        ["dev-one/asks.json", { q: { kind: "question", title: "Pick" } }],
+        ["dev-one/answers.jsonl", { id: "q", at: 1, text: "yes" }],
+        ["topics/topic-a/topic.json", { id: "topic-a", title: name, tasks: {} }],
+        ["topics/topic-a/backlog.json", { items: [{ id: "b1", text: "idea" }] }],
+        ["messages/topic-a.summary.json", { unacked: 1 }],
+      ]) writeFileSync(join(dir, path), JSON.stringify(value) + "\n");
+      writeFileSync(join(run, "archived"), "12\n");
+    }
+    return dir;
+  };
+  return { home, env, scripts, root };
+}
+
+test("parseFormats reads the format contract and keeps unrelated sections out", () => {
+  const rows = [
+    ["current", '{"format":3}', "3", { format: 3, latest: 3, state: "CURRENT" }],
+    ["old", '{"format":2}', "3", { format: 2, latest: 3, state: "OUTDATED" }],
+    ["legacy", "", "3", { format: 0, latest: 3, state: "OUTDATED" }],
+    ["newer", '{"format":4}', "3", { format: 4, latest: 3, state: "NEWER" }],
+    ["bad", "{broken", "3", { format: null, latest: 3, state: "BAD" }],
+    ["missing-latest", '{"format":3}', "", { format: null, latest: null, state: "BAD" }],
+  ];
+  const text = rows.map(([name, raw, latest]) => `\n${FORMAT_SEP}/${name}/.cc-dispatch\n${raw}\n${latest}\n`).join("");
+  const formats = parseFormats(text + section(STATE_SEP, `${RUN}/state.json`, { finished: 2 }));
+  assert.deepEqual(formats, Object.fromEntries(rows.map(([name, , , value]) => [`/${name}/.cc-dispatch`, value])));
+  assert.deepEqual(parseFormats(""), {});
+  assert.deepEqual(parseStates(text), {});
+});
+
+test("LIST_SCRIPT gates every business section by the target installation's format", (context) => {
+  const { home, env, root } = formatFixture(context);
+  const cases = [
+    ["current", '{"format":3}\n', "CURRENT", 3],
+    ["spaced", '{ \"format\": 3 }\n', "CURRENT", 3],
+    ["multiline", '{\n\t"format" : 3\r\n}\n', "CURRENT", 3],
+    ["extra-key", '{"other":true,"format":3}', "CURRENT", 3],
+    ["old", '{"format":2}', "OUTDATED", 2],
+    ["legacy", undefined, "OUTDATED", 0],
+    ["newer", '{"format":4}', "NEWER", 4],
+    ["broken", "{broken", "BAD", null],
+    ["boolean", '{"format":true}', "BAD", null],
+    ["negative", '{"format":-1}', "BAD", null],
+    ["fraction", '{"format":1.5}', "BAD", null],
+    ["float", '{"format":3.0}', "BAD", null],
+    ["string", '{"format":"3"}', "BAD", null],
+    ["array", "[3]", "BAD", null],
+    ["migrating", '{"format":3}', "INTERRUPTED", null],
+    ["old-tree", '{"format":3}', "INTERRUPTED", null],
+    ["empty", "{broken", "NEW", null, false],
+  ];
+  const roots = cases.map(([name, raw, , , business]) => root(name, raw, business));
+  mkdirSync(roots[cases.findIndex(([name]) => name === "migrating")] + ".migrating");
+  mkdirSync(roots[cases.findIndex(([name]) => name === "old-tree")] + ".old");
+  mkdirSync(join(roots.at(-1), "empty-run"));
+  const missing = join(home, "missing/.cc-dispatch");
+  roots.push(missing);
+  const output = execFileSync("sh", ["-c", LIST_SCRIPT, "test", ...roots], { encoding: "utf8", env });
+  const formats = parseFormats(output);
+  for (const [index, [, , state, format]] of cases.entries()) {
+    assert.deepEqual(formats[roots[index]], { format, latest: 3, state });
+  }
+  assert.deepEqual(formats[missing], { format: null, latest: 3, state: "NEW" });
+  assert.match(output, new RegExp(`${FORMAT_SEP}${roots[1]}\\n\\{"format":3\\}\\n3\\nSTATE=CURRENT`));
+  const allowed = roots.slice(0, 4), runs = allowed.map((dir) => join(dir, "dev-one"));
+  assert.deepEqual(Object.keys(parseStates(output)), runs);
+  assert.deepEqual(Object.keys(parseControls(output)), runs);
+  assert.deepEqual(Object.keys(parseArchived(output)), runs);
+  assert.deepEqual(Object.keys(parseAsks(output)), runs);
+  assert.deepEqual(parseMetaDump(output).map(({ path }) => path), runs.map((dir) => join(dir, "agents/a/meta.json")));
+  assert.deepEqual(Object.values(parseTopics(output)).map(({ topic }) => topic.title), cases.slice(0, 4).map(([name]) => name));
+  assert.deepEqual(parseMessageSummaries(output).map(({ repo }) => repo), allowed.map((dir) => dir.slice(0, -"/.cc-dispatch".length)));
+  assert.equal(buildRuns(parseMetaDump(output), [], parseControls(output), parseArchived(output), parseAsks(output), parseStates(output)).length, 4);
+  assert.equal(existsSync(missing), false);
+});
+
+test("LIST_SCRIPT uses target LATEST and preserves formats when there are no business sections", (context) => {
+  const { env, root } = formatFixture(context, " 7\t\r\n");
+  const outdated = root("outdated", '{"format":3}'), current = root("current", '{ "format": 7 }\n');
+  let output = execFileSync("sh", ["-c", LIST_SCRIPT, "test", outdated, current], { encoding: "utf8", env });
+  assert.deepEqual(parseFormats(output)[outdated], { format: 3, latest: 7, state: "OUTDATED" });
+  assert.deepEqual(Object.keys(parseStates(output)), [join(current, "dev-one")]);
+  output = execFileSync("sh", ["-c", LIST_SCRIPT, "test", outdated], { encoding: "utf8", env });
+  assert.deepEqual(parseFormats(output), { [outdated]: { format: 3, latest: 7, state: "OUTDATED" } });
+  for (const parse of [parseTopics, parseStates, parseControls, parseArchived, parseAsks]) assert.deepEqual(parse(output), {});
+  assert.deepEqual(parseMetaDump(output), []);
+});
+
+test("LIST_SCRIPT classifies business directories, empty roots and interrupted renames before parsing JSON", (context) => {
+  const { home, env, root } = formatFixture(context);
+  const expected = {};
+  for (const name of ["topics", "messages", "handoffs", "state.json", "control.json", "agents"]) {
+    const dir = root(name, undefined, false);
+    if (name.endsWith(".json")) {
+      mkdirSync(join(dir, "dev-one"));
+      writeFileSync(join(dir, "dev-one", name), "{broken");
+    } else if (name === "agents") mkdirSync(join(dir, "dev-one/agents"), { recursive: true });
+    else {
+      mkdirSync(join(dir, name));
+      writeFileSync(join(dir, name, "data"), "{broken");
+    }
+    expected[dir] = { format: 0, latest: 3, state: "OUTDATED" };
+  }
+  const empty = root("empty", '{"format":99}', false);
+  for (const name of ["topics", "messages", "handoffs", "dev-one"]) mkdirSync(join(empty, name));
+  writeFileSync(join(empty, "dev-one/agents"), "not a directory");
+  expected[empty] = { format: null, latest: 3, state: "NEW" };
+  const interrupted = join(home, "renamed/.cc-dispatch");
+  mkdirSync(interrupted + ".migrating", { recursive: true });
+  expected[interrupted] = { format: null, latest: 3, state: "INTERRUPTED" };
+  const output = execFileSync("sh", ["-c", LIST_SCRIPT, "test", ...Object.keys(expected)], { encoding: "utf8", env });
+  assert.deepEqual(parseFormats(output), expected);
+  assert.deepEqual(parseStates(output), {});
+  assert.deepEqual(parseTopics(output), {});
+  assert.equal(existsSync(interrupted), false);
+});
+
+test("LIST_SCRIPT and ANSWER_SCRIPT reject missing or malformed installed LATEST", (context) => {
+  const { env, scripts, root } = formatFixture(context);
+  const dir = root("current", '{"format":3}'), run = join(dir, "dev-one"), path = join(run, "answers.jsonl");
+  const before = readFileSync(path, "utf8");
+  for (const latest of ["{broken", null]) {
+    if (latest === null) rmSync(join(scripts, "migrations/LATEST"));
+    else writeFileSync(join(scripts, "migrations/LATEST"), latest);
+    const output = execFileSync("sh", ["-c", LIST_SCRIPT, "test", dir], { encoding: "utf8", env });
+    assert.deepEqual(parseFormats(output)[dir], { format: null, latest: null, state: "BAD" });
+    assert.deepEqual(parseStates(output), {});
+    const answer = spawnSync("sh", ["-c", ANSWER_SCRIPT, "test", run, "{}"], { encoding: "utf8", env });
+    assert.equal(answer.status, 3);
+    assert.match(answer.stderr, /^FAILURE=DATA_FORMAT_BAD$/m);
+    assert.equal(readFileSync(path, "utf8"), before);
+  }
+});
+
+test("ANSWER_SCRIPT rejects incompatible roots without appending or creating answers", (context) => {
+  const { env, root } = formatFixture(context);
+  for (const [name, raw, failure] of [
+    ["outdated", '{"format":2}', "DATA_OUTDATED"],
+    ["legacy", undefined, "DATA_OUTDATED"],
+    ["newer", '{"format":4}', "DATA_FORMAT_NEWER"],
+    ["bad", '{"format":false}', "DATA_FORMAT_BAD"],
+    ["interrupted", '{"format":3}', "MIGRATION_INTERRUPTED"],
+  ]) {
+    const dir = root(name, raw), path = join(dir, "dev-one/answers.jsonl");
+    if (name === "interrupted") mkdirSync(dir + ".old");
+    const before = readFileSync(path, "utf8");
+    const result = spawnSync("sh", ["-c", ANSWER_SCRIPT, "test", join(dir, "dev-one"), '{"id":"q","text":"new"}'], { encoding: "utf8", env });
+    assert.equal(result.status, 3, name);
+    assert.match(result.stderr, new RegExp(`^FAILURE=${failure}$`, "m"));
+    assert.equal(readFileSync(path, "utf8"), before);
+    rmSync(path);
+    const retry = spawnSync("sh", ["-c", ANSWER_SCRIPT, "test", join(dir, "dev-one") + "/", "{}"], { encoding: "utf8", env });
+    assert.equal(retry.status, 3);
+    assert.equal(existsSync(path), false);
+  }
+});
+
+test("ANSWER_SCRIPT leaves a renamed repository absent when migration was interrupted", (context) => {
+  const { home, env } = formatFixture(context);
+  const dir = join(home, "renamed/.cc-dispatch");
+  mkdirSync(dir + ".old", { recursive: true });
+  const answer = spawnSync("sh", ["-c", ANSWER_SCRIPT, "test", join(dir, "dev-one"), "{}"], { encoding: "utf8", env });
+  assert.equal(answer.status, 3);
+  assert.match(answer.stderr, /^FAILURE=MIGRATION_INTERRUPTED$/m);
+  assert.equal(existsSync(dir), false);
+});
+
+test("ANSWER_SCRIPT writes CURRENT and NEW roots after checking the format", (context) => {
+  const { env, root } = formatFixture(context);
+  for (const [name, raw, business] of [["current", '{ "format": 3 }\n', true], ["new", undefined, false]]) {
+    const dir = root(name, raw, business), run = join(dir, "dev-one"), path = join(run, "answers.jsonl");
+    mkdirSync(run, { recursive: true });
+    const before = existsSync(path) ? readFileSync(path, "utf8") : "";
+    execFileSync("sh", ["-c", ANSWER_SCRIPT, "test", run, '{"id":"q","text":"new"}'], { encoding: "utf8", env });
+    assert.equal(readFileSync(path, "utf8"), before + '{"id":"q","text":"new"}\n');
+  }
 });
 
 test("a run without helpers takes its main agent, session and start from its Topic binding", () => {

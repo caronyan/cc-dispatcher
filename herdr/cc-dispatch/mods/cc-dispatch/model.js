@@ -9,6 +9,7 @@
 // resume, stop): that is the run's state, a different thing from any helper's.
 
 export const KINDS = ["research", "design", "review", "dev", "fix", "test", "report", "probe", "retro"];
+export const FORMAT_SEP = "@@cc-dispatch-format ";
 export const SEP = "@@cc-dispatch-meta ";
 export const CONTROL_SEP = "@@cc-dispatch-control ";
 // A run the user archived from the panel: <run>/archived holds when (epoch seconds). Listed before the
@@ -26,9 +27,70 @@ export const MESSAGE_SUMMARY_SEP = "@@cc-dispatch-message-summary ";
 // The global queue (queue.json beside the repository registry), last of all: see queuedByRun.
 export const QUEUE_SEP = "@@cc-dispatch-queue ";
 
+export const FORMAT_PY = String.raw`
+import json, os, re, sys
+
+def format_latest(text):
+    text = text.translate(str.maketrans("", "", " \t\r\n"))
+    return int(text) if re.fullmatch(r"[0-9]+", text) else None
+
+def format_state(root, latest):
+    if os.path.lexists(root + ".migrating") or os.path.lexists(root + ".old"):
+        return "INTERRUPTED", None
+    if not os.path.exists(root):
+        return "NEW", None
+    try:
+        with os.scandir(root) as entries:
+            business = any(entry.is_dir() and (
+                (entry.name in ("topics", "messages", "handoffs") and bool(os.listdir(entry.path)))
+                or any(os.path.exists(os.path.join(entry.path, name)) for name in ("state.json", "control.json"))
+                or os.path.isdir(os.path.join(entry.path, "agents"))
+            ) for entry in entries)
+        if not business:
+            return "NEW", None
+        path = os.path.join(root, "format.json")
+        if not os.path.lexists(path):
+            return "OUTDATED", 0
+        with open(path) as stream:
+            value = json.load(stream)
+        version = value.get("format") if isinstance(value, dict) else None
+        if type(version) is not int or version < 0 or latest is None:
+            return "BAD", None
+        return ("OUTDATED" if version < latest else "NEWER" if version > latest else "CURRENT"), version
+    except (OSError, ValueError):
+        return "BAD", None
+`;
+
+const FORMAT_SCRIPT = [
+  'PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; export PATH',
+  'HD=$(ls "$HOME"/.claude/skills/cc-herdr-dispatch-*/shared/scripts/hd_dispatch.py 2>/dev/null | head -n 1)',
+  'latest=',
+  'if [ -n "$HD" ] && [ -f "$(dirname "$HD")/migrations/LATEST" ]; then',
+  '  latest=$(tr -d \' \\t\\r\\n\' < "$(dirname "$HD")/migrations/LATEST")',
+  'fi',
+  'read_format() {',
+  '  format=',
+  '  if [ -f "$1/format.json" ]; then format=$(tr -d \' \\t\\r\\n\' < "$1/format.json"); fi',
+  // The usual case, an up-to-date repository, is settled without starting Python on every refresh.
+  '  if [ -n "$latest" ] && [ "$format" = "{\\"format\\":$latest}" ] && [ ! -e "$1.migrating" ] && [ ! -e "$1.old" ]; then state=CURRENT; return; fi',
+  '  state=$(python3 - "$1" "$latest" <<\'CC_DISPATCH_FORMAT_PY\'',
+  FORMAT_PY,
+  'print(format_state(sys.argv[1], format_latest(sys.argv[2]))[0])',
+  'CC_DISPATCH_FORMAT_PY',
+  '  ) || state=BAD',
+  '}',
+].join("\n");
+
 // The shell script the loader runs: every run's control.json, each introduced by a CONTROL_SEP line
 // with its path, then every meta.json under the given run-parent folders, each introduced by a SEP line.
 export const LIST_SCRIPT = [
+  FORMAT_SCRIPT,
+  'for root in "$@"; do',
+  '  shift',
+  '  read_format "$root"',
+  `  printf '\\n${FORMAT_SEP}%s\\n%s\\n%s\\nSTATE=%s\\n' "$root" "$format" "$latest" "$state"`,
+  '  case "$state" in CURRENT|NEW) set -- "$@" "$root" ;; esac',
+  'done',
   'for root in "$@"; do',
   '  for f in "$root"/*/asks.json; do',
   '    [ -f "$f" ] || continue',
@@ -114,6 +176,29 @@ const beforeSections = (text, separators) => {
   return ends.length ? all.slice(0, Math.min(...ends)) : all;
 };
 const sectionsOf = (text, sep) => text.split(`\n${sep}`).slice(1);
+
+export function parseFormats(text) {
+  const out = {}, integer = (value) => Number.isSafeInteger(value) && value >= 0;
+  for (const chunk of sectionsOf(`\n${String(text ?? "")}`, FORMAT_SEP)) {
+    const [path, raw = "", version = "", status = ""] = chunk.split("\n"), root = path.trim();
+    if (!root) continue;
+    const latest = /^[0-9]+$/.test(version.trim()) && integer(Number(version)) ? Number(version) : null;
+    const value = parseJSON(raw), hint = status.replace(/^STATE=/, "").trim();
+    let format = objectJSON(value) && integer(value.format) ? value.format : null, state;
+    if (["NEW", "INTERRUPTED", "BAD"].includes(hint)) {
+      state = hint;
+      format = null;
+    } else if (!raw.trim()) {
+      state = "OUTDATED";
+      format = 0;
+    } else if (format === null || latest === null) {
+      state = "BAD";
+      format = null;
+    } else state = format < latest ? "OUTDATED" : format > latest ? "NEWER" : "CURRENT";
+    out[root] = { format, latest, state };
+  }
+  return out;
+}
 
 /** The SEP-separated dump of meta.json files → [{ path, meta }], skipping unreadable ones. */
 export function parseMetaDump(text) {
@@ -1639,7 +1724,25 @@ export function answerText(r, x, ans) {
 }
 
 /** Appends one answer: `sh -c ANSWER_SCRIPT _ <run dir> <json line>`. */
-export const ANSWER_SCRIPT = 'printf "%s\\n" "$2" >> "$1/answers.jsonl"';
+export const ANSWER_SCRIPT = [
+  FORMAT_SCRIPT,
+  'root="${1%/}"; root="${root%/*}"',
+  'read_format "$root"',
+  'case "$state" in',
+  '  CURRENT|NEW) ;;',
+  '  *)',
+  '    case "$state" in',
+  '      OUTDATED) failure=DATA_OUTDATED ;;',
+  '      NEWER) failure=DATA_FORMAT_NEWER ;;',
+  '      INTERRUPTED) failure=MIGRATION_INTERRUPTED ;;',
+  '      *) failure=DATA_FORMAT_BAD ;;',
+  '    esac',
+  '    printf "仓库数据格式不可写入，请先检查或迁移。\\nREPO=%s\\nFORMAT=%s\\nLATEST=%s\\nFAILURE=%s\\n" "${root%/.cc-dispatch}" "$format" "$latest" "$failure" >&2',
+  '    exit 3',
+  '    ;;',
+  'esac',
+  'printf "%s\\n" "$2" >> "$1/answers.jsonl"',
+].join("\n");
 
 /** The first of handoffAsks, or null. */
 export const handoffAsk = (c, card) => handoffAsks(c, card)[0] ?? null;
