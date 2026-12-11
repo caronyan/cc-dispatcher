@@ -7,7 +7,8 @@ user about handing the run off when a window gets close to its limit.
                          null. The panel runs it for each live run's main agent.
   hd_usage.py hook       Claude Code's PostToolUse hook: once a window of this account passes the threshold
                          while it is the main agent of a running cc-dispatch run, adds a note telling it to
-                         ask the user whether to hand off (herdr.md). hd_dispatch.py wait / collect make the
+                         ask the user whether to hand off (shared/herdr-handoff.md「主 agent 交接」).
+                         hd_dispatch.py wait / collect make the
                          same check for any main agent (check()).
                          When the call is AskUserQuestion, each answered question that matches an open item of
                          such a run (ask's asks.json: the same option labels, else the same title) is appended to
@@ -241,7 +242,7 @@ def note(agent: str, over: list, runs: list) -> str:
     return (f"CC_HANDOFF=usage USAGE={usage} RUNS={' '.join(str(r) for r in runs)}\n"
             f"你作为主 agent 所用的 {AGENT_LABEL.get(agent, agent)} 账号额度快用完了（{what}，阈值 {threshold():.0f}%）。"
             f"先问用户要不要现在交接给别的主 agent：Claude Code 用 AskUserQuestion，其他 agent 直接在对话里问，然后停下等回答。"
-            f"问之前不要开始交接，也不要开始新的派发。用户同意：按 herdr.md「主 agent 交接」写总说明，"
+            f"问之前不要开始交接，也不要开始新的派发。用户同意：按 shared/herdr-handoff.md「主 agent 交接」写总说明，"
             f"运行 handoff --all --notes <总说明文件> --why usage，一次交出本终端在当前仓库名下的全部未完成运行和负责的 Topic，"
             f"把提示词原样交给用户后停下。"
             f"用户不同意：照常继续，这个窗口重置前不会再提示。")
@@ -366,7 +367,7 @@ def cmd_hook(a):
     runs = my_runs(data.get("cwd") or os.getcwd(), data.get("session_id"), term)
     if not runs:
         return
-    notes = [f"用户在对话里回答了待决项 {item}（{words}），已同步到面板（{run}/answers.jsonl）。照答案落实后，按 herdr.md「待决项」"
+    notes = [f"用户在对话里回答了待决项 {item}（{words}），已同步到面板（{run}/answers.jsonl）。照答案落实后，按 shared/herdr.md「待决项」"
              f"运行 hd_dispatch.py ask --run {run} --resolve {item} --decision \"…\" 关掉它。" for run, item, words in sync_answers(data, runs)]
     over = check("claude", term, transcript_model(data.get("transcript_path")))
     if over:

@@ -1509,7 +1509,7 @@ export function handoffText(c, ask) {
     bad: `${c.call} 的回报没通过 schema 检查，请看一下并决定是否让它重交`,
     diagnose: `${c.call} 出错了（${c.failure ?? "error"}），请诊断`,
     blocked: `${c.call} 停在等人确认的地方，请看一下它卡在哪`,
-    lost: `${c.call} 的终端意外消失了（第 ${c.round} 轮还没交合格回报），请先 collect 确认，再问我要不要 recover 恢复（按 herdr.md 里 lost 的做法）`,
+    lost: `${c.call} 的终端意外消失了（第 ${c.round} 轮还没交合格回报），请先 collect 确认，再问我要不要 recover 恢复（按 shared/herdr-failures.md「调用失败」「中断后恢复」）`,
     accept: `${c.call} 的回报已合格，但 state.json 里这张卡还没进入验收，请按 dev 4.4 验收并更新卡片状态`,
   }[ask] ?? `请看一下 ${c.call}`;
   return `[cc-dispatch 面板] ${what}。run=${c.runDir} call=${c.call}（${run}）`;
@@ -1635,7 +1635,7 @@ export function answerText(r, x, ans) {
     return `[cc-dispatch 面板] ${what}${extra}。run=${r.dir} call=${x.card}`;
   }
   const said = x.kind === "decision" ? `我选 ${o ? `${o.key}「${o.label}」` : "（没选项）"}${extra}` : `我的回答：${[o?.label, note].filter(Boolean).join("；") || "（空）"}`;
-  return `[cc-dispatch 面板] 待决项 ${x.id}「${x.title}」${said}。请按 herdr.md「待决项」照办，并用 hd_dispatch.py ask --resolve ${x.id} 记下。run=${r.dir}`;
+  return `[cc-dispatch 面板] 待决项 ${x.id}「${x.title}」${said}。请按 shared/herdr.md「待决项」照办，并用 hd_dispatch.py ask --resolve ${x.id} 记下。run=${r.dir}`;
 }
 
 /** Appends one answer: `sh -c ANSWER_SCRIPT _ <run dir> <json line>`. */

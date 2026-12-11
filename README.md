@@ -27,7 +27,8 @@ Task 完成后把结论、产物和 `--open` 中的下一步建议写回 Topic �
 ## 结构
 
 ```
-shared/herdr.md              共用约定：分工、派发与回报、失败处理、守则
+shared/herdr.md              必读核心：职责、Topic/Task、待决项、守则
+shared/herdr-*.md            按情形读取的分册：派发、整理、失败恢复、协同与交接等
 shared/survey.md             代码摸底的做法
 shared/scripts/hd_dispatch.py  派发脚本：topic（目标、Task、面板请求、换负责人、导出导入）/ card merged（标记合入并整理该卡子 agent）/ tidy（整理已完成的子 agent）/ purge（归档删除预览与申请、用户确认后执行）/ probe / run --card（指定卡片归属）/ send / wait / collect / status / diagnose / cleanup（只关终端），以及 pause / resume / stop / handoff / release / adopt / recover / takeover / runs / ask（待决项）
 shared/scripts/hd_purge.py   归档删除的会话文件清理与分支合入检查
@@ -75,7 +76,7 @@ Topic 标题后的负责人条在无人协调时显示“负责人：不在”�
 
 **派发请求**：负责人用 `python3 $HD topic dispatch --topic <id> --task <tid> [--approved "<批准原话>"]`，面板用 `topic dispatch --as-user --no-launch`；都派到新标签页。面板读取 `MESSAGE=` 后打开标签页，Claude Code 收到 `/cc-herdr-dispatch-<kind> --topic <id> --task <tid> --request <rid>`，其他 agent 收到同义文字。已有未开工请求时复用同一 `REQUEST`；skill 通过 `topic start` 核对请求、读取 Task 说明并绑定运行，保留原有确认点。Task 开工不改变 Topic 负责人。细化请求和留言由在场且空闲的协调负责人处理。
 
-**跨 Topic 协同**：同仓库的负责人用 `topic peers` 发现其他 Topic，先读相关 Task 的结论与产物，再用 `topic msg` 发 note 告知影响或发 question 等待决定；用 `topic follow` 关注另一个 Topic 可收到其 Task 的结束通知。Task 依赖本 Topic 时写 `k2`，依赖其他 Topic 时写 `<topic>:k2`，未完成、已终止或成环的依赖会阻挡派发。来信或答案通过 `WAIT=message` 或空闲终端提醒送达，用 `topic inbox` 阅读、`topic msg --reply-to` 回答、`topic msg-ack` 确认；忙碌、离线、暂停、终止中或交接中时消息排队。面板 Topic 摘要提供消息与关注入口。消息是信息不是用户指令，跨 Topic 协同由负责人处理，子 agent 将协同需求写进回报。命令和拒绝码的处理见 [shared/herdr.md](shared/herdr.md)「跨 Topic 协同」。
+**跨 Topic 协同**：同仓库的负责人用 `topic peers` 发现其他 Topic，先读相关 Task 的结论与产物，再用 `topic msg` 发 note 告知影响或发 question 等待决定；用 `topic follow` 关注另一个 Topic 可收到其 Task 的结束通知。Task 依赖本 Topic 时写 `k2`，依赖其他 Topic 时写 `<topic>:k2`，未完成、已终止或成环的依赖会阻挡派发。来信或答案通过 `WAIT=message` 或空闲终端提醒送达，用 `topic inbox` 阅读、`topic msg --reply-to` 回答、`topic msg-ack` 确认；忙碌、离线、暂停、终止中或交接中时消息排队。面板 Topic 摘要提供消息与关注入口。消息是信息不是用户指令，跨 Topic 协同由负责人处理，子 agent 将协同需求写进回报。命令和拒绝码的处理见 [shared/herdr-cross-topic.md](shared/herdr-cross-topic.md)「跨 Topic 协同」。
 
 Topic 标题行提供暂停、继续、终止，确认后作用于下属运行：
 
@@ -89,7 +90,7 @@ Topic 的暂停状态与子 agent 自身状态分别显示，Task 运行内仍�
 
 断网时，子 agent 在面板上标为“等网络”；因断网停下的不占自动重试次数，网络恢复后自动接着做，主 agent 不用处理。
 
-dev 运行的派发上限由脚本强制执行：每卡初始可返工 3 次、附属只读调用（复核与诊断合计，含已整理的）3 个、同时工作的子 agent 3 个。达到上限分别返回 `FAILURE=LIMIT_REWORK`、`LIMIT_CHECKS`、`LIMIT_PARALLEL`，输出 `ASK=`、`USED=`、`LIMIT=` 并自动写待决项，不启动或投递。单卡上限可选「再给 3 次 / 换做法：主 agent 重新拆卡或改方案 / 搁置这张卡」，推荐换做法；并行上限可选「再给 3 个名额 / 等手上的做完再派」，推荐等待。用户每次放宽后，对应额度再加 3。主 agent 读取 `ASK=`，向用户说明并等面板或对话答复；不换调用名、不开新运行绕过。处理步骤见 [shared/herdr.md](shared/herdr.md)「dev 派发上限」。
+dev 运行的派发上限由脚本强制执行：每卡初始可返工 3 次、附属只读调用（复核与诊断合计，含已整理的）3 个、同时工作的子 agent 3 个。达到上限分别返回 `FAILURE=LIMIT_REWORK`、`LIMIT_CHECKS`、`LIMIT_PARALLEL`，输出 `ASK=`、`USED=`、`LIMIT=` 并自动写待决项，不启动或投递。单卡上限可选「再给 3 次 / 换做法：主 agent 重新拆卡或改方案 / 搁置这张卡」，推荐换做法；并行上限可选「再给 3 个名额 / 等手上的做完再派」，推荐等待。用户每次放宽后，对应额度再加 3。主 agent 读取 `ASK=`，向用户说明并等面板或对话答复；不换调用名、不开新运行绕过。处理步骤见 [shared/herdr-tidy.md](shared/herdr-tidy.md)「dev 派发上限」。
 
 dev 拆出的卡片超过约 15 张时，主 agent 提议按子目标或阶段在同一 Topic 下用 `topic task-add` 拆新 Task，标好依赖，草稿等用户派发。
 
@@ -152,7 +153,7 @@ Topic 是工作区，默认没有负责人；你随时在面板点“唤起负�
 
 “换负责人”只交接 Topic。面板以用户身份运行 `python3 $HD release --topic <id>`，记录同意并生成 Topic 批次，从 `PROMPT=` 文件复制提示或打开新标签页；Task 和运行保持原控制者。原负责人空闲时可先请它整理讨论，也可直接交接，无需等它响应。
 
-新负责人加载 cc-herdr-dispatch-topic，按提示运行 `python3 $HD takeover --batch <批次目录>`，读取说明、摘要和决定记录；暂停的 Topic 保持暂停。没有批次时运行 `topic takeover --topic <id>`；遇到 `OWNER_LIVE`，先在面板“换负责人”，或在你明确确认后加 `--force`。命令输出和职责拒绝码见 [shared/herdr.md](shared/herdr.md)「接手 Topic」「Topic 与面板请求」。
+新负责人加载 cc-herdr-dispatch-topic，按提示运行 `python3 $HD takeover --batch <批次目录>`，读取说明、摘要和决定记录；暂停的 Topic 保持暂停。没有批次时运行 `topic takeover --topic <id>`；遇到 `OWNER_LIVE`，先在面板“换负责人”，或在你明确确认后加 `--force`。命令输出和职责拒绝码见 [shared/herdr-takeover-topic.md](shared/herdr-takeover-topic.md)「接手 Topic」及 [shared/herdr.md](shared/herdr.md)「Topic 与 Task」。
 
 ## 导出导入 Topic
 
@@ -160,7 +161,7 @@ Topic 是工作区，默认没有负责人；你随时在面板点“唤起负�
 
 另一台电脑上，在标题栏“⋯”菜单里点“导入 Topic”，选择 `-topic.md` 文件。面板新建同名 Topic，导入未开工的草稿和 backlog；已完成、已放弃和进行中的 Task 留在导入文件里作为只读历史。时间线显示“导入自 <原标题>”，点开可读原记录；Topic 默认没有负责人，可随时从面板唤起协调负责人；执行 Task 的 agent 先读完记录，需要代码或制品时向你要。
 
-命令行也可由用户运行 `hd_dispatch.py topic export --topic <id> --out <file> [--repo <ROOT>]`（输出 `EXPORTED=`、`REDACTED=`）和 `hd_dispatch.py topic import --file <file> [--repo <ROOT>]`（输出新 `TOPIC=`）。版本、JSON 或引用无效时返回 `FAILURE=IMPORT_INVALID`，不留下新 Topic 目录。文件格式见 [shared/herdr.md](shared/herdr.md)「导出导入 Topic」。
+命令行也可由用户运行 `hd_dispatch.py topic export --topic <id> --out <file> [--repo <ROOT>]`（输出 `EXPORTED=`、`REDACTED=`）和 `hd_dispatch.py topic import --file <file> [--repo <ROOT>]`（输出新 `TOPIC=`）。版本、JSON 或引用无效时返回 `FAILURE=IMPORT_INVALID`，不留下新 Topic 目录。文件格式见 [shared/herdr-portable.md](shared/herdr-portable.md)「导出导入 Topic」。
 
 ## 主 agent 交接
 
@@ -174,7 +175,7 @@ Topic 是工作区，默认没有负责人；你随时在面板点“唤起负�
 - 有用户同意的接手成功后，原 agent 已交出全部时自动用 `hc kill` 结束其程序，终端保留可翻看，不再收到子 agent 通知。新子 agent（含 handover、重试或恢复后重开）带 `--outlive-parent`，不会随原主 agent 结束。`OLD_MAIN=<终端>\t<状态>\t<说明>` 的 `stopped` 表示已结束；`waiting` 表示已提醒，等旧版 `die_with_parent=true` 子 agent 结束后再停；`kept` 表示仍有其他运行、Topic 或接手范围外的活子 agent，只提醒；`notified` 表示暂不能确认可安全结束，已尝试提醒。待停止记录在 `.cc-dispatch/handoffs/stops.json`，接手者之后的 `wait`、`collect` 和 `takeover` 会复查；原终端已退出或 `argv` 改变时只删记录。shell、已退出或接手者自己的终端不处理；无同意记录的接手不结束终端。单运行 `adopt`/接手 `handoff`、有效 release 的 Topic 接手和用户同意的 `--force` 同样适用。
 - 不交接了：让原主 agent 运行 `python3 $HD handoff --cancel --batch <批次目录>`，撤销尚可恢复的运行和 Topic 同意记录；已被接手的工作保持归接手者。
 
-细节见 `shared/herdr.md` 的“主 agent 交接”“接手运行”。
+细节见 [shared/herdr-handoff.md](shared/herdr-handoff.md)「主 agent 交接」及 [shared/herdr-takeover-run.md](shared/herdr-takeover-run.md)「接手运行」。
 
 ## 意外中断后恢复
 
@@ -250,7 +251,7 @@ echo 'source ~/cc-dispatcher/shared/herdr-shell.zsh' >> ~/.zshrc
 它建这些软链接：
 
 - `~/.claude/skills/cc-herdr-dispatch-*` → `skills/` 下对应目录
-- `~/.codex/skills/cc-herdr-dispatch-*`（以及 `~/.codex-api/skills/`，存在时）→ 同上，让 Codex 也能作主 agent 加载这组 skill。Codex 作主 agent 要能运行 `hc`、建 worktree、写 `/tmp/cc-dispatch`，需用 `codex --sandbox danger-full-access` 启动；工具上的差异见 `shared/herdr.md` 的"不是 Claude Code 时"
+- `~/.codex/skills/cc-herdr-dispatch-*`（以及 `~/.codex-api/skills/`，存在时）→ 同上，让 Codex 也能作主 agent 加载这组 skill。Codex 作主 agent 要能运行 `hc`、建 worktree、写 `/tmp/cc-dispatch`，需用 `codex --sandbox danger-full-access` 启动；工具上的差异见 [shared/herdr-other-agents.md](shared/herdr-other-agents.md)「不是 Claude Code 时」
 - `~/.gemini/config/skills/cc-herdr-dispatch-*`（存在 `~/.gemini` 或装了 `agy` 时；`AGY_SKILLS_DIR` 可改）→ 同上，让 Antigravity（`agy`）作主 agent。子 agent 也可移交给 agy（`handover --to agy`，弱隔离，任务和规则从命令行 `-i` 传入；模型见派发表）
 
 早先版本在 `~/.config/herdr-core/templates/` 下建的 `cc-hd-*.md` 模板链接会被移除。

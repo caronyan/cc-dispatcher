@@ -279,7 +279,7 @@ for d in req.get("runs", []):
         state = state if isinstance(state, dict) else {}
     except Exception:
         state = {}
-    if state.get("finished"):  # the main agent marked the run done (herdr.md)
+    if state.get("finished"):  # the main agent marked the run done (shared/herdr.md「收尾时回写」)
         out["finished"][d] = state["finished"]
     pend = pending_decisions(state)
     if pend:

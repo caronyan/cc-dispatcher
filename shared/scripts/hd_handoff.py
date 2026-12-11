@@ -110,7 +110,7 @@ def batch_prompt(batch: Path, data: dict, hd: str) -> str:
         skills.append(f"{shlex.quote(str(run))} 加载 {skill}")
     if data["topics"]:
         skills.append("cc-herdr-dispatch-topic")
-    load = "；".join(skills) if skills else "cc-herdr-dispatch-dev，读 shared/herdr.md"
+    load = "；".join(skills) if skills else "cc-herdr-dispatch-dev，读 SKILL.md 和其中要求的 shared/herdr*.md"
     material = ("原 agent 写了交接说明 notes.md。"
                 if data["via"] == "agent" else
                 "原 agent 没有留交接材料时，以运行目录的 state.json、log.md、agents/ 下的回报、"
@@ -479,7 +479,7 @@ def dispatcher_package(run: Path, pkg: Path, why: str, frm: dict, calls: list, n
         "",
         "## 接手步骤",
         "",
-        f"1. 加载 skill `{skill}`（读它的 SKILL.md 和其中引用的 herdr.md），按它的规则做主 agent。`$HD` 是 `{hd}`，`$RD` 是 `{run}`。",
+        f"1. 加载 skill `{skill}`（读 SKILL.md 和其中要求的 shared/herdr*.md），按它的规则做主 agent。`$HD` 是 `{hd}`，`$RD` 是 `{run}`。",
         f"2. 读完下面上一位写的交接说明、子 agent 表和 state.json。",
         f"3. 运行 `python3 {shlex.quote(str(hd))} adopt --run {shlex.quote(str(run))} "
         f"--from {shlex.quote(str(pkg))}`：把子 agent 记到你的终端名下。"

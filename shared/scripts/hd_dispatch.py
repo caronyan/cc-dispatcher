@@ -7425,7 +7425,7 @@ def answers_check(run: Path):
     out(answers=",".join(a["id"] for a in got))
     for a in got:
         print(f"ANSWER {a['id']}: {answer_words(a)}")
-    print("NOTE: the person answered in the panel; act on it as shared/herdr.md 待决项 says, then ask --resolve.")
+    print("NOTE: the person answered in the panel; act on it as shared/herdr.md「待决项」 says, then ask --resolve.")
 
 
 def answers_size(run: Path) -> int:

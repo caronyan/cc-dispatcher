@@ -15,7 +15,7 @@ spec.loader.exec_module(cfg)
 
 COORDINATOR_SKILL = "cc-herdr-dispatch-topic"
 SKILLS = sorted((ROOT / "skills").glob("cc-herdr-dispatch-*"))
-SHARED_TEXTS = [ROOT / "shared" / "herdr.md", ROOT / "shared" / "survey.md"]
+SHARED_TEXTS = sorted((ROOT / "shared").glob("*.md"))
 # shared texts used by these kinds' skills: the roles they dispatch must exist for each
 SHARED_USERS = {"survey.md": ("dev", "fix")}
 ROLE_RE = re.compile(r"--role\s+([a-z][a-z-]*)")

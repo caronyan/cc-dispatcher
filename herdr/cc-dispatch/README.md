@@ -58,7 +58,7 @@ dev 运行由脚本强制限制：每卡初始可返工 3 次，
 推荐换做法；并行上限提供「再给 3 个名额 / 等手上的做完再派」，推荐等待。
 用户每次放宽再给对应的 3 次额度或 3 个名额。主 agent 读取 `ASK=`，
 向用户说明并等面板或对话答复，不换调用名、不开新运行绕过；决定步骤见
-[shared/herdr.md](../../shared/herdr.md)「dev 派发上限」。
+[shared/herdr-tidy.md](../../shared/herdr-tidy.md)「dev 派发上限」。
 
 ## 工作区、负责人和交接
 
@@ -101,7 +101,9 @@ Task 行的机器人图标是 Task 菜单：主 agent 还在时“跳到 Task �
 `RUN_ADOPTED=`、`TOPIC_ADOPTED=` 是成功项，`SKIPPED_RUN=`、`TOPIC_SKIPPED=` 是跳过项；
 `BATCH_CLOSED` 时核对最新批次提示。原 agent 之后不能操作已交出的范围；旧程序的停止与保留，
 以及 `OWNER_COORDINATES`、`TASK_AGENT`、`TASK_BUSY` 的处理见
-[shared/herdr.md](../../shared/herdr.md)「接手 Topic」「接手运行」「Topic 与面板请求」。
+[shared/herdr-takeover-topic.md](../../shared/herdr-takeover-topic.md)「接手 Topic」、
+[shared/herdr-takeover-run.md](../../shared/herdr-takeover-run.md)「接手运行」及
+[shared/herdr.md](../../shared/herdr.md)「Topic 与 Task」。
 
 ## 整理已完成的子 agent
 
@@ -144,7 +146,7 @@ python3 $HD tidy run --run $RD --plan <PLAN>
 `<PLAN>` 取只读预览输出的 `PLAN=`，预览不查找或列出原生会话；`PLAN_CHANGED` 时重新查看再执行，
 部分失败可重新预览后重试剩余项。行内“清理”和 `cleanup` 仍只关闭并移除终端，保留会话、worktree、临时文件和回报。
 整理保留会话、记录与回报；删除已归档 Topic 则会删除这些记录和会话。
-主 agent 命令和拒绝码见 [shared/herdr.md](../../shared/herdr.md)「派发与回报」。
+主 agent 命令和拒绝码见 [shared/herdr-tidy.md](../../shared/herdr-tidy.md)「整理已完成的子 agent」。
 
 ## 归档与删除
 
@@ -202,7 +204,7 @@ agent 只能运行 `python3 $HD purge request --repo <仓库路径> --why "<清�
 Task 内的“导出讨论”“导入讨论”将请求送给当前负责人，负责人不在时不可点，先换负责人。
 新建或编辑 Task 草稿时仍可附带导入讨论，派发后由执行该 Task 的 agent 读取。
 Topic 导出导入及 Task 展开后的讨论操作只在本机空间提供，文件格式见
-[shared/herdr.md](../../shared/herdr.md)「导出导入 Topic」。
+[shared/herdr-portable.md](../../shared/herdr-portable.md)「导出导入 Topic」。
 
 ## Messages And Dependencies
 
