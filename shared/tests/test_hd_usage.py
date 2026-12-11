@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -164,6 +165,40 @@ class Usage(unittest.TestCase):
         q = {"question": "要继续吗", "options": [{"label": "继续"}, {"label": "停"}]}
         self.hook(call=self.ask_call([q], {q["question"]: "停"}))
         self.assertEqual(json.loads((alone / "answers.jsonl").read_text())["choice"], "no")
+
+    def test_settings_refresh_old_hook_paths_and_preserve_other_hooks(self):
+        for old_path in ("/old/shared/scripts/hd_usage.py", "/old checkout/shared/scripts/hd_usage.py"):
+            with self.subTest(old_path=old_path):
+                settings = self.root / "settings.json"
+                current = {"type": "command", "command": f"python3 {shlex.quote(str(USAGE))} hook", "timeout": 7}
+                unrelated = {"type": "command", "command": "echo unrelated", "timeout": 3}
+                original = {"model": "x", "hooks": {
+                    "PreToolUse": [{"matcher": "Read", "hooks": [unrelated]}],
+                    "PostToolUse": [
+                        {"matcher": "Bash", "hooks": [
+                            {"type": "command", "command": f"python3 -B {shlex.quote(old_path)} hook", "timeout": 17},
+                            unrelated]},
+                        {"matcher": "Read", "hooks": [unrelated]},
+                        {"matcher": "*", "hooks": [current,
+                            {"type": "command", "command": f"python3 {shlex.quote(old_path)} hook", "timeout": 9}]}]}}
+                settings.write_text(json.dumps(original))
+                before = settings.read_bytes()
+                result = self.sh("settings", "--file", str(settings))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                backup = next(line.removeprefix("BACKUP=") for line in result.stdout.splitlines()
+                              if line.startswith("BACKUP="))
+                self.assertEqual(Path(backup).read_bytes(), before)
+                expected = json.loads(json.dumps(original))
+                expected["hooks"]["PostToolUse"][0]["hooks"][0]["command"] = shlex.join(
+                    ["python3", "-B", str(USAGE), "hook"])
+                expected["hooks"]["PostToolUse"][2]["hooks"][1]["command"] = shlex.join(
+                    ["python3", str(USAGE), "hook"])
+                self.assertEqual(json.loads(settings.read_text()), expected)
+                refreshed = settings.read_bytes()
+                result = self.sh("settings", "--file", str(settings))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("SETTINGS=unchanged", result.stdout)
+                self.assertEqual(settings.read_bytes(), refreshed)
 
     def test_settings_add_the_hook_and_take_out_the_old_status_line(self):
         f = self.root / "settings.json"

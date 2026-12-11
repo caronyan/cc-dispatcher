@@ -56,10 +56,28 @@ if [ -d "$HERDR_APP/mods" ] && [ -d "$HERDR_APP/layouts" ]; then
     echo "SKIP $MOD (exists and was not installed from here)"
   else
     [ -L "$MOD" ] && rm "$MOD"
-    mkdir -p "$MOD" && cp -R "$ROOT/herdr/cc-dispatch/mods/cc-dispatch/." "$MOD/" && touch "$MOD/.cc-dispatcher"
+    mkdir -p "$MOD" && cp -R "$ROOT/herdr/cc-dispatch/mods/cc-dispatch/." "$MOD/"
+    python3 -c '
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+root, mod = map(Path, sys.argv[1:])
+sys.path.insert(0, str(root / "shared" / "scripts"))
+from hd_format import mod_hash
+
+record = {"source": str(root),
+          "commit": subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip(),
+          "dirty": bool(subprocess.check_output(["git", "-C", str(root), "status", "--porcelain"], text=True).strip()),
+          "hash": mod_hash(root / "herdr" / "cc-dispatch" / "mods" / "cc-dispatch")}
+(mod / ".cc-dispatcher").write_text(json.dumps(record, ensure_ascii=False) + "\n")
+' "$ROOT" "$MOD"
     echo "COPY $MOD"
     if command -v herdr-app >/dev/null 2>&1; then herdr-app check "$MOD"; fi
   fi
   link "$ROOT/herdr/cc-dispatch/layouts/herdr-cc-dispatch.json" "$HERDR_APP/layouts/herdr-cc-dispatch.json"
   link "$ROOT/herdr/cc-dispatch/layouts/herdr-cc-dispatch.png" "$HERDR_APP/layouts/herdr-cc-dispatch.png"
 fi
+
+python3 "$ROOT/shared/scripts/hd_dispatch.py" check --brief || true

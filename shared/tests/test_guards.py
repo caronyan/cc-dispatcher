@@ -16,7 +16,7 @@ cfg = importlib.util.module_from_spec(spec)
 sys.modules["hd_config"] = cfg
 spec.loader.exec_module(cfg)
 
-COORDINATOR_SKILL = "cc-herdr-dispatch-topic"
+NON_TASK_SKILLS = {"cc-herdr-dispatch-topic", "cc-herdr-dispatch-ops"}
 SKILLS = sorted((ROOT / "skills").glob("cc-herdr-dispatch-*"))
 SHARED_TEXTS = sorted((ROOT / "shared").glob("*.md"))
 # shared texts used by these kinds' skills: the roles they dispatch must exist for each
@@ -176,8 +176,8 @@ class Kinds(unittest.TestCase):
     def test_every_kind_has_its_skill_and_every_list_of_kinds_names_them_all(self):
         kinds = set(cfg.KINDS)
         self.assertEqual({s.name.removeprefix("cc-herdr-dispatch-") for s in SKILLS
-                          if s.name != COORDINATOR_SKILL}, kinds,
-                         "each Task kind has its skill; the coordinator skill is not a Task kind")
+                          if s.name not in NON_TASK_SKILLS}, kinds,
+                         "each Task kind has its skill; non-Task skills are excluded")
         handoff = (ROOT / "shared" / "scripts" / "hd_handoff.py").read_text()
         listed = set(re.findall(r'"(\w+)"', re.search(r"SKILL_KINDS = \(([^)]*)\)", handoff).group(1)))
         self.assertEqual(listed, kinds - {"dev"}, "hd_handoff.SKILL_KINDS: every kind but dev (the default)")

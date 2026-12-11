@@ -227,8 +227,8 @@ test("skills load the core and Task dispatch rules according to their role", () 
     const opening = text.split(/^## (?:运行状态|输入|1\. 进入工作区)/m)[0];
     assert.match(opening, /shared\/herdr\.md/, `${path}: 开始时应读核心`);
     assert.doesNotMatch(opening, /shared\/herdr-(?!dispatch\.md)[\w-]+\.md/, `${path}: 分册应在对应情形出现时读`);
-    if (path.includes("cc-herdr-dispatch-topic/")) {
-      assert.doesNotMatch(text, /shared\/herdr-(?:dispatch|takeover-run|tidy)\.md/, `${path}: 负责人只读协调规则`);
+    if (/cc-herdr-dispatch-(?:topic|ops)\//.test(path)) {
+      assert.doesNotMatch(text, /shared\/herdr-(?:dispatch|takeover-run|tidy)\.md/, `${path}: 非 Task skill 按自身职责读规则`);
     } else {
       assert.match(opening, /shared\/herdr-dispatch\.md/, `${path}: Task 开始时应读派发规则`);
     }

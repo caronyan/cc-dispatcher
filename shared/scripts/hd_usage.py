@@ -403,7 +403,8 @@ def cmd_settings(a):
     path = Path(a.file or Path.home() / ".claude" / "settings.json")
     s = json.loads(path.read_text()) if path.exists() else {}
     before = json.dumps(s, sort_keys=True)
-    me = shlex.quote(str(Path(__file__).resolve()))
+    script = str(Path(__file__).resolve())
+    me = shlex.quote(script)
     sl = s.get("statusLine")
     if sl and ours(sl.get("command")):  # earlier versions added a status line: put back what was there
         inner = inner_of(sl["command"])
@@ -421,6 +422,19 @@ def cmd_settings(a):
         hooks["PostToolUse"] = [g for g in post if g not in mine]
     elif not mine:
         post.append({"matcher": "*", "hooks": [{"type": "command", "command": f"python3 {me} hook", "timeout": 10}]})
+    else:
+        for group in mine:
+            for hook in group.get("hooks", []):
+                command = hook.get("command")
+                if not ours(command):
+                    continue
+                try:
+                    words = shlex.split(command)
+                except ValueError:
+                    continue
+                refreshed = [script if Path(word).name == "hd_usage.py" else word for word in words]
+                if refreshed != words:
+                    hook["command"] = shlex.join(refreshed)
     if not hooks["PostToolUse"]:
         hooks.pop("PostToolUse")
     if not hooks:
