@@ -1,6 +1,9 @@
 """Guards over the dispatch table and the skill texts: the table is sound, every role a skill dispatches exists
 for its kind, files the skills point at exist, and models and efforts live only in config/dispatch.json."""
+import ast
+import hashlib
 import importlib.util
+import inspect
 import json
 import re
 import sys
@@ -185,6 +188,119 @@ class Kinds(unittest.TestCase):
             self.assertEqual(listed, kinds | extra, f"{name} lists every Task kind")
         guide = re.search(r"const KIND_GUIDE = \{(.*?)\n\};", (mod / "main.js").read_text(), re.S).group(1)
         self.assertEqual(set(re.findall(r"^  (\w+): \{", guide, re.M)), kinds, "main.js KIND_GUIDE explains every kind")
+
+
+def format_structure(value):
+    if isinstance(value, dict):
+        return {key: format_structure(item) for key, item in sorted(value.items())}
+    if isinstance(value, list):
+        shapes = {json.dumps(format_structure(item), ensure_ascii=False, sort_keys=True) for item in value}
+        return {"array": [json.loads(shape) for shape in sorted(shapes)]}
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, (int, float)):
+        return "number"
+    return "string"
+
+
+def current_format_snapshot():
+    import shutil
+    from test_hd_dispatch import Env
+
+    world = Env()
+    try:
+        def command(*args, **env):
+            result = world.hd(*map(str, args), **env)
+            if result.returncode:
+                raise AssertionError(result.stdout + result.stderr)
+            return world.kv(result)
+
+        repo = world.repo
+        first = command("topic", "init", "--repo", repo, "--title", "格式快照")['TOPIC']
+        peer = command("topic", "init", "--repo", repo, "--title", "接收方")['TOPIC']
+        task = command("topic", "task-add", "--repo", repo, "--topic", first,
+                       "--title", "快照任务", "--kind", "dev", HC_TERMINAL_ID="")['TASK']
+        command("topic", "start", "--repo", repo, "--topic", first, "--task", task,
+                "--run", world.run_dir)
+        world.dispatch(mode="read")
+        asks = world.root / "asks-input.json"
+        asks.write_text(json.dumps({"choice": {"kind": "question", "title": "选择下一步", "card": "T1",
+                                              "context": "完整上下文", "options": [{"key": "A", "label": "继续", "detail": "执行下一步"}]}}))
+        command("ask", "--run", world.run_dir, "--add", asks)
+        command("topic", "msg", "--repo", repo, "--topic", first, "--to", peer, "--text", "进度消息",
+                "--kind", "question", "--as-user", HC_TERMINAL_ID="")
+        notes = world.root / "handoff-notes.md"
+        notes.write_text("快照中的交接进度与后续工作。\n")
+        batch = command("handoff", "--all", "--repo", repo, "--notes", notes, "--why", "manual")['BATCH']
+        identifiers = {first: "topic", peer: "peer", Path(batch).name: "batch"}
+        snapshot = {}
+        root = repo / ".cc-dispatch"
+        for path in sorted(root.rglob("*.json")):
+            relative = path.relative_to(root).as_posix()
+            for identifier, name in identifiers.items():
+                relative = relative.replace(identifier, name)
+            snapshot[relative] = format_structure(json.loads(path.read_text()))
+        return dict(sorted(snapshot.items()))
+    finally:
+        shutil.rmtree(world.root)
+
+
+class Migrations(unittest.TestCase):
+    folder = ROOT / "shared" / "scripts" / "migrations"
+
+    def test_step_numbers_latest_and_test_classes_agree(self):
+        import test_migrations
+
+        steps = sorted(self.folder.glob("m*.py"))
+        numbers = []
+        tested = [cls.STEP for _, cls in inspect.getmembers(test_migrations, inspect.isclass)
+                  if issubclass(cls, unittest.TestCase) and hasattr(cls, "STEP")]
+        for path in steps:
+            match = re.fullmatch(r"m(\d{4})_[a-z_]+\.py", path.name)
+            self.assertIsNotNone(match, path.name)
+            number = int(match.group(1))
+            numbers.append(number)
+            self.assertEqual(tested.count(path.stem), 1, f"{path.name} 必须有一个独立测试类")
+            step_spec = importlib.util.spec_from_file_location("migrations." + path.stem, path)
+            module = importlib.util.module_from_spec(step_spec)
+            step_spec.loader.exec_module(module)
+            self.assertEqual(module.FROM, number - 1)
+            self.assertTrue(module.TITLE)
+            self.assertTrue(callable(module.apply))
+        self.assertEqual(numbers, list(range(1, len(steps) + 1)))
+        self.assertEqual(int((self.folder / "LATEST").read_text()), len(steps))
+
+    def test_permanent_sources_match_sums(self):
+        sources = sorted([self.folder / "_common.py", *self.folder.glob("m*.py")])
+        expected = "".join(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n" for path in sources)
+        self.assertEqual((self.folder / "SUMS").read_text(), expected,
+                         "永久迁移内容变化：核实历史步骤并显式更新 SUMS")
+
+    def test_steps_import_only_the_standard_library_and_permanent_helpers(self):
+        forbidden = {"hd_dispatch", "hd_store", "hd_format"}
+        for path in sorted(self.folder.glob("*.py")):
+            with self.subTest(path=path.name):
+                for node in ast.walk(ast.parse(path.read_text())):
+                    if isinstance(node, ast.Import):
+                        names = [alias.name for alias in node.names]
+                    elif isinstance(node, ast.ImportFrom):
+                        names = [node.module or "", *(alias.name for alias in node.names)]
+                    else:
+                        continue
+                    self.assertFalse(any(set(name.split(".")) & forbidden for name in names), names)
+                    if isinstance(node, ast.ImportFrom) and node.module == "migrations._common":
+                        continue
+                    imports = [alias.name for alias in node.names] if isinstance(node, ast.Import) else [node.module or ""]
+                    for name in imports:
+                        self.assertIn(name.split(".")[0], sys.stdlib_module_names,
+                                      f"{path.name} 不得依赖会随版本变化的业务模块：{name}")
+
+    def test_current_writers_match_the_latest_format_snapshot(self):
+        fixture = ROOT / "shared" / "tests" / "fixtures" / "format" / "latest.json"
+        self.assertEqual(current_format_snapshot(), json.loads(fixture.read_text()),
+                         "数据格式变了：新增迁移步骤 mNNNN 并更新快照")
 
 
 if __name__ == "__main__":

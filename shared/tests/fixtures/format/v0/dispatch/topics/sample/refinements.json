@@ -1,0 +1,17 @@
+{
+  "r-old": {
+    "items": [
+      "b1"
+    ],
+    "task_ids": [
+      "k1"
+    ],
+    "at": 100
+  },
+  "r-new": {
+    "items": [],
+    "task_ids": [],
+    "at": 101,
+    "target": "task"
+  }
+}

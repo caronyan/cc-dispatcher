@@ -1,0 +1,54 @@
+[
+  {
+    "T1": "继续",
+    "T1-choice": "确认",
+    "T1-long-detail": {
+      "question": "较长卡片"
+    },
+    "standalone": "独立问题"
+  },
+  [
+    "第一行\n完整内容",
+    {
+      "id": "T1",
+      "question": "继续吗"
+    },
+    {
+      "key": "T1-long-detail",
+      "text": "确认长卡"
+    },
+    {
+      "id": "standalone",
+      "decision": "发布吗"
+    },
+    {
+      "id": 7,
+      "question": "数字编号"
+    },
+    {
+      "id": true,
+      "title": "布尔编号"
+    },
+    {
+      "question": "重复"
+    },
+    {
+      "question": "重复"
+    },
+    null,
+    "",
+    0,
+    false,
+    {},
+    [
+      "嵌套"
+    ]
+  ],
+  "第一行\n完整问题",
+  "",
+  "  \n ",
+  null,
+  7,
+  [],
+  {}
+]

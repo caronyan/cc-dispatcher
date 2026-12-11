@@ -1,0 +1,50 @@
+{
+  "id": "sample",
+  "title": "脱敏历史 Topic",
+  "created_at": 100.0,
+  "archived": null,
+  "paused_at": null,
+  "paused_runs": [],
+  "deleting": null,
+  "owner": {
+    "terminal": "fixture-terminal",
+    "agent": "claude",
+    "session": "fixture-session",
+    "space": "fixture-space",
+    "cwd": "/fixture/repo"
+  },
+  "next_task": 2,
+  "tasks": {
+    "k1": {
+      "title": "脱敏示例",
+      "kind": "dev",
+      "detail": "脱敏示例",
+      "context": [],
+      "depends_on": [],
+      "from_backlog": null,
+      "parent_task": null,
+      "run": "dev-bound",
+      "agent": "claude",
+      "request": null,
+      "consumed_request": null,
+      "summary_line": "脱敏示例",
+      "artifact": "/fixture/result.md",
+      "created_at": 100.0,
+      "started_at": 100.0,
+      "finished_at": 100.0,
+      "end_event": {
+        "id": null,
+        "kind": null,
+        "at": null,
+        "reason": null
+      },
+      "session": "fixture-session",
+      "summary_done": "脱敏示例",
+      "summary_open": null
+    }
+  },
+  "owner_notes": "历史负责人备注",
+  "release": {
+    "batch": "/fixture/old-batch"
+  }
+}

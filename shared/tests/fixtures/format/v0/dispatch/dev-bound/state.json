@@ -1,0 +1,10 @@
+{
+  "topic": "sample",
+  "task": "k1",
+  "tasks": {
+    "T1": {
+      "status": "done"
+    }
+  },
+  "finished": 100
+}

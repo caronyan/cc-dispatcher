@@ -1,0 +1,12 @@
+{
+  "tasks": {
+    "T1": {
+      "status": "parked",
+      "note": "请用户决定"
+    }
+  },
+  "pending_decisions": {
+    "T1-choice": "继续还是停止",
+    "standalone": "是否发布"
+  }
+}

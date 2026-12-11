@@ -1,0 +1,280 @@
+{
+  "dev-x/agents/a/meta.json": {
+    "acked": "null",
+    "address": "string",
+    "agent": "string",
+    "agent_dir": "string",
+    "agent_session": "null",
+    "call": "string",
+    "claude_cwd": "string",
+    "dir": "string",
+    "dispatcher_agent": "string",
+    "effort": "string",
+    "fallback": "string",
+    "hd": "string",
+    "mode": "string",
+    "model": "string",
+    "name": "string",
+    "open": "boolean",
+    "parent": "string",
+    "report": "string",
+    "role": "string",
+    "round": "number",
+    "schema": "string",
+    "session": "string",
+    "space": "string",
+    "started_at": "number",
+    "task": "string",
+    "title": "null",
+    "topic": "string",
+    "workdir": "string"
+  },
+  "dev-x/asks.json": {
+    "choice": {
+      "asked": "number",
+      "card": "string",
+      "context": "string",
+      "kind": "string",
+      "options": {
+        "array": [
+          {
+            "detail": "string",
+            "key": "string",
+            "label": "string"
+          }
+        ]
+      },
+      "title": "string"
+    }
+  },
+  "dev-x/control.json": {
+    "at": "number",
+    "batch": "string",
+    "by": "string",
+    "owner": "string",
+    "package": "string",
+    "prev": {
+      "at": "number",
+      "owner": "string",
+      "state": "string"
+    },
+    "prompt": "string",
+    "seq": "number",
+    "state": "string",
+    "why": "string"
+  },
+  "dev-x/handoff/1/handoff.json": {
+    "calls": {
+      "array": [
+        {
+          "address": "string",
+          "agent": "string",
+          "call": "string",
+          "failure": "null",
+          "frozen": "null",
+          "mode": "string",
+          "name": "string",
+          "parent": "string",
+          "report": "null",
+          "report_path": "string",
+          "round": "number",
+          "state": "string",
+          "status": "string",
+          "task": "string"
+        }
+      ]
+    },
+    "children": {
+      "array": []
+    },
+    "control": {
+      "at": "number",
+      "owner": "string",
+      "state": "string"
+    },
+    "created": "number",
+    "files": {
+      "array": [
+        "string"
+      ]
+    },
+    "format": "string",
+    "from": {
+      "agent": "string",
+      "session": "string",
+      "space": "string",
+      "terminal": "string"
+    },
+    "hd": "string",
+    "kind": "string",
+    "level": "string",
+    "root": "string",
+    "run": "string",
+    "skill": "string",
+    "state": "string",
+    "why": "string"
+  },
+  "dev-x/handoff/1/state.json": {
+    "task": "string",
+    "topic": "string"
+  },
+  "dev-x/state.json": {
+    "task": "string",
+    "topic": "string"
+  },
+  "handoffs/batch/batch.json": {
+    "at": "number",
+    "cancelled_at": "null",
+    "format": "string",
+    "from": {
+      "agent": "string",
+      "session": "string",
+      "space": "string",
+      "terminal": "string"
+    },
+    "id": "string",
+    "notes": "string",
+    "repo": "string",
+    "runs": {
+      "array": [
+        {
+          "package": "string",
+          "run": "string",
+          "task": "string",
+          "topic": "string"
+        }
+      ]
+    },
+    "state": "string",
+    "taken": "null",
+    "topics": {
+      "array": []
+    },
+    "via": "string",
+    "why": "string"
+  },
+  "messages/peer.json": {
+    "items": {
+      "array": [
+        {
+          "acked_at": "null",
+          "answer": "null",
+          "at": "number",
+          "claiming": "null",
+          "delivered": "null",
+          "dropped": "null",
+          "event": "null",
+          "from": {
+            "user": "boolean"
+          },
+          "id": "string",
+          "kind": "string",
+          "reason": "null",
+          "refs": {
+            "array": []
+          },
+          "text": "string",
+          "to": "string",
+          "withdrawn_at": "null"
+        }
+      ]
+    },
+    "version": "number"
+  },
+  "messages/peer.summary.json": {
+    "by_sender": {
+      "user": {
+        "answers_unacked": "number",
+        "open": "number"
+      }
+    },
+    "last_at": "number",
+    "open_in": "number",
+    "unacked": "number",
+    "version": "number"
+  },
+  "topics/peer/backlog.json": {
+    "items": {
+      "array": []
+    },
+    "next_item": "number"
+  },
+  "topics/peer/topic.json": {
+    "archived": "null",
+    "created_at": "number",
+    "deleting": "null",
+    "done_when": "null",
+    "id": "string",
+    "next_task": "number",
+    "owner": {
+      "agent": "null",
+      "cwd": "null",
+      "session": "null",
+      "space": "null",
+      "terminal": "null"
+    },
+    "paused_at": "null",
+    "paused_runs": {
+      "array": []
+    },
+    "purpose": "null",
+    "tasks": {},
+    "title": "string"
+  },
+  "topics/topic/backlog.json": {
+    "items": {
+      "array": []
+    },
+    "next_item": "number"
+  },
+  "topics/topic/topic.json": {
+    "archived": "null",
+    "created_at": "number",
+    "deleting": "null",
+    "done_when": "null",
+    "id": "string",
+    "next_task": "number",
+    "owner": {
+      "agent": "null",
+      "cwd": "null",
+      "session": "null",
+      "space": "null",
+      "terminal": "null"
+    },
+    "paused_at": "null",
+    "paused_runs": {
+      "array": []
+    },
+    "purpose": "null",
+    "tasks": {
+      "k1": {
+        "agent": "string",
+        "artifacts": {
+          "array": []
+        },
+        "consumed_request": "null",
+        "context": {
+          "array": []
+        },
+        "created_at": "number",
+        "depends_on": {
+          "array": []
+        },
+        "detail": "string",
+        "end_event": "null",
+        "finished_at": "null",
+        "from_backlog": "null",
+        "kind": "string",
+        "parent_task": "null",
+        "request": "null",
+        "run": "string",
+        "session": "string",
+        "started_at": "number",
+        "summary_line": "null",
+        "title": "string",
+        "work_repo": "null"
+      }
+    },
+    "title": "string"
+  }
+}

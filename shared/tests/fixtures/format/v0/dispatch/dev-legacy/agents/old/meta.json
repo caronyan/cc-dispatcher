@@ -1,0 +1,6 @@
+{
+  "call": "old",
+  "parent": "fixture-helper-main",
+  "started_at": 100,
+  "agent_dir": "/fixture/original/agents/old"
+}
