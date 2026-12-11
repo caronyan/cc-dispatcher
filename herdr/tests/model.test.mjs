@@ -347,7 +347,7 @@ test("Task abandonment controls and confirmation follow the command contract", a
     Object.assign(context, saved);
   });
 
-  await t.test("a finished Task offers next steps; one opens the dispatch dialog with its output, or the draft already written for it", async () => {
+  await t.test("a finished Task offers next steps; one opens the dispatch dialog with its output, or the draft already written for it", async (subtest) => {
     const topic = buildTopics([], { a: uiRecord({
       k1: { kind: "research", title: "调研", run: "research-x", started_at: 30, finished_at: 40, summary_line: "方案定了", artifacts: ["/r/plan.md"],
         next: [{ kind: "review", why: "开发前先审方案" }, { kind: "dev", why: "方案已经确定，直接开发" }] },
@@ -378,13 +378,19 @@ test("Task abandonment controls and confirmation follow the command contract", a
 
     const saved = { blockProps: context.blockProps, agents: context.agents, topicCmd: context.topicCmd,
       knownAgents: context.knownAgents, run: context.run };
+    subtest.after(() => {
+      Object.assign(context, saved);
+      calls.length = 0; closed = 0;
+    });
     context.agents = () => [{ address: "t1", state: "live", program: { key: "claude", name: "Claude" } }];
     const next = { from: "k1", ...model.nextDraft(task, "review", ["/r/plan.md"]) };
     const programs = [{ key: "claude", name: "Claude", installed: true, run: ["claude"] }], launches = [];
+    const mainSettings = "/tmp/claude-main-settings.json";
     context.knownAgents = async () => programs;
     context.run = (name, args) => launches.push({ name, args: JSON.parse(JSON.stringify(args)) });
     context.topicCmd = async (_files, hd, args) => {
       calls.push({ hd, args: Array.from(args) });
+      if (args[0] === "main-settings") return { ok: true, out: `SETTINGS=${mainSettings}` };
       return { ok: true, out: args[0] === "table" ? JSON.stringify({ table: { topic: { owner: "claude" }, tasks: { review: { owner: "claude" } } } })
         : args[1] === "task-add" ? "TASK=k3" : 'REQUEST=r1\nAGENT=claude\nMESSAGE="接着做审查"' };
     };
@@ -396,18 +402,17 @@ test("Task abandonment controls and confirmation follow the command contract", a
     view.titleBox.text = next.title; view.detailBox.text = next.detail;
     calls.length = 0; closed = 0;
     await click(byId(view.renderForm(colors, props, close), "go"));
-    const ops = calls.map((c) => c.args[1]);
-    assert.deepEqual(ops, ["task-add", "dispatch"], "确认后先新建 Task，再派到新标签页");
+    const ops = calls.map((c) => c.args[0] === "topic" ? c.args[1] : c.args[0]);
+    assert.deepEqual(ops, ["task-add", "dispatch", "main-settings"], "确认后先新建 Task，再派发并生成启动配置");
     const add = calls.find((c) => c.args[1] === "task-add").args;
     assert.ok(add.includes("--depends") && add[add.indexOf("--depends") + 1] === "k1");
     assert.ok(add.includes("review"));
     const req = calls.find((c) => c.args[1] === "dispatch").args;
     assert.equal(req[req.indexOf("--task") + 1], "k3");
     assert.ok(req.includes("--as-user") && req.includes("--no-launch"));
-    assert.deepEqual(launches, [{ name: "tab.new", args: { space: "space", folder: "/r", argv: ["claude"], task: "接着做审查" } }]);
+    assert.deepEqual(launches, [{ name: "tab.new", args: { space: "space", folder: "/r",
+      argv: ["claude", "--settings", mainSettings], task: "接着做审查" } }]);
     assert.equal(closed, 1);
-    Object.assign(context, saved);
-    calls.length = 0; closed = 0;
   });
 
   await t.test("a Topic shows in the space that started it, whichever repository the panel's folder is in", () => {

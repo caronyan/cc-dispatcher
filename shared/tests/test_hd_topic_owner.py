@@ -111,7 +111,7 @@ class TopicOwner(unittest.TestCase):
         self.alter(owner={"terminal": "t9", "agent": "claude", "session": "s-own", "space": None, "cwd": "/w/sub"})
         result = self.reopen()
         self.assertEqual((result["WHO"], result["CWD"]), ("owner", "/w/sub"))
-        self.assertEqual(json.loads(result["ARGV"]), ["claude", "--resume", "s-own"])
+        self.assertEqual(json.loads(result["ARGV"]), ["claude", "--settings", str(self.w.main_settings), "--resume", "s-own"])
         self.assertIn(f"topic takeover --topic {self.topic}", json.loads(result["MESSAGE"]))
         # An emptied owner falls back to the latest earlier owner with a session, unless that one is still open.
         self.alter(owner=dict(self.hd.EMPTY_OWNER), owner_changes=[
@@ -132,7 +132,7 @@ class TopicOwner(unittest.TestCase):
         self.assertEqual(self.reopen("--task", tid, code=3)["FAILURE"], "TASK_LIVE")
         self.hd.write_json(run / "control.json", {"state": "running", "owner": "t9"})
         result = self.reopen("--task", tid)
-        self.assertEqual(json.loads(result["ARGV"]), ["claude", "--resume", "s-task"])
+        self.assertEqual(json.loads(result["ARGV"]), ["claude", "--settings", str(self.w.main_settings), "--resume", "s-task"])
         self.assertIn(f"takeover --run {run}", json.loads(result["MESSAGE"]))
         self.alter(tasks={**self.data()["tasks"], tid: {**self.data()["tasks"][tid], "finished_at": 5}})
         self.assertIn("已经结束", json.loads(self.reopen("--task", tid)["MESSAGE"]))

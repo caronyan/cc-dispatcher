@@ -61,6 +61,13 @@ const dispatchTable = async (files, hd) => {
   if (!table?.topic?.owner || !table.tasks) throw new Error(`读不到派发表：${commandError(res.out)}`);
   return table;
 };
+async function mainArgv(program, on) {
+  if (mainKey(program.key) !== "claude") return program.run;
+  const res = await topicCmd(io(on), null, ["main-settings"]);
+  const path = res.ok ? outputValue(res.out, "SETTINGS") : null;
+  if (!path?.trim()) throw new Error(`读不到 Claude Code 启动配置：${commandError(res.out)}`);
+  return [...program.run, "--settings", path];
+}
 const launchDispatch = async (out, p, programs, preferred = null) => {
   let message;
   try { message = JSON.parse(outputValue(out, "MESSAGE")); } catch { throw new Error("派发请求已保存，但返回的 MESSAGE 无法读取。"); }
@@ -68,7 +75,7 @@ const launchDispatch = async (out, p, programs, preferred = null) => {
   const agent = outputValue(out, "AGENT");
   const program = preferred ?? programs.find((program) => mainKey(program.key) === mainKey(agent));
   if (!program?.installed || !program.run?.length) throw new Error("派发请求已保存，但找不到可启动的程序。请安装后点击打开标签页。");
-  await run("tab.new", { space: p.space, folder: sourceRepo(p), argv: program.run, task: message });
+  await run("tab.new", { space: p.space, folder: sourceRepo(p), argv: await mainArgv(program, p.on), task: message });
 };
 const sourceOn = (topic, fallback) => topic?.on !== undefined ? topic.on : fallback ?? null;
 const tidiedCall = (c) => Boolean(c.tidied) && !c.tidyFailed?.length;
@@ -1521,7 +1528,7 @@ export default class Dispatch extends View {
         const args = `--topic ${topic.id} --repo ${sourceRepo(p)}`;
         const task = mainKey(program.key) === "claude" ? `/cc-herdr-dispatch-topic ${args}`
           : `按 cc-herdr-dispatch-topic skill 执行，参数：${args}`;
-        await run("tab.new", { space: p.space, folder: sourceRepo(p), argv: program.run, task });
+        await run("tab.new", { space: p.space, folder: sourceRepo(p), argv: await mainArgv(program, p.on), task });
       } catch (e) { this.error = String(e?.message ?? e); }
       finally { busy.delete(key); cx.notify(); }
     });
@@ -3387,7 +3394,9 @@ export default class Dispatch extends View {
         const prompt = await this.releasePrompt(p, ["--run", p.run.dir]);
         if (generation !== this.takeoverGeneration) return;
         if (way === "tab") {
-          run("tab.new", { space: p.space, folder: sourceRepo(p), argv: program.run, task: prompt });
+          const argv = await mainArgv(program, p.on);
+          if (generation !== this.takeoverGeneration) return;
+          run("tab.new", { space: p.space, folder: sourceRepo(p), argv, task: prompt });
           close();
         } else {
           cx.write_to_clipboard(prompt); this.copied = "takeover";
@@ -3448,7 +3457,9 @@ export default class Dispatch extends View {
         const prompt = await this.releasePrompt(p, ["--topic", p.topic.id]);
         if (generation !== this.notesGeneration) return;
         if (next.way === "tab") {
-          run("tab.new", { space: p.space, folder: sourceRepo(p), argv: next.program.run, task: prompt });
+          const argv = await mainArgv(next.program, p.on);
+          if (generation !== this.notesGeneration) return;
+          run("tab.new", { space: p.space, folder: sourceRepo(p), argv, task: prompt });
           this.ownerClose();
         } else {
           cx.write_to_clipboard(prompt); this.copied = "owner";

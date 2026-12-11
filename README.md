@@ -269,6 +269,8 @@ source ~/cc-dispatcher/shared/herdr-shell.zsh   # 换成你克隆的路径
 
 之后在 herdr 终端里（`HC_TERMINAL_ID` 有值）启动 `claude` 时，会清空 `CLAUDE_CODE_PLUGIN_DIRS`，不加载其中的 mod；herdr 之外不受影响。
 
+面板和脚本新开的 Claude Code 带 `--settings`，只保留派发 skill 的说明，其余 skill 只列名字，文件在 `~/.cc-dispatch/claude-main-settings.json`。
+
 在 herdr 终端里启动 Claude Code，然后：
 
 ```

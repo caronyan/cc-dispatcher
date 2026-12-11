@@ -19,6 +19,7 @@ const dispatchConfig = { topic: { owner: "claude" }, tasks: Object.fromEntries(
   ["research", "design", "review", "dev", "fix", "test", "report", "retro"].map((kind) => [kind, { owner: "claude" }])) };
 const batch = "/r/.cc-dispatch/handoffs/panel 'batch", promptFile = `${batch}/prompt.md`;
 const batchPrompt = "  脚本生成的交接提示：用 cc-herdr-dispatch-dev skill 接手。\n运行 takeover --batch <批次目录>，读 READ 文件。\n先复述 Topic 和 Task 进度及下一步，我确认之前不要继续。\n";
+const mainSettings = "/remote settings/main's.json";
 const record = (tasks = {}, extra = {}) => ({
   topic: { id: "A", title: "讨论: A/B", owner, tasks, created_at: 1, ...extra }, backlog: { items: [] },
 });
@@ -52,6 +53,7 @@ function harness(initial = {}) {
   let props = initial, terms = [], chosen = "/tmp/讨论-topic.md", reply = () => ({ ok: true, out: "" });
   let table = dispatchConfig, programList = programs, paneList = [], runReply = () => {}, front = null;
   let releaseReply = () => ({ ok: true, out: `BATCH=${batch}\nPROMPT=${promptFile}\nRUNS=2\nTOPICS=1` });
+  let settingsReply = () => ({ ok: true, out: `SETTINGS=${mainSettings}` });
   let screenReply = () => ({ code: 0, stdout: "DRAFT=false\n", stderr: "" });
   let pickReply = () => ({ code: chosen ? 0 : 1, stdout: chosen ? `${chosen}\n` : "", stderr: "" });
   const afters = [], calls = [], scripts = [], screens = [], reads = [], actions = [], overlays = [], notifications = [], clipboard = [], pending = [], timers = [], programQueries = [], files = new Map([[promptFile, batchPrompt]]);
@@ -86,6 +88,10 @@ function harness(initial = {}) {
       if (args[0] === "table") {
         await files.sh("true");
         return { ok: true, out: JSON.stringify({ table }) };
+      }
+      if (args[0] === "main-settings") {
+        await files.sh("true");
+        return settingsReply();
       }
       return (args[0] === "release" ? releaseReply : reply)(Array.from(args));
     },
@@ -124,6 +130,7 @@ function harness(initial = {}) {
     get closed() { return closed; },
     setTerms(value) { terms = value; }, setChosen(value) { chosen = value; }, setReply(value) { reply = value; },
     setReleaseReply(value) { releaseReply = value; },
+    setSettingsReply(value) { settingsReply = value; },
     setTable(value) { table = value; }, setPrograms(value) { programList = value; }, setPanes(value) { paneList = value; },
     setRunReply(value) { runReply = value; }, setFocused(value) { front = value; },
     setScreenReply(value) { screenReply = value; }, setPickReply(value) { pickReply = value; },
@@ -805,13 +812,106 @@ test("summoning absent or empty owners uses the dispatch table program and the T
       const button = byId(panel.renderOwner(colors, topic), `summon-owner-${model.topicKey(topic)}`);
       await h.click(button);
       assert.equal(panel.error, undefined);
-      assert.deepEqual(h.actions, [{ name: "tab.new", args: { space: "space-a", folder: "/r", argv: [agent],
+      assert.deepEqual(h.actions, [{ name: "tab.new", args: { space: "space-a", folder: "/r",
+        argv: agent === "claude" ? [agent, "--settings", mainSettings] : [agent],
         task: agent === "claude" ? "/cc-herdr-dispatch-topic --topic A --repo /r"
           : "按 cc-herdr-dispatch-topic skill 执行，参数：--topic A --repo /r" } }]);
       assert.deepEqual(h.calls[0].args, ["table"]);
       assert.equal(h.scripts[0].options.on, "remote");
       assert.equal(h.programQueries[0].on, "remote");
     }
+  }
+});
+
+test("Claude launch arguments refresh settings on the source machine and preserve program arguments", async () => {
+  const h = harness(), program = { key: "claude-code", run: ["claude", "--settings", "/earlier.json"] };
+  for (const path of [mainSettings, "/remote/updated.json"]) {
+    h.setSettingsReply(() => ({ ok: true, out: `SETTINGS=${path}` }));
+    const argv = await h.context.mainArgv(program, "remote");
+    assert.deepEqual(plain(argv), [...program.run, "--settings", path]);
+    assert.deepEqual(h.calls.at(-1), { hd: null, args: ["main-settings"] });
+    assert.equal(h.scripts.at(-1).options.on, "remote");
+  }
+  assert.deepEqual(program.run, ["claude", "--settings", "/earlier.json"]);
+  const count = h.calls.length;
+  for (const key of ["codex", "agy"]) {
+    const other = { key, run: [key, "--existing"] };
+    assert.equal(await h.context.mainArgv(other, "remote"), other.run);
+  }
+  assert.equal(h.calls.length, count);
+});
+
+test("Claude launches require a successful SETTINGS response", async () => {
+  for (const response of [{ ok: true, out: "" }, { ok: true, out: "SETTINGS=" },
+    { ok: true, out: "SETTINGS=   " }, { ok: false, out: `SETTINGS=${mainSettings}\n生成失败` }]) {
+    const h = harness();
+    h.setSettingsReply(() => response);
+    await assert.rejects(h.context.mainArgv(programs[0], "remote"), /读不到 Claude Code 启动配置/);
+    assert.deepEqual(h.actions, []);
+  }
+});
+
+test("Task and owner takeover tabs generate Claude settings on their source and show failures", async () => {
+  for (const role of ["task-takeover", "owner-takeover"]) for (const fail of [false, true]) {
+    const h = harness(), panel = h.panel();
+    const run = { dir: "/r/.cc-dispatch/dev-one", kind: "dev", calls: [], parent: "t1", hd: "/hd.py" };
+    const topic = { ...topicOf({ k1: { run: "dev-one", title: "实现" } }, {}, [run]), repo: "/r" };
+    const props = role === "task-takeover" ? panel.taskTakeoverProps(topic, topic.tasks[0])
+      : { role, topic: panel.topicProps(topic), programs, repo: "/r", space: "space-a", hd: "/hd.py" };
+    props.on = "remote";
+    if (fail) h.setSettingsReply(() => ({ ok: true, out: "" }));
+    const view = await h.dialog(props);
+    view.pick = "claude-code";
+    await h.click(byId(view.renderDialog(), "go"));
+    assert.deepEqual(h.calls.at(-1).args, ["main-settings"]);
+    assert.equal(h.scripts.at(-1).options.on, "remote");
+    if (fail) {
+      assert.match(view.failed, /读不到 Claude Code 启动配置/);
+      assert.deepEqual(h.actions, []);
+      assert.equal(h.closed, 0);
+    } else {
+      assert.equal(view.failed, null);
+      assert.deepEqual(h.actions, [{ name: "tab.new", args: { space: "space-a", folder: "/r",
+        argv: ["claude", "--settings", mainSettings], task: batchPrompt } }]);
+      assert.equal(h.closed, 1);
+    }
+  }
+});
+
+test("summoning an owner and dispatching a Task show settings errors without opening a tab", async () => {
+  const summoned = harness(), panel = summoned.panel(), topic = { ...topicOf(), repo: "/r" };
+  summoned.setSettingsReply(() => ({ ok: true, out: "" }));
+  await summoned.click(byId(panel.renderOwner(colors, topic), `summon-owner-${model.topicKey(topic)}`));
+  assert.match(panel.error, /读不到 Claude Code 启动配置/);
+  assert.deepEqual(summoned.actions, []);
+  const dispatched = harness();
+  dispatched.setSettingsReply(() => ({ ok: false, out: "生成失败" }));
+  dispatched.setReply(() => ({ ok: true, out: 'REQUEST=r1\nAGENT=claude\nMESSAGE="执行"' }));
+  const view = await dispatched.dialog({ role: "dispatch", repo: "/r", space: "space-a", programs,
+    topic, task: { id: "k1", kind: "dev", title: "实现", detail: "" } });
+  await dispatched.click(byId(view.renderDialog(), "go"));
+  assert.match(view.failed, /读不到 Claude Code 启动配置/);
+  assert.deepEqual(dispatched.actions, []);
+  assert.equal(dispatched.closed, 0);
+});
+
+test("a takeover cancelled while settings are generated does not open a tab", async () => {
+  for (const role of ["task-takeover", "owner-takeover"]) {
+    const h = harness(), panel = h.panel();
+    const run = { dir: "/r/.cc-dispatch/dev-one", kind: "dev", calls: [], parent: "t1", hd: "/hd.py" };
+    const topic = { ...topicOf({ k1: { run: "dev-one", title: "实现" } }, {}, [run]), repo: "/r" };
+    const props = role === "task-takeover" ? panel.taskTakeoverProps(topic, topic.tasks[0])
+      : { role, topic: panel.topicProps(topic), programs, repo: "/r", space: "space-a", hd: "/hd.py" };
+    const view = await h.dialog(props);
+    view.pick = "claude-code";
+    h.setSettingsReply(() => {
+      view[role === "task-takeover" ? "takeoverGeneration" : "notesGeneration"]++;
+      return { ok: true, out: `SETTINGS=${mainSettings}` };
+    });
+    await h.click(byId(view.renderDialog(), "go"));
+    assert.deepEqual(h.calls.at(-1).args, ["main-settings"]);
+    assert.deepEqual(h.actions, []);
+    assert.equal(h.closed, 0);
   }
 });
 
@@ -861,10 +961,13 @@ test("dispatch and NEXT use dispatch as user without launch and pass MESSAGE ver
     assert.equal(byId(root, "executor-claude-code").attrs.border_color, colors.accent);
     await h.click(byId(root, "go"));
     assert.equal(view.failed, null);
-    assert.deepEqual(h.calls.at(-1).args, ["topic", "dispatch", "--repo", "/r", "--topic", "A",
+    assert.deepEqual(h.calls.findLast((call) => call.args[1] === "dispatch").args, ["topic", "dispatch", "--repo", "/r", "--topic", "A",
       "--task", next ? "k2" : "k1", "--as-user", "--no-launch", "--agent", "claude-code"]);
     if (next) assert.ok(h.calls.some((call) => call.args[1] === "task-add" && call.args.includes("k0")));
-    assert.deepEqual(h.actions[0], { name: "tab.new", args: { space: "space-a", folder: "/r", argv: ["claude"], task: message } });
+    assert.deepEqual(h.actions[0], { name: "tab.new", args: { space: "space-a", folder: "/r",
+      argv: ["claude", "--settings", mainSettings], task: message } });
+    assert.deepEqual(h.calls.at(-1).args, ["main-settings"]);
+    assert.equal(h.scripts.at(-1).options.on, "remote");
     assert.equal(h.closed, 1);
   }
 });
@@ -937,12 +1040,14 @@ test("an absent owner with a recorded session reopens it in a new tab; an open o
   const h = harness(), panel = h.panel();
   const gone = { agent: "claude", terminal: "t9", session: "s-old", space: "space-a" };
   const topic = { ...topicOf({}, { owner: gone }), repo: "/r", dir: "/r/.cc-dispatch/topics/A" };
-  h.setReply((args) => ({ ok: true, out: `WHO=owner\nAGENT=claude\nCWD=/r/sub\nARGV=["claude", "--resume", "s-old"]\nMESSAGE="接回 Topic"` }));
+  h.setReply((args) => ({ ok: true, out: `WHO=owner\nAGENT=claude\nCWD=/r/sub\nARGV=${JSON.stringify(["claude", "--settings", mainSettings, "--resume", "s-old"])}\nMESSAGE="接回 Topic"` }));
   await h.click(byId(panel.renderOwner(colors, topic), `reopen-owner-${model.topicKey(topic)}`));
   await h.drain();
   assert.equal(panel.error, null);
   assert.deepEqual(h.calls.at(-1).args, ["topic", "reopen", "--repo", "/r", "--topic", "A"]);
-  assert.deepEqual(h.actions, [{ name: "tab.new", args: { space: "space-a", folder: "/r/sub", argv: ["claude", "--resume", "s-old"], task: "接回 Topic" } }]);
+  assert.deepEqual(h.actions, [{ name: "tab.new", args: { space: "space-a", folder: "/r/sub",
+    argv: ["claude", "--settings", mainSettings, "--resume", "s-old"], task: "接回 Topic" } }]);
+  assert.equal(h.calls.length, 1);
   // The earlier owner's session still open in another terminal: not reopened.
   const moved = { ...topicOf({}, { owner: { agent: null, terminal: null, session: null },
     owner_changes: [{ from: { agent: "claude", terminal: "t1", session: "s-old" }, to: {}, at: 1 }] }), repo: "/r" };

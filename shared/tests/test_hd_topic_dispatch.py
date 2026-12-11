@@ -168,7 +168,8 @@ class TopicDispatch(unittest.TestCase):
         self.assertEqual((result["LAUNCH"], result["TERMINAL"]), ("opened", "t-new"))
         self.assertEqual(app.call_count, 2)
         self.assertEqual(json.loads(app.call_args.args[2]), {
-            "space": "chosen", "folder": str(self.w.repo), "argv": ["claude"],
+            "space": "chosen", "folder": str(self.w.repo),
+            "argv": ["claude", "--settings", str(self.w.main_settings)],
             "task": json.loads(result["MESSAGE"])})
         self.assertIsNone(self.request()["delivered_at"])
 

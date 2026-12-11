@@ -2,7 +2,7 @@
 # mods listed in CLAUDE_CODE_PLUGIN_DIRS: herdr tracks agent state itself. Elsewhere nothing changes.
 claude() {
   if [ -n "$HC_TERMINAL_ID" ]; then
-    command claude --settings '{"env":{"CLAUDE_CODE_PLUGIN_DIRS":""}}' "$@"
+    CLAUDE_CODE_PLUGIN_DIRS= command claude "$@"
   else
     command claude "$@"
   fi

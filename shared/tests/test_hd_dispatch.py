@@ -1,6 +1,7 @@
 """hd_dispatch.py against a fake hc (fake_hc.py). Run: python3 -m unittest discover -s shared/tests"""
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -42,6 +43,7 @@ class Env:
         codex.chmod(0o755)
         self.state = self.root / "hc.json"
         self.home = self.root / "hd"
+        self.main_settings = self.root / "main settings's.json"
         self.repo = self.root / "repo"
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
         subprocess.run(["git", "-C", str(self.repo), "-c", "user.email=t@t", "-c", "user.name=t",
@@ -57,6 +59,7 @@ class Env:
         e = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", FAKE_HC=str(self.state), FAKE_HERDR=str(self.root / "herdr.json"),
                  CC_HD_HOME=str(self.home), HC_TERMINAL_ID="t1", CODEX_HOME=str(self.root / "nocodex"),
                  HOME=str(self.root / "user"), CLAUDE_CONFIG_DIR=str(self.root / "claude"),
+                 CC_HD_MAIN_SETTINGS=str(self.main_settings),
                  CC_HD_RETRY_DELAYS="0", CC_HD_NET="up",
                  CC_HD_QUOTA_JSON=str(self.root / "no-quota.json"),
                  CC_DISPATCH_REPOS=str(self.root / "registry" / "repos"))
@@ -405,7 +408,7 @@ class Handover(unittest.TestCase):
         st = w.hc_state()
         run_call = [c for c in st["calls"] if c[0] == "run"][-1]
         argv = run_call[run_call.index("--") + 1:]
-        self.assertEqual(argv[:3], ["claude", "--session-id", meta["agent_session"]])
+        self.assertEqual(argv[:5], ["claude", "--settings", str(w.main_settings), "--session-id", meta["agent_session"]])
         self.assertIn("--disallowedTools", argv)
         self.assertIn("--add-dir", argv)
         self.assertIn("task-2.md", argv[-1])
@@ -821,7 +824,7 @@ class Recover(unittest.TestCase):
         r = w.hd("recover", "--run", str(w.run_dir), HC_TERMINAL_ID="")
         kv = w.kv(r)
         self.assertEqual(kv["MAIN"], "gone")
-        self.assertIn("claude --resume", kv.get("RESUME_MAIN", "") or "claude --resume")
+        self.assertIn(f"claude --settings {shlex.quote(str(w.main_settings))} --resume s-main", kv["RESUME_MAIN"])
         self.assertIn("----- prompt for the next main agent -----", r.stdout)
         md = (Path(kv["HANDOFF"]) / "handoff.md").read_text()
         self.assertIn("recover", md)
@@ -868,7 +871,7 @@ class Takeover(unittest.TestCase):
         kv = w.kv(r)
         self.assertEqual((kv["TAKEOVER"], kv["VIA"], kv["FRESH"], kv["RUN_CONTROL"], kv["AGENT"]),
                          ("adopted", "recover", "a", "paused", "codex"))
-        self.assertIn("claude --resume sess-1", kv["RESUME_MAIN"])
+        self.assertIn(f"claude --settings {shlex.quote(str(w.main_settings))} --resume sess-1", kv["RESUME_MAIN"])
         self.assertIn("handoff.md", kv["READ"])
         ctl = self.ctl(w)
         self.assertEqual((ctl["state"], ctl["owner"], ctl["held"]), ("paused", "t2", ["a"]))

@@ -33,6 +33,7 @@ function snapshot(repos = ["/one", "/two"]) {
   return { runs: [], topics, states: {}, error: null };
 }
 const topicAt = (data, repo, id = "A") => model.findTopic(data.topics, id, repo);
+const mainSettings = "/tmp/claude-main-settings.json";
 
 function node() {
   const value = { attrs: {}, nodes: [] };
@@ -82,6 +83,7 @@ function harness(initial = snapshot()) {
       scripts.push(entry);
       if (argv[1] === "table") return { code: 0, stdout: JSON.stringify({ table: { topic: { owner: "claude" },
         tasks: Object.fromEntries(["dev", "fix"].map((kind) => [kind, { owner: "claude" }])) } }) };
+      if (argv[1] === "main-settings") return { code: 0, stdout: `SETTINGS=${mainSettings}` };
       if (argv[1] === "topic") calls.push(entry);
       return response(entry);
     },
@@ -298,6 +300,12 @@ for (const role of ["task", "dispatch", "backlog", "abandon", "control"]) {
     ]);
     wait.resolve({ code: 0, stdout: 'ABANDONED=k1\nDELETED=A\nREQUEST=r1\nAGENT=claude\nMESSAGE="执行 Task"' });
     await h.drain();
+    if (role === "dispatch") {
+      const settingsCalls = h.scripts.filter((entry) => entry.args[1] === "main-settings");
+      assert.deepEqual(settingsCalls.map((entry) => entry.on), [null, null, "remote"]);
+      assert.deepEqual(h.actions.map((action) => action.args.argv),
+        Array.from({ length: 3 }, () => ["claude", "--settings", mainSettings]));
+    }
     panel.refresh(h.cx);
     await h.drain();
     assert.equal(pending(panel, one), null);

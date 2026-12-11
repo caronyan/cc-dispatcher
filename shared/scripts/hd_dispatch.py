@@ -3,6 +3,7 @@
 
 usage:
   hd_dispatch.py probe
+  hd_dispatch.py main-settings
   hd_dispatch.py run      --run DIR --call ID --mode read|write|net --role ROLE
                           --dir DIR --prompt FILE --schema FILE [--title WORDS] [--card ID]
                           [--agent codex|claude|agy] [--model NAME] [--effort E] [--fallback AGENT|skip|ask]
@@ -945,7 +946,8 @@ def deliver(name: str, msg: str) -> bool:
 # app id contains (the key itself when not given).
 MAIN_AGENTS = {
     "claude": {"label": "Claude Code", "session_env": "CLAUDE_CODE_SESSION_ID",
-               "resume": "claude --resume {session}", "resume_any": "claude --continue"},
+               "resume": "claude --settings {settings} --resume {session}",
+               "resume_any": "claude --settings {settings} --continue"},
     "codex": {"label": "Codex", "session_env": "CODEX_THREAD_ID",
               "resume": "codex resume --sandbox danger-full-access {session}",
               "resume_any": "codex resume --sandbox danger-full-access"},
@@ -1084,7 +1086,7 @@ def codex_argv(meta: dict) -> list:
 
 
 def claude_argv(meta: dict, session: str, msg: str) -> list:
-    argv = ["claude", "--session-id", session, "--effort", meta["effort"], "--dangerously-skip-permissions"]
+    argv = config_lib().claude_argv() + ["--session-id", session, "--effort", meta["effort"], "--dangerously-skip-permissions"]
     if meta.get("model"):
         argv += ["--model", meta["model"]]
     if meta["mode"] == "read":  # the folder it may read; its own tools for writing are off
@@ -2490,12 +2492,18 @@ def main_of(run: Path, c: dict = None) -> dict:
             "presence": presence}
 
 
+def main_resume_command(spec: dict, session: str | None = None) -> str:
+    template = spec["resume"] if session else spec["resume_any"]
+    settings = shlex.quote(str(config_lib().claude_main_settings())) if "{settings}" in template else ""
+    return template.format(session=shlex.quote(session or ""), settings=settings)
+
+
 def resume_main(m: dict):
     """The command that reopens the main agent's own session in a new terminal, or None (unknown program)."""
     spec = MAIN_AGENTS.get(main_key(m.get("agent")) or "")
     if not spec:
         return None
-    cmd = spec["resume"].format(session=shlex.quote(m["session"])) if m.get("session") else spec.get("resume_any")
+    cmd = main_resume_command(spec, m.get("session"))
     return cmd and f"cd {shlex.quote(m['cwd'])} && {cmd}"
 
 
@@ -6121,6 +6129,10 @@ def cmd_gate(a):
         fail(str(e), failure="TABLE", code=3)
 
 
+def cmd_main_settings(a):
+    out(settings=str(config_lib().claude_main_settings()))
+
+
 def cmd_table(a):
     """The dispatch table as JSON with its version, or (--save) an edited table written over that version."""
     cfg = config_lib()
@@ -6254,7 +6266,7 @@ def cmd_topic_reopen(args):
     key = main_key(agent)
     if not key:
         fail(f"不知道怎么续上 {agent} 的 session", failure="UNKNOWN_AGENT", code=3)
-    argv = shlex.split(MAIN_AGENTS[key]["resume"].format(session=shlex.quote(session)))
+    argv = shlex.split(main_resume_command(MAIN_AGENTS[key], session))
     hd = Path(__file__).resolve()
     if who == "owner":
         message = (f"面板重新打开了你这个 Topic 负责人的会话，终端换了。先运行 python3 {hd} topic takeover "
@@ -9609,6 +9621,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("probe")
+    sub.add_parser("main-settings")
     g = sub.add_parser("gate", help="GATE=auto|ask: whether a kind of Task starts, or passes a point, without asking")
     g.add_argument("--kind", required=True, choices=TOPIC_KINDS)
     g.add_argument("--point", default="start", choices=("start", "pick", "merge"),
@@ -9768,7 +9781,7 @@ def main():
         if not a.all and a.notes:
             p.error("--notes is for handoff --all")
     try:
-        {"owner-input": cmd_owner_input, "topic": cmd_topic, "purge": cmd_purge, "tidy": cmd_tidy, "sweep": cmd_sweep, "card": cmd_card, "recover": cmd_recover, "adopt": cmd_adopt, "takeover": cmd_takeover, "release": cmd_release, "runs": cmd_runs, "delete": cmd_delete, "retire": cmd_retire, "ask": cmd_ask, "handoff": cmd_handoff, "handover": cmd_handover, "probe": cmd_probe, "gate": cmd_gate, "table": cmd_table, "snapshot": cmd_snapshot, "run": cmd_run, "send": cmd_send, "wait": cmd_wait, "collect": cmd_collect,
+        {"main-settings": cmd_main_settings, "owner-input": cmd_owner_input, "topic": cmd_topic, "purge": cmd_purge, "tidy": cmd_tidy, "sweep": cmd_sweep, "card": cmd_card, "recover": cmd_recover, "adopt": cmd_adopt, "takeover": cmd_takeover, "release": cmd_release, "runs": cmd_runs, "delete": cmd_delete, "retire": cmd_retire, "ask": cmd_ask, "handoff": cmd_handoff, "handover": cmd_handover, "probe": cmd_probe, "gate": cmd_gate, "table": cmd_table, "snapshot": cmd_snapshot, "run": cmd_run, "send": cmd_send, "wait": cmd_wait, "collect": cmd_collect,
          "status": cmd_status, "diagnose": cmd_diagnose, "cleanup": cmd_cleanup, "freeze": cmd_freeze,
          "pause": cmd_pause, "resume": cmd_resume, "stop": cmd_stop}[a.cmd](a)
     except FileUnreadable as e:

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -37,8 +38,49 @@ def path() -> Path:
     return Path(os.environ.get("CC_HD_TABLE") or TABLE)
 
 
+def claude_skill_keys(skills_dir: Path | None = None) -> list[str]:
+    root = skills_dir if skills_dir is not None else Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "skills"
+    keys: set[str] = set()
+
+    def scan(directory: Path, parts: tuple[str, ...], ancestors: set[Path]) -> None:
+        try:
+            resolved = directory.resolve()
+            if resolved in ancestors or not directory.is_dir():
+                return
+            entries = list(directory.iterdir())
+            if parts and (directory / "SKILL.md").is_file():
+                keys.add("__".join(parts))
+                return
+            for entry in entries:
+                if entry.name.startswith(".") or (not parts and entry.name.startswith("cc-herdr-dispatch-")):
+                    continue
+                scan(entry, (*parts, entry.name), ancestors | {resolved})
+        except (OSError, RuntimeError):
+            return
+
+    scan(root, (), set())
+    return sorted(keys)
+
+
+def claude_main_settings(path: Path | None = None) -> Path:
+    target = (path if path is not None else Path(os.environ.get("CC_HD_MAIN_SETTINGS")
+              or Path.home() / ".cc-dispatch" / "claude-main-settings.json")).expanduser().absolute()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    settings = {"skillOverrides": {key: "name-only" for key in claude_skill_keys()}}
+    descriptor, name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    temporary = Path(name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            json.dump(settings, stream, ensure_ascii=False)
+            stream.write("\n")
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return target
+
+
 def claude_argv() -> list[str]:
-    return ["claude"]
+    return ["claude", "--settings", str(claude_main_settings())]
 
 
 def problems(t: Any) -> list[str]:
