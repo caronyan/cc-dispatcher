@@ -9664,7 +9664,9 @@ def gate_repo(a):
     repos = getattr(a, "repo", None)
     batch = getattr(a, "batch", None)
     if runs:
-        targets = [repo_of_run(run) for run in (runs if isinstance(runs, list) else [runs])]
+        # A --run outside <repo>/.cc-dispatch is not a run; the command itself rejects it.
+        targets = [repo_of_run(run) for run in (runs if isinstance(runs, list) else [runs])
+                   if Path(run).expanduser().resolve().parent.name == ".cc-dispatch"]
     elif repos:
         targets = [purge_current_repo(Path(repo).expanduser()) for repo in (repos if isinstance(repos, list) else [repos])]
     elif batch:

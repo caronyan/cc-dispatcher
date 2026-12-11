@@ -122,6 +122,9 @@
     "task": "string",
     "topic": "string"
   },
+  "format.json": {
+    "format": "number"
+  },
   "handoffs/batch/batch.json": {
     "at": "number",
     "cancelled_at": "null",
