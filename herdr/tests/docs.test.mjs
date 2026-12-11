@@ -165,7 +165,9 @@ function markdownPaths(directory, recursive = true) {
 
 function ruleReferenceErrors(path, text) {
   const errors = [];
+  let fenced = false; // a file tree in a code block names files without pointing at a rule
   for (const [index, line] of text.split("\n").entries()) {
+    if (/^\s*```/.test(line)) fenced = !fenced;
     for (const match of line.matchAll(/\[?(shared\/herdr[\w-]*\.md)(?:\]\(([^)\n]+)\))?((?:「[^」\n]*」)*)/g)) {
       const [, target, link, anchors] = match;
       const headings = ruleHeadings.get(target);
@@ -173,7 +175,7 @@ function ruleReferenceErrors(path, text) {
       const location = `${path}:${index + 1}`;
       if (!headings) errors.push(`${location}: 缺少文件 ${target}；${available}`);
       if (link && !existsSync(new URL(link, new URL(path, repoRoot)))) errors.push(`${location}: 缺少链接文件 ${link}（${target}）；${available}`);
-      if (!anchors) errors.push(`${location}: ${target} 缺少「标题」引用；${available}`);
+      if (!anchors && !fenced) errors.push(`${location}: ${target} 缺少「标题」引用；${available}`);
       for (const anchor of anchors.matchAll(/「([^」]*)」/g)) {
         if (headings && !headings.includes(anchor[1])) errors.push(`${location}: ${target} 缺少标题「${anchor[1]}」；${available}`);
       }
@@ -210,6 +212,7 @@ test("README rule references name existing files and exact headings", () => {
 test("shared rule reference diagnostics locate missing files, titles and link targets", () => {
   assert.deepEqual(ruleReferenceErrors("skills/cc-herdr-dispatch-dev/SKILL.md", "[shared/herdr.md](shared/herdr.md)「归到哪个 Topic」「通用守则」"), []);
   const errors = ruleReferenceErrors("README.md", "\nshared/herdr-missing.md「不存在」\nshared/herdr.md「不存在」\nshared/herdr.md\n[shared/herdr.md](missing.md)「通用守则」");
+  assert.deepEqual(ruleReferenceErrors("README.md", "```\nshared/herdr.md   核心\n```"), []);
   assert.equal(errors.length, 4);
   assert.match(errors[0], /README\.md:2: 缺少文件 shared\/herdr-missing\.md；现有标题：/);
   assert.match(errors[1], /README\.md:3: shared\/herdr\.md 缺少标题「不存在」；现有标题：.*「归到哪个 Topic」/);
