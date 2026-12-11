@@ -9,7 +9,7 @@ argument-hint: "[问题清单文件 | 问题描述] [--path 目标工作区] [--
 
 你是**修复负责人**：整理问题、派发、验收、交还。Codex 子 agent 是**修复者**：在快照 worktree 里复现问题、修复、写回归测试。回归测试交给 cc-herdr-dispatch-test，测试输出不进你的上下文。回报是线索不是结论：每个"已修复"都要有你亲自跑过的测试结果和看过的关键 diff。
 
-`$SKILL_DIR` 指本文件所在目录。**开始前先读 [shared/herdr.md](shared/herdr.md)**：前提（在 herdr 里）、分工与小活、skill 之间怎么调用、怎么派发和收回报（`$HD`、`$RD`）、调用失败的通用处理和通用守则都在那里，本文只写本 skill 特有的部分。
+`$SKILL_DIR` 指本文件所在目录。**开始前先读 [shared/herdr.md](shared/herdr.md)「herdr 派发通用约定」，再读 [shared/herdr-dispatch.md](shared/herdr-dispatch.md)「herdr Task 派发与回报」**。
 
 本 skill 只处理**修法明确或能定位**的问题，修复落在用户的工作区，不提交，提交由用户决定。需要改接口契约、数据结构或跨多个模块重新设计的问题，不修，交还时标为"需要重新设计"。
 
@@ -40,9 +40,13 @@ agents/        hd_dispatch.py 的调用记录（fix、survey）
 
 ### 0. 准备
 
-1. 按 shared/herdr.md 运行 `probe`。不可用时直接按"Codex 不可用时"处理。
+主 agent 不是 Claude Code 时，读 shared/herdr-other-agents.md「不是 Claude Code 时」。遇到 `FAILURE=`、`lost` 或需要 `recover` 时，读 shared/herdr-failures.md「调用失败」「中断后恢复」。续跑、接手运行或需要 `takeover` 时，读 shared/herdr-takeover-run.md「接手运行」。
+
+1. 按 shared/herdr-dispatch.md「派发」运行 `probe`。不可用时直接按"Codex 不可用时"处理。
 2. 冻结快照：`SNAP=$(python3 $HD snapshot --dir "$TARGET" | sed -n 's/^SNAP=//p')`（含未跟踪的新文件，不改动工作区和暂存区）。
-3. 建运行目录，把 `.cc-dispatch/` 写进 `$ROOT/.git/info/exclude`。随后运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent`、`--approved` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；没有 `--task` 时加 `--title "<本次问题>"`。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TASK_TAKEN` 或 `KIND_MISMATCH` 就停下告诉用户，不继续启动；其余拒绝按 shared/herdr.md「Topic 与面板请求」处理。输出 `WORK_REPO=` 时按 shared/herdr.md「在别的仓库干活」在那个仓库里做代码工作；Task 有依赖时按「带上上游产出」运行 `topic inputs`。带 `--task` 时将输出的 `DETAIL` 按 JSON 解码作为问题清单的输入，原有范围核对和用户确认照常进行。
+3. 建运行目录，把 `.cc-dispatch/` 写进 `$ROOT/.git/info/exclude`。随后运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent`、`--approved` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；没有 `--task` 时加 `--title "<本次问题>"`。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TASK_TAKEN` 或 `KIND_MISMATCH` 就停下告诉用户，不继续启动；其余拒绝按 shared/herdr.md「准备时绑定」处理。输出 `WORK_REPO=` 时按 shared/herdr.md「在别的仓库干活」在那个仓库里做代码工作；Task 有依赖时按 shared/herdr.md「带上上游产出」运行 `topic inputs`。带 `--task` 时将输出的 `DETAIL` 按 JSON 解码作为问题清单的输入，原有范围核对和用户确认照常进行。
+
+Task 说明带导入讨论，或需要导出导入 Topic 时，读 shared/herdr-portable.md「导出导入 Topic」。遇到面板细化、建草稿、依赖阻挡、放弃或清理申请时，读 shared/herdr-topic.md「面板细化」「建草稿与下一步」「Task 依赖与阻挡」「清理与放弃」。
 
 ### 1. 整理问题
 
@@ -70,13 +74,15 @@ python3 $HD run --run $RD --call fix --mode write --role fixer \
   --title "<问题的中文短标题>"
 ```
 
-提示按 [references/fixer.md](references/fixer.md) 构造。依赖由你在 worktree 里装好或从 `$TARGET` 软链过去。派出后按 shared/herdr.md 启动 `wait`。小活档的问题等子 agent 交回报后你再改，避免同时写同一个 worktree。
+提示按 [references/fixer.md](references/fixer.md) 构造。依赖由你在 worktree 里装好或从 `$TARGET` 软链过去。派出后按 shared/herdr-dispatch.md「等待与回报」启动 `wait`。小活档的问题等子 agent 交回报后你再改，避免同时写同一个 worktree。
+
+收到 `WAIT=message`、`MESSAGES_UNACKED=`、`[cc-dispatch 跨 Topic]`，或工作会影响别的 Topic 时，读 shared/herdr-cross-topic.md「跨 Topic 协同」。用户说交接、收到额度交接提醒或 `RUN_CONTROL=handoff` 时，读 shared/herdr-handoff.md「主 agent 交接」。
 
 ### 3. 验收
 
 1. **看回报**：`REPORT_OK` 后读回报文件：`status`、每个问题是否在 `addressed` 里、`open_questions`。没修到的问题 `send` 追一次（返工提示见 fixer.md）。
 2. **范围**：`git -C "$FIX_WT" status --porcelain` 应当只有这些问题相关的文件和新测试；越界的改动撤销。
-3. **测试**：跑回报里的测试命令，只看结果（shared/herdr.md"核对用最便宜的信号"）。
+3. **测试**：跑回报里的测试命令，只看结果（shared/herdr.md「通用守则」）。
 4. **diff**：先看 `git -C "$FIX_WT" diff --stat`，再细看每个问题对应的那几段修复，确认修的是根因、回归测试断言的是行为、没有弱化已有测试。
 5. 回报说某个问题需要改契约（`open_questions` 里提到、`status` 为 `partial`），这个问题改标为"需要重新设计"。其余 `open_questions` 里需要用户回答的（复现不出来缺的信息、范围外是否要修），按 shared/herdr.md「待决项」写成待决项。
 
@@ -93,6 +99,8 @@ python3 $HD run --run $RD --call fix --mode write --role fixer \
 - **BLOCKED**：环境问题由你补齐后重测；补不齐就在结论里写明，修复照常应用，但结论标为未经回归。
 
 ### 5. 应用与交还
+
+收尾整理时，读 shared/herdr-tidy.md「整理已完成的子 agent」；清理机器时，读 shared/herdr-tidy.md「兜底清理（sweep）」。
 
 把修复应用到目标工作区，然后结束子 agent、删除修复 worktree：
 
@@ -126,7 +134,7 @@ apply 冲突说明用户在修复期间改过这些文件：停下来告诉用�
 
 ## Codex 不可用时
 
-通用处理见 shared/herdr.md 的"调用失败"。本 skill 特有的规则：**由你接管**，不启动其他子 agent：修复对错由复现测试和回归测试判定，不依赖另一个模型的视角。以下情况都算：
+通用处理见 shared/herdr-failures.md「调用失败」。本 skill 特有的规则：**由你接管**，不启动其他子 agent：修复对错由复现测试和回归测试判定，不依赖另一个模型的视角。以下情况都算：
 
 - `quota`，或探测时就不可用；
 - 修复调用连续两次 `other`；
@@ -136,7 +144,7 @@ apply 冲突说明用户在修复期间改过这些文件：停下来告诉用�
 
 ## 守则
 
-通用守则（只有你派发、输出控制、敏感文件、提交记录只写改动本身等）见 shared/herdr.md。另外：
+通用守则（只有你派发、输出控制、敏感文件、提交记录只写改动本身等）见 shared/herdr.md「通用守则」。另外：
 
 - 只修清单里的问题，不顺手重构；修复中发现的新问题写进结论交还。
 - 用户要求提交时，按通用守则"提交记录只写改动本身"写说明，一个提交对应一组相关的修复。

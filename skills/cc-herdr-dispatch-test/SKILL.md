@@ -9,7 +9,7 @@ argument-hint: "[full | 改动范围 | 测试命令] [--path 目录或 worktree]
 
 你是**测试负责人**：定范围、准备环境、拆分片、派发、核对结论、整理失败交给调用方。Codex 子 agent 是**测试员**：在快照 worktree 里跑测试，复现并分诊失败，需要时补写测试。测试输出留在子 agent 那边，你只读它的结构化回报，只在有疑点或要确认失败时亲自跑命令；子 agent 做不了的分片由你代劳。
 
-`$SKILL_DIR` 指本文件所在目录。**开始前先读 [shared/herdr.md](shared/herdr.md)**：前提（在 herdr 里）、分工与小活、怎么派发和收回报（`$HD`、`$RD`）、调用失败的通用处理和通用守则都在那里，本文只写本 skill 特有的部分。
+`$SKILL_DIR` 指本文件所在目录。**开始前先读 [shared/herdr.md](shared/herdr.md)「herdr 派发通用约定」，再读 [shared/herdr-dispatch.md](shared/herdr-dispatch.md)「herdr Task 派发与回报」**。
 
 本 skill 只测试、不修产品代码：失败连同疑似位置和复现命令交还给调用方（cc-herdr-dispatch-dev、-fix、-review 按各自的修复路由处理），或者交给用户。补测模式下写出的测试经你审过后放进目标工作区，不提交。
 
@@ -38,9 +38,13 @@ agents/        hd_dispatch.py 的调用记录，调用名即分片 id（unit、i
 
 ### 0. 准备
 
-1. 按 shared/herdr.md 运行 `probe`。不可用时直接进入"Codex 不可用时"，由你代劳。
+主 agent 不是 Claude Code 时，读 shared/herdr-other-agents.md「不是 Claude Code 时」。遇到 `FAILURE=`、`lost` 或需要 `recover` 时，读 shared/herdr-failures.md「调用失败」「中断后恢复」。续跑、接手运行或需要 `takeover` 时，读 shared/herdr-takeover-run.md「接手运行」。
+
+1. 按 shared/herdr-dispatch.md「派发」运行 `probe`。不可用时直接进入"Codex 不可用时"，由你代劳。
 2. 冻结快照：`SNAP=$(python3 $HD snapshot --dir "$TARGET" | sed -n 's/^SNAP=//p')`（含未跟踪的新文件，不改动工作区和暂存区）。
-3. 建运行目录，把 `.cc-dispatch/` 写进 `$ROOT/.git/info/exclude`。随后运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent`、`--approved` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；没有 `--task` 时加 `--title "<本次问题>"`。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TASK_TAKEN` 或 `KIND_MISMATCH` 就停下告诉用户，不继续启动；其余拒绝按 shared/herdr.md「Topic 与面板请求」处理。输出 `WORK_REPO=` 时按 shared/herdr.md「在别的仓库干活」在那个仓库里做代码工作；Task 有依赖时按「带上上游产出」运行 `topic inputs`。带 `--task` 时将输出的 `DETAIL` 按 JSON 解码作为测试范围的输入，原有范围核对和用户确认照常进行。
+3. 建运行目录，把 `.cc-dispatch/` 写进 `$ROOT/.git/info/exclude`。随后运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent`、`--approved` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；没有 `--task` 时加 `--title "<本次问题>"`。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TASK_TAKEN` 或 `KIND_MISMATCH` 就停下告诉用户，不继续启动；其余拒绝按 shared/herdr.md「准备时绑定」处理。输出 `WORK_REPO=` 时按 shared/herdr.md「在别的仓库干活」在那个仓库里做代码工作；Task 有依赖时按 shared/herdr.md「带上上游产出」运行 `topic inputs`。带 `--task` 时将输出的 `DETAIL` 按 JSON 解码作为测试范围的输入，原有范围核对和用户确认照常进行。
+
+Task 说明带导入讨论，或需要导出导入 Topic 时，读 shared/herdr-portable.md「导出导入 Topic」。遇到面板细化、建草稿、依赖阻挡、放弃或清理申请时，读 shared/herdr-topic.md「面板细化」「建草稿与下一步」「Task 依赖与阻挡」「清理与放弃」。
 
 完成标准：`state.json` 已写入 target、`SNAP` 和 scope。
 
@@ -69,7 +73,9 @@ python3 $HD run --run $RD --call <分片> --mode write --role tester \
   --dir "$WT_ROOT/<分片>" --schema "$SKILL_DIR/references/test-report.schema.json" --prompt $RD/<分片>-prompt.md
 ```
 
-提示按 [references/tester.md](references/tester.md) 构造（运行模式或补测模式）。只有分片需要安装新依赖时才用 `--mode net`，理由写进 `plan.md`。全部派出后按 shared/herdr.md 启动 `wait`，把每片的 `NAME` 写进 `state.json.shards`。子 agent 运行期间你不读测试输出，也不自己跑同样的命令。
+提示按 [references/tester.md](references/tester.md) 构造（运行模式或补测模式）。只有分片需要安装新依赖时才用 `--mode net`，理由写进 `plan.md`。全部派出后按 shared/herdr-dispatch.md「等待与回报」启动 `wait`，把每片的 `NAME` 写进 `state.json.shards`。子 agent 运行期间你不读测试输出，也不自己跑同样的命令。
+
+收到 `WAIT=message`、`MESSAGES_UNACKED=`、`[cc-dispatch 跨 Topic]`，或工作会影响别的 Topic 时，读 shared/herdr-cross-topic.md「跨 Topic 协同」。用户说交接、收到额度交接提醒或 `RUN_CONTROL=handoff` 时，读 shared/herdr-handoff.md「主 agent 交接」。
 
 ### 3. 核对
 
@@ -125,11 +131,13 @@ git -C "$WT_ROOT/write" add -A && git -C "$WT_ROOT/write" diff --cached $SNAP --
 
 ### 5. 清理
 
+收尾整理时，读 shared/herdr-tidy.md「整理已完成的子 agent」；清理机器时，读 shared/herdr-tidy.md「兜底清理（sweep）」。
+
 `python3 $HD cleanup --run $RD` 结束各分片的子 agent，删除各分片 worktree（`git -C "$ROOT" worktree remove --force`），保留 `.cc-dispatch/test-$RUN/`。你启动的外部服务，调用方不再需要时停掉。运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留、待决和建议下一步，没有就不传>" --line "<测试通过、失败或受阻的一句结论>" --artifact "$RD/result.md"`；下一步只作建议，在收尾前写进 `--open`，由负责人或面板派到新标签页。
 
 ## Codex 不可用时
 
-通用处理见 shared/herdr.md 的"调用失败"。本 skill 特有的规则：**由你代劳**，不启动其他子 agent，也不问用户（测试结果可以复现，不需要另一个模型的视角）。以下情况都算：
+通用处理见 shared/herdr-failures.md「调用失败」。本 skill 特有的规则：**由你代劳**，不启动其他子 agent，也不问用户（测试结果可以复现，不需要另一个模型的视角）。以下情况都算：
 
 - `quota`，或探测时就不可用；
 - 同一片连续两次 `other`；
@@ -139,7 +147,7 @@ git -C "$WT_ROOT/write" add -A && git -C "$WT_ROOT/write" diff --cached $SNAP --
 
 ## 守则
 
-通用守则（只有你派发、输出控制、敏感文件、提交记录只写改动本身等）见 shared/herdr.md。另外：
+通用守则（只有你派发、输出控制、敏感文件、提交记录只写改动本身等）见 shared/herdr.md「通用守则」。另外：
 
 - 测试员在运行模式下只跑测试、不改文件；补测模式下只新增或修改测试文件。弱化测试（删断言、加 `skip`、放宽阈值）让它通过的，一律作废。
 - 你不改产品代码，修复交给调用方或用户。

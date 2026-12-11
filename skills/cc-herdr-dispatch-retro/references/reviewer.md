@@ -9,7 +9,7 @@ SKILL.md 第 2 步按这里构造 Codex 的提示。`{…}` 处替换。
 <inputs>
 - 复盘材料：{$RD/digest.md}。每个运行的决定、未合入卡片、log.md、各调用结果、返工时派发方发回的任务正文，
   最后是派发方会话里用户的原话和 AskUserQuestion 的选择。
-- skill 文件（只读）：{$CCD}/shared/herdr.md、{$CCD}/shared/survey.md、{$CCD}/skills/*/SKILL.md、{$CCD}/skills/*/references/*.md
+- skill 文件（只读）：{$CCD}/shared/herdr*.md（核心及全部分册）、{$CCD}/shared/survey.md、{$CCD}/skills/*/SKILL.md、{$CCD}/skills/*/references/*.md
 - 项目文档（只读，可能不存在）：{$ROOT}/CLAUDE.md、{$ROOT}/AGENTS.md
 - 这个仓库的 Claude 记忆（只读，可能不存在）：{$MEM}/MEMORY.md 和它列出的记忆文件
 - 以往复盘记录：{$CCD}/retro-log.md（可能不存在）。其中"未采纳"的不要再提，除非这次有新的证据，并在 lesson 里说明新在哪。

@@ -1,6 +1,6 @@
 ---
 name: cc-herdr-dispatch-report
-description: "herdr 内的汇报：把 Topic 里已有的结论和产出（调研、方案、测试、开发结果）改写给特定读者看，输出本地单页 HTML 或飞书文档，图用手写 SVG 或飞书原生画板；一个写手起草，一个读者挑刺，Claude 定稿。只在 herdr 终端里（HC_TERMINAL_ID 有值），且用户点名用 cc-herdr-dispatch-report、负责人或面板派发请求，或父运行按 herdr.md 用 --parent 调用时执行"
+description: "herdr 内的汇报：把 Topic 里已有的结论和产出（调研、方案、测试、开发结果）改写给特定读者看，输出本地单页 HTML 或飞书文档，图用手写 SVG 或飞书原生画板；一个写手起草，一个读者挑刺，Claude 定稿。只在 herdr 终端里（HC_TERMINAL_ID 有值），且用户点名用 cc-herdr-dispatch-report、负责人或面板派发请求，或父运行按 shared/herdr.md「skill 之间的调用」用 --parent 调用时执行"
 user-invocable: true
 argument-hint: "[汇报给谁、为什么 | 素材路径] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved <用户的批准>]"
 ---
@@ -9,7 +9,7 @@ argument-hint: "[汇报给谁、为什么 | 素材路径] [--topic <id> --task <
 
 你是**主编**：定读者、目的和提纲，派一位**写手**（角色 `writer`）起草，再派一位**读者**（角色 `reader`，默认与写手是不同的模型）从受众角度挑刺，最后由你定稿。汇报不查新东西、不改代码：内容全部来自 Topic 里已有的结论和产出；缺的事实写成"待补"，不编。
 
-`$SKILL_DIR` 指本文件所在目录。**开始前先读 [shared/herdr.md](shared/herdr.md)**：前提、派发和收回报（`$HD`、`$RD`）、待决项、调用失败和通用守则都在那里，本文只写本 skill 特有的部分。
+`$SKILL_DIR` 指本文件所在目录。**开始前先读 [shared/herdr.md](shared/herdr.md)「herdr 派发通用约定」，再读 [shared/herdr-dispatch.md](shared/herdr-dispatch.md)「herdr Task 派发与回报」**。
 
 ## 运行状态
 
@@ -27,7 +27,11 @@ agents/            hd_dispatch.py 的调用记录（writer、reader）
 
 ### 0. 准备
 
-按 shared/herdr.md 运行 `probe`。建好 `$RD` 后运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent`、`--approved` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；没有 `--task` 时加 `--title "<汇报标题>"`。拒绝码按 shared/herdr.md「Topic 与面板请求」处理。带 `--task` 时把 `DETAIL` 按 JSON 解码作为要求。
+主 agent 不是 Claude Code 时，读 shared/herdr-other-agents.md「不是 Claude Code 时」。遇到 `FAILURE=`、`lost` 或需要 `recover` 时，读 shared/herdr-failures.md「调用失败」「中断后恢复」。续跑、接手运行或需要 `takeover` 时，读 shared/herdr-takeover-run.md「接手运行」。
+
+按 shared/herdr-dispatch.md「派发」运行 `probe`。建好 `$RD` 后运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent`、`--approved` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；没有 `--task` 时加 `--title "<汇报标题>"`。拒绝码按 shared/herdr.md「准备时绑定」处理。带 `--task` 时把 `DETAIL` 按 JSON 解码作为要求。
+
+Task 说明带导入讨论，或需要导出导入 Topic 时，读 shared/herdr-portable.md「导出导入 Topic」。遇到面板细化、建草稿、依赖阻挡、放弃或清理申请时，读 shared/herdr-topic.md「面板细化」「建草稿与下一步」「Task 依赖与阻挡」「清理与放弃」。
 
 **素材**：`python3 $HD topic inputs` 列出的上游结论和产出；要求里点名的其他 Task，用 `topic peers` 找到它们的产物。
 
@@ -58,7 +62,9 @@ python3 $HD run --run $RD --call writer --mode read --role writer \
   --dir "$ROOT" --schema "$SKILL_DIR/references/draft.schema.json" --prompt $RD/writer-prompt.md --title "汇报起草"
 ```
 
-写手把草稿写进自己的回报目录（`REPORT=` 所在目录）：html 写单个 `report.html`；飞书写 `report.md` 加每张图一份 `diagram-<n>.svg`（画板的蓝本）。按 shared/herdr.md 启动 `wait`。
+写手把草稿写进自己的回报目录（`REPORT=` 所在目录）：html 写单个 `report.html`；飞书写 `report.md` 加每张图一份 `diagram-<n>.svg`（画板的蓝本）。按 shared/herdr-dispatch.md「等待与回报」启动 `wait`。
+
+收到 `WAIT=message`、`MESSAGES_UNACKED=`、`[cc-dispatch 跨 Topic]`，或工作会影响别的 Topic 时，读 shared/herdr-cross-topic.md「跨 Topic 协同」。用户说交接、收到额度交接提醒或 `RUN_CONTROL=handoff` 时，读 shared/herdr-handoff.md「主 agent 交接」。
 
 ### 4. 读者挑刺
 
@@ -98,7 +104,7 @@ python3 $HD run --run $RD --call reader --mode read --role reader \
 
 ## 守则
 
-通用守则见 shared/herdr.md。另外：
+通用守则见 shared/herdr.md「通用守则」。另外：
 
 - 只用素材里的事实；素材里没有的写"待补：<缺什么>"。
 - 汇报里不出现过程信息：skill 名、Task 编号、子 agent 分工、"验收""返工"这类词。

@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { wordTone, parseDiff, resultDoc, splitHeadings, eventTone, taskDoc } from "../cc-dispatch/mods/cc-dispatch/model.js";
 
 const call = (extra = {}) => ({ call: "W-1", report: "ok", reportPath: "/tmp/r.json", schema: "/s.json", round: 2, mode: "write", effort: "high", ...extra });
@@ -140,11 +141,93 @@ test("every skill that runs topic start without ids first picks a Topic by the s
   const { readFileSync, readdirSync } = await import("node:fs");
   const root = new URL("../../", import.meta.url);
   const shared = readFileSync(new URL("shared/herdr.md", root), "utf8");
-  assert.match(shared, /\*\*归到哪个 Topic\*\*.*topic list/);
+  assert.match(shared, /^### 归到哪个 Topic\r?\n/m);
+  assert.match(splitHeadings(shared).sections.find((section) => section.title === "归到哪个 Topic").body, /topic list/);
   const skills = readdirSync(new URL("skills/", root)).filter((d) => d.startsWith("cc-herdr-dispatch-"));
   const missing = skills.filter((d) => {
     const doc = readFileSync(new URL(`skills/${d}/SKILL.md`, root), "utf8");
-    return doc.includes("topic start") && !doc.includes("「归到哪个 Topic」");
+    return doc.includes("topic start") && !doc.includes("shared/herdr.md「归到哪个 Topic」");
   });
   assert.deepEqual(missing, [], "add: --topic、--task、--parent 都没收到时，先按 shared/herdr.md「归到哪个 Topic」选 Topic");
+});
+
+const repoRoot = new URL("../../", import.meta.url);
+const rulePaths = readdirSync(new URL("shared/", repoRoot)).filter((name) => /^herdr.*\.md$/.test(name)).map((name) => `shared/${name}`).sort();
+const ruleHeadings = new Map(rulePaths.map((path) => [path, splitHeadings(readFileSync(new URL(path, repoRoot), "utf8")).sections.map((section) => section.title)]));
+
+function markdownPaths(directory, recursive = true) {
+  return readdirSync(new URL(directory, repoRoot), { withFileTypes: true }).flatMap((entry) => {
+    const path = `${directory}${entry.name}`;
+    if (entry.isDirectory()) return recursive ? markdownPaths(`${path}/`) : [];
+    return entry.isFile() && entry.name.endsWith(".md") ? [path] : [];
+  }).sort();
+}
+
+function ruleReferenceErrors(path, text) {
+  const errors = [];
+  for (const [index, line] of text.split("\n").entries()) {
+    for (const match of line.matchAll(/\[?(shared\/herdr[\w-]*\.md)(?:\]\(([^)\n]+)\))?((?:「[^」\n]*」)*)/g)) {
+      const [, target, link, anchors] = match;
+      const headings = ruleHeadings.get(target);
+      const available = `现有标题：${headings?.map((title) => `「${title}」`).join("、") || "（文件不存在或没有标题）"}`;
+      const location = `${path}:${index + 1}`;
+      if (!headings) errors.push(`${location}: 缺少文件 ${target}；${available}`);
+      if (link && !existsSync(new URL(link, new URL(path, repoRoot)))) errors.push(`${location}: 缺少链接文件 ${link}（${target}）；${available}`);
+      if (!anchors) errors.push(`${location}: ${target} 缺少「标题」引用；${available}`);
+      for (const anchor of anchors.matchAll(/「([^」]*)」/g)) {
+        if (headings && !headings.includes(anchor[1])) errors.push(`${location}: ${target} 缺少标题「${anchor[1]}」；${available}`);
+      }
+    }
+  }
+  return errors;
+}
+
+test("shared rule files each fit in one read under 24000 bytes", () => {
+  const oversized = rulePaths.filter((path) => statSync(new URL(path, repoRoot)).size >= 24000);
+  assert.deepEqual(oversized, [], `规则文件必须小于 24000 字节：${oversized.join("、")}`);
+});
+
+test("every shared rule volume is referenced by a SKILL.md", () => {
+  const skills = markdownPaths("skills/").filter((path) => /^skills\/[^/]+\/SKILL\.md$/.test(path));
+  const references = new Set(skills.flatMap((path) => [...readFileSync(new URL(path, repoRoot), "utf8").matchAll(/shared\/herdr[\w-]*\.md/g)].map((match) => match[0])));
+  const missing = rulePaths.filter((path) => path.startsWith("shared/herdr-") && !references.has(path));
+  assert.deepEqual(missing, [], `分册缺少 SKILL.md 读取入口：${missing.join("、")}`);
+});
+
+function assertRuleReferences(paths) {
+  const errors = paths.flatMap((path) => ruleReferenceErrors(path, readFileSync(new URL(path, repoRoot), "utf8")));
+  assert.equal(errors.length, 0, errors.join("\n"));
+}
+
+test("skills and shared rule references name existing files and exact headings", () => {
+  assertRuleReferences([...markdownPaths("skills/"), ...markdownPaths("shared/", false)]);
+});
+
+test("README rule references name existing files and exact headings", () => {
+  assertRuleReferences(["README.md", ...markdownPaths("herdr/cc-dispatch/", false)]);
+});
+
+test("shared rule reference diagnostics locate missing files, titles and link targets", () => {
+  assert.deepEqual(ruleReferenceErrors("skills/cc-herdr-dispatch-dev/SKILL.md", "[shared/herdr.md](shared/herdr.md)「归到哪个 Topic」「通用守则」"), []);
+  const errors = ruleReferenceErrors("README.md", "\nshared/herdr-missing.md「不存在」\nshared/herdr.md「不存在」\nshared/herdr.md\n[shared/herdr.md](missing.md)「通用守则」");
+  assert.equal(errors.length, 4);
+  assert.match(errors[0], /README\.md:2: 缺少文件 shared\/herdr-missing\.md；现有标题：/);
+  assert.match(errors[1], /README\.md:3: shared\/herdr\.md 缺少标题「不存在」；现有标题：.*「归到哪个 Topic」/);
+  assert.match(errors[2], /README\.md:4: shared\/herdr\.md 缺少「标题」引用；现有标题：/);
+  assert.match(errors[3], /README\.md:5: 缺少链接文件 missing\.md/);
+});
+
+test("skills load the core and Task dispatch rules according to their role", () => {
+  const skills = markdownPaths("skills/").filter((path) => /^skills\/cc-herdr-dispatch-[^/]+\/SKILL\.md$/.test(path));
+  for (const path of skills) {
+    const text = readFileSync(new URL(path, repoRoot), "utf8");
+    const opening = text.split(/^## (?:运行状态|输入|1\. 进入工作区)/m)[0];
+    assert.match(opening, /shared\/herdr\.md/, `${path}: 开始时应读核心`);
+    assert.doesNotMatch(opening, /shared\/herdr-(?!dispatch\.md)[\w-]+\.md/, `${path}: 分册应在对应情形出现时读`);
+    if (path.includes("cc-herdr-dispatch-topic/")) {
+      assert.doesNotMatch(text, /shared\/herdr-(?:dispatch|takeover-run|tidy)\.md/, `${path}: 负责人只读协调规则`);
+    } else {
+      assert.match(opening, /shared\/herdr-dispatch\.md/, `${path}: Task 开始时应读派发规则`);
+    }
+  }
 });

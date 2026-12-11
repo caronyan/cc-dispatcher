@@ -39,7 +39,7 @@ python3 $HD run --run $RD --call T<n>-check-r<k> --card T<n> --mode read --role 
   --dir "$WT_ROOT/T<n>" --schema "$SKILL_DIR/references/check.schema.json" --prompt $RD/T<n>-check-r<k>.md
 ```
 
-复核、诊断都归属被检查的卡片，派发时传 `--card T<n>`。dev 运行中，每卡附属只读调用初始总额度为 3 个，复核与诊断共用，已整理的也计数；同一调用用 `send` 追问不新建调用。附属只读调用满额返回 `FAILURE=LIMIT_CHECKS`，给主卡 `send` 返工满额返回 `LIMIT_REWORK`，`run` 并行名额满返回 `LIMIT_PARALLEL`；按 shared/herdr.md「dev 派发上限」读取 `ASK=`，等用户决定，不换调用名、不开新运行绕过。用户每次放宽再给 3 次额度；选换做法就重新拆卡或改方案，选搁置按 SKILL.md 4.5 处理，并行名额满可等手上的做完再派。
+复核、诊断都归属被检查的卡片，派发时传 `--card T<n>`。dev 运行中，每卡附属只读调用初始总额度为 3 个，复核与诊断共用，已整理的也计数；同一调用用 `send` 追问不新建调用。附属只读调用满额返回 `FAILURE=LIMIT_CHECKS`，给主卡 `send` 返工满额返回 `LIMIT_REWORK`，`run` 并行名额满返回 `LIMIT_PARALLEL`；按 shared/herdr-tidy.md「dev 派发上限」读取 `ASK=`，等用户决定，不换调用名、不开新运行绕过。用户每次放宽再给 3 次额度；选换做法就重新拆卡或改方案，选搁置按 SKILL.md 4.5 处理，并行名额满可等手上的做完再派。
 
 `wait`/`collect` 收到合格只读回报后自动关闭空闲终端；仍需追问时对原调用 `send`，脚本先恢复原会话。卡片合入后用 `card merged --run $RD --card T<n>` 自动整理该卡全部符合资格的调用，会话和回报保留。
 

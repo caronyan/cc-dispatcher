@@ -7,9 +7,9 @@ argument-hint: "[方案文件路径或需求描述] [--topic <id> --task <tid> [
 
 ## 角色
 
-你是**架构师**兼**验收人**，Codex 子 agent 是**实现者**。你负责契约、任务卡、验收、修复路由和合并；摸底、写代码、修 bug、跑测试都交给子 agent，你只做 shared/herdr.md 里的小活。回报是线索不是结论：每个"通过"都要基于你自己跑过的验收命令和看过的 diff 关键部分。
+你是**架构师**兼**验收人**，Codex 子 agent 是**实现者**。你负责契约、任务卡、验收、修复路由和合并；摸底、写代码、修 bug、跑测试都交给子 agent，你只做 shared/herdr.md「Task 主 agent 的职责」里的小活。回报是线索不是结论：每个"通过"都要基于你自己跑过的验收命令和看过的 diff 关键部分。
 
-`$SKILL_DIR` 指本文件所在目录。**开始前先读 [shared/herdr.md](shared/herdr.md)**：前提（在 herdr 里）、分工与小活、skill 之间怎么调用、怎么派发和收回报（`$HD`、`$RD`）、调用失败的通用处理和通用守则都在那里，本文只写本 skill 特有的部分。
+`$SKILL_DIR` 指本文件所在目录。**开始前先读 [shared/herdr.md](shared/herdr.md)「herdr 派发通用约定」，再读 [shared/herdr-dispatch.md](shared/herdr-dispatch.md)「herdr Task 派发与回报」**。
 
 ## 运行状态
 
@@ -41,19 +41,23 @@ Worktree 放在仓库**外面**，避免被主仓库的测试和构建扫到：`
 
 ### 0. 准备
 
-1. 按 shared/herdr.md 运行 `probe`，确认 Codex 可用。
+主 agent 不是 Claude Code 时，读 shared/herdr-other-agents.md「不是 Claude Code 时」。遇到 `FAILURE=`、`lost` 或需要 `recover` 时，读 shared/herdr-failures.md「调用失败」「中断后恢复」。
+
+1. 按 shared/herdr-dispatch.md「派发」运行 `probe`，确认 Codex 可用。
 2. 确认在 git 仓库内（`git rev-parse --show-toplevel` → `$REPO`）。如果工作区不干净，告诉用户未提交的改动不会进入 worktree，问他们是先提交/stash 还是照常继续。
-3. 建运行目录，并把 `.cc-dispatch/` 写进 `$REPO/.git/info/exclude`（不改用户的 `.gitignore`）。随后运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent`、`--approved` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；没有 `--task` 时加 `--title "<本次问题>"`。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TASK_TAKEN` 或 `KIND_MISMATCH` 就停下告诉用户，不继续启动；其余拒绝按 shared/herdr.md「Topic 与面板请求」处理。输出 `WORK_REPO=` 时按 shared/herdr.md「在别的仓库干活」在那个仓库里做代码工作；Task 有依赖时按「带上上游产出」运行 `topic inputs`。带 `--task` 时将输出的 `DETAIL` 按 JSON 解码作为本次需求。
+3. 建运行目录，并把 `.cc-dispatch/` 写进 `$REPO/.git/info/exclude`（不改用户的 `.gitignore`）。随后运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent`、`--approved` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；没有 `--task` 时加 `--title "<本次问题>"`。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TASK_TAKEN` 或 `KIND_MISMATCH` 就停下告诉用户，不继续启动；其余拒绝按 shared/herdr.md「准备时绑定」处理。输出 `WORK_REPO=` 时按 shared/herdr.md「在别的仓库干活」在那个仓库里做代码工作；Task 有依赖时按 shared/herdr.md「带上上游产出」运行 `topic inputs`。带 `--task` 时将输出的 `DETAIL` 按 JSON 解码作为本次需求。
 4. 记下 `base_branch`、`base_sha`，建集成分支并检出到它自己的 worktree，所有合并和全量测试都在这里做：
    ```bash
    git -C "$REPO" worktree add -b cc/$RUN/integration "$WT_ROOT/integration" $base_sha
    ```
 
+Task 说明带导入讨论，或需要导出导入 Topic 时，读 shared/herdr-portable.md「导出导入 Topic」。遇到面板细化、建草稿、依赖阻挡、放弃或清理申请时，读 shared/herdr-topic.md「面板细化」「建草稿与下一步」「Task 依赖与阻挡」「清理与放弃」。
+
 完成标准：`state.json` 已写入，集成 worktree 已存在。
 
 ### 1. 读方案与代码摸底
 
-如果 $ARGUMENTS 指向一个已有的 `.cc-dispatch/<run>/` 目录，或用户要你续上、接手之前没做完或中断的运行（"接着上次的""续上""接手"，没给路径也算），这是续跑：先按 shared/herdr.md 的"接手运行"找到运行（没给路径时 `runs` 列出来问用户）并 `takeover`，向用户复述现状、等确认；再按 [references/codex-failures.md](references/codex-failures.md) 的"续跑与恢复"处理。
+如果 $ARGUMENTS 指向一个已有的 `.cc-dispatch/<run>/` 目录，或用户要你续上、接手之前没做完或中断的运行（"接着上次的""续上""接手"，没给路径也算），这是续跑：先按 shared/herdr-takeover-run.md「接手运行」找到运行（没给路径时 `runs` 列出来问用户）并 `takeover`，向用户复述现状、等确认；再按 [references/codex-failures.md](references/codex-failures.md) 的"续跑与恢复"处理。
 
 **找输入**：带 `--task` 时用第 0 步得到的 `DETAIL`，其中指定的文件按需读取；否则按 $ARGUMENTS 指定的文件 → 对话中刚产出的方案（例如 cc-herdr-dispatch-design 的 `plan.md`、cc-herdr-dispatch-review 的结果）→ 都没有时，摸底之后根据需求和代码现状写一份简版方案。方案存为 `plan.md`。如果需求含糊到会影响拆分，先问用户。
 
@@ -80,7 +84,7 @@ Worktree 放在仓库**外面**，避免被主仓库的测试和构建扫到：`
 向用户展示拆分概要（契约要点、波次表：卡片 / 标题 / 负责人 / 依赖），然后用 AskUserQuestion 询问**是否需要中途确认**：
 
 - **需要**：在"拆分完成后"和"合并进 base 分支前"两处停下来等确认。此时就处在第一个确认点，再问一次"按这个拆分开始执行吗"；用户提出修改就修改后再确认。
-- **不需要**：全程自主执行到合并前；合并前要不要停下由派发表定（第 5 步）。遇到派发上限（shared/herdr.md「dev 派发上限」）、搁置（4.5 节）或 Codex 需要重新登录时仍找用户。
+- **不需要**：全程自主执行到合并前；合并前要不要停下由派发表定（第 5 步）。遇到派发上限（shared/herdr-tidy.md「dev 派发上限」）、搁置（4.5 节）或 Codex 需要重新登录时仍找用户。
 
 把结果写进 `state.json.checkpoints`（`on`/`off`）。面板派发的 Task 也保留本步骤，派卡前按原规则确认。
 
@@ -101,12 +105,14 @@ python3 $HD run --run $RD --call T<n> --card T<n> --mode write --role implemente
   --dir "$WT_ROOT/T<n>" --schema "$SKILL_DIR/references/report.schema.json" --prompt $RD/tasks/T<n>-prompt.md \
   --title "<卡片的中文短标题>"
 ```
-把 `NAME` 写入 `state.json` 中这张卡，状态改为 `running`。因为依赖未完成而暂不派发的卡保持 `pending`，`depends_on` 写全，面板在所属 Topic → Task 的运行明细中列出这些待派发卡片，并显示还在等哪些卡。全部派出后，按 shared/herdr.md 启动 `wait`。派发前先看 `state.json.codex`：如果是 `unavailable`，不要派发，按"Codex 不可用时"处理。
+把 `NAME` 写入 `state.json` 中这张卡，状态改为 `running`。因为依赖未完成而暂不派发的卡保持 `pending`，`depends_on` 写全，面板在所属 Topic → Task 的运行明细中列出这些待派发卡片，并显示还在等哪些卡。全部派出后，按 shared/herdr-dispatch.md「等待与回报」启动 `wait`。派发前先看 `state.json.codex`：如果是 `unavailable`，不要派发，按"Codex 不可用时"处理。
 
-`run` 或 `send` 返回 `FAILURE=LIMIT_REWORK`、`LIMIT_CHECKS`、`LIMIT_PARALLEL` 时，按 shared/herdr.md「dev 派发上限」读取 `ASK=`、向用户说明并等面板或对话答复；不换调用名、不开新运行绕过，不转入 Codex 不可用的降级流程。用户放宽后按原参数重试，换做法则重新拆卡或改方案，搁置按 4.5 处理；并行名额满时也可等手上的做完再派。
-`FAILURE=QUEUED` 是所有 Topic 合计的名额满了，不问用户：调用已排队，照常 `wait`，输出 `WAIT=slot` 时用原参数重新 `run`（shared/herdr.md「全局上限」）。
+收到 `WAIT=message`、`MESSAGES_UNACKED=`、`[cc-dispatch 跨 Topic]`，或工作会影响别的 Topic 时，读 shared/herdr-cross-topic.md「跨 Topic 协同」。用户说交接、收到额度交接提醒或 `RUN_CONTROL=handoff` 时，读 shared/herdr-handoff.md「主 agent 交接」。
 
-`wait` 每报回一张卡，按它的输出处理：`REPORT_OK` 先把卡改为 `accepting` 再验收（停在 running 的卡在面板上显示为"待验收"，用户会来催）；其他情况按 shared/herdr.md 处理，属于 `FAILURE=` 的再按"Codex 不可用时"处理。
+`run` 或 `send` 返回 `FAILURE=LIMIT_REWORK`、`LIMIT_CHECKS`、`LIMIT_PARALLEL` 时，按 shared/herdr-tidy.md「dev 派发上限」读取 `ASK=`、向用户说明并等面板或对话答复；不换调用名、不开新运行绕过，不转入 Codex 不可用的降级流程。用户放宽后按原参数重试，换做法则重新拆卡或改方案，搁置按 4.5 处理；并行名额满时也可等手上的做完再派。
+`FAILURE=QUEUED` 是所有 Topic 合计的名额满了，不问用户：调用已排队，照常 `wait`，输出 `WAIT=slot` 时用原参数重新 `run`（shared/herdr-dispatch.md「全局上限」）。
+
+`wait` 每报回一张卡，按它的输出处理：`REPORT_OK` 先把卡改为 `accepting` 再验收（停在 running 的卡在面板上显示为"待验收"，用户会来催）；其他情况按 shared/herdr-dispatch.md「等待与回报」处理，属于 `FAILURE=` 的再按"Codex 不可用时"处理。
 
 **4.4 验收**：每个任务交回报后，按 [references/acceptance.md](references/acceptance.md) 验收，给出四种结论之一：**通过 / 小修 / 返工 / 搁置**，结论和理由记入 `log.md`。
 
@@ -116,10 +122,10 @@ python3 $HD run --run $RD --call T<n> --card T<n> --mode write --role implemente
 - **搁置**：用户在上限待决项中选搁置、回报 `blocked`、或者问题出在契约本身。这时停止这张卡，写 `status: parked`、`parked_why: user`、`note`（原因）；用户已选搁置的落实决定并关闭原待决项，其他情况按 shared/herdr.md「待决项」写一条 `decision`（`card` 填这张卡，`blocks` 填依赖它的卡）：选项是具体的去路（如放宽验收、改契约后返工、换做法、不做了），每个写清代价，并给出推荐和理由；同时在对话里问用户。契约有错会影响其他卡，要先改 `contracts.md` 再处理受影响的卡。被另一张卡取代的写 `parked_why: superseded`、`by`，不用问用户。
 
 **搁置之后**：用户的决定可能在对话里给，也可能来自面板（消息以 `[cc-dispatch 面板]` 开头；`wait` 返回 `WAIT=answer`，输出带 `ANSWER <id>:`）。按选中的选项落实，然后 `ask --resolve <id> --decision "…"` 关掉这一项（没写待决项、用的是面板补的默认项时 id 是 `card:<卡片>`）：
-- 继续做：卡改回 `pending`，`parked_why` 删掉、`note` 记下用户的决定；在原 worktree 里用 `send` 返工，终端已正常关闭也会先恢复原会话；已中断的按 shared/herdr.md 恢复，已整理或恢复失败的才建新调用并传 `--card T<n>`。需要改契约时先改 `contracts.md`、拿不准就先问用户。累计返工与复核额度保留，超限仍按 4.3 等用户决定。
+- 继续做：卡改回 `pending`，`parked_why` 删掉、`note` 记下用户的决定；在原 worktree 里用 `send` 返工，终端已正常关闭也会先恢复原会话；已中断的按 shared/herdr-failures.md「中断后恢复」恢复，已整理或恢复失败的才建新调用并传 `--card T<n>`。需要改契约时先改 `contracts.md`、拿不准就先问用户。累计返工与复核额度保留，超限仍按 4.3 等用户决定。
 - 不做了：写 `parked_why: dropped`、`note`，它的 worktree 和分支先问用户是否保留。依赖它的卡要么改依赖，要么一起搁置并说明。
 
-**4.6 入集成分支**：卡片通过后，`python3 $HD cleanup --run $RD --call T<n>` 只关闭它的子 agent 终端，由你提交（子 agent 不提交），以一个提交压进集成分支，不产生合并提交。提交说明按通用守则"提交记录只写改动本身"来写，描述这张卡带来的行为变化，不写卡片编号：
+**4.6 入集成分支**：卡片合入时，读 shared/herdr-tidy.md「整理已完成的子 agent」；收到面板整理提醒时，读 shared/herdr-tidy.md「面板整理提醒」。卡片通过后，`python3 $HD cleanup --run $RD --call T<n>` 只关闭它的子 agent 终端，由你提交（子 agent 不提交），以一个提交压进集成分支，不产生合并提交。提交说明按 shared/herdr.md「提交记录只写改动本身」来写，描述这张卡带来的行为变化，不写卡片编号：
 ```bash
 git -C "$WT_ROOT/T<n>" add -A && git -C "$WT_ROOT/T<n>" commit -m "<临时说明>"
 git -C "$WT_ROOT/integration" merge --squash cc/$RUN/T<n>
@@ -150,7 +156,9 @@ python3 $HD card merged --run $RD --card T<n>
 
 ### 6. 清理与报告
 
-`python3 $HD cleanup --run $RD` 只关闭剩余的子 agent 终端；已交合格回报的只读调用通常已自动关终端。每张卡合入后都应已运行 `card merged --run $RD --card T<n>`。把最终结论写进 `log.md`，运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留、待决和建议下一步，没有就不传>" --line "<实现、合并与测试的一句结论>" --artifact "$RD/log.md"`，使运行完成收尾。然后按 shared/herdr.md 先 `python3 $HD tidy plan --run $RD` 查看，再用输出的计划执行 `python3 $HD tidy run --run $RD --plan <PLAN>`，整理剩余的已合并卡片及其附属调用、已结束的只读调用和其他已符合资格的写代码调用。agent 只能整理自己控制的运行；未合并、已搁置、还在工作、已中断和等移交的调用仍保留。
+收尾整理时，读 shared/herdr-tidy.md「整理已完成的子 agent」；清理机器时，读 shared/herdr-tidy.md「兜底清理（sweep）」。
+
+`python3 $HD cleanup --run $RD` 只关闭剩余的子 agent 终端；已交合格回报的只读调用通常已自动关终端。每张卡合入后都应已运行 `card merged --run $RD --card T<n>`。把最终结论写进 `log.md`，运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留、待决和建议下一步，没有就不传>" --line "<实现、合并与测试的一句结论>" --artifact "$RD/log.md"`，使运行完成收尾。然后按 shared/herdr-tidy.md「整理已完成的子 agent」先 `python3 $HD tidy plan --run $RD` 查看，再用输出的计划执行 `python3 $HD tidy run --run $RD --plan <PLAN>`，整理剩余的已合并卡片及其附属调用、已结束的只读调用和其他已符合资格的写代码调用。agent 只能整理自己控制的运行；未合并、已搁置、还在工作、已中断和等移交的调用仍保留。
 
 整理保留原生会话，以及 `.cc-dispatch/$RUN/` 内的各轮回报、任务、事件与交接记录；会话到删除整个 Topic 或运行时才删除。失败项按输出处理，重新预览后重试。集成 worktree 与集成分支不在整理范围内，集成 worktree 先问用户是否保留，再删除不保留的 worktree 和已合并的剩余 `cc/$RUN/*` 分支（卡片分支是 squash 合入的，用 `git branch -D` 删除）；搁置卡片的 worktree 和分支仍先问用户是否保留。下一步只作建议，在收尾前写进 `--open`，由负责人或面板派到新标签页。然后输出：
 
@@ -187,7 +195,7 @@ python3 $HD card merged --run $RD --card T<n>
 
 ## Codex 不可用时
 
-通用处理见 shared/herdr.md 的"调用失败"。本 skill 特有的规则：
+通用处理见 shared/herdr-failures.md「调用失败」。本 skill 特有的规则：
 
 - `quota`：正在运行的其他卡照常收尾，之后不再派发；然后按 [references/codex-failures.md](references/codex-failures.md) 做降级决策（问用户，或直接由 Claude 接管）。
 - `other`：同一张卡连续两次 `other`，这张卡按搁置处理。
@@ -197,4 +205,4 @@ python3 $HD card merged --run $RD --card T<n>
 
 ## 守则
 
-通用守则（只有你派发、输出控制、敏感文件、提交记录只写改动本身等）见 shared/herdr.md。
+通用守则（只有你派发、输出控制、敏感文件、提交记录只写改动本身等）见 shared/herdr.md「通用守则」。

@@ -9,9 +9,13 @@ argument-hint: "--topic <id> [--repo <仓库路径>]"
 
 你是 Topic 的**协调负责人**，和 caron 一起决定工作区的下一步。Topic 是工作区，Task 各自在新标签页执行；本 skill 不是 Task 种类，不建运行目录。
 
-`$SKILL_DIR` 指本文件所在目录，`$HD` 是 `"$SKILL_DIR/shared/scripts/hd_dispatch.py"`，写进命令时展开成绝对路径。命令里的 `--repo R` 用收到的仓库路径，未收到就省略。共用的 Topic 命令、依赖、留言与拒绝码见 [shared/herdr.md](shared/herdr.md)；其中派 helper、验收代码和运行交接的流程由 Task 主 agent 执行。
+**开始前先读 [shared/herdr.md](shared/herdr.md)「herdr 派发通用约定」**。
+
+`$SKILL_DIR` 指本文件所在目录，`$HD` 是 `"$SKILL_DIR/shared/scripts/hd_dispatch.py"`，写进命令时展开成绝对路径。命令里的 `--repo R` 用收到的仓库路径，未收到就省略。派 helper、验收代码和运行交接的流程由 Task 主 agent 执行。
 
 ## 1. 进入工作区
+
+作为 Topic 负责人协调时，读 shared/herdr-topic.md「Topic 记录」「面板派发与负责人派发」；接手 Topic 负责人时，读 shared/herdr-takeover-topic.md「接手 Topic」。主 agent 不是 Claude Code 时，读 shared/herdr-other-agents.md「不是 Claude Code 时」；遇到 `FAILURE=`、`lost` 或需要 `recover` 时，读 shared/herdr-failures.md「调用失败」「中断后恢复」。
 
 第一步运行：
 
@@ -26,6 +30,8 @@ python3 $HD topic takeover --topic <id> [--repo R]
 按“未处理通知 → 待决 → 待细化 → 建议下一步”向 caron 复述一次，每项说清对象、已有结论和需要谁做什么。完成通知按 `reason=finished|abandoned|stopped` 核对对应 Task 的实际状态、结论和产物；处理后的消息用 `topic msg-ack --topic <id> --ids <消息编号> [--repo R]` 确认。
 
 ## 2. 协调工作
+
+遇到面板细化、建草稿或依赖阻挡时，读 shared/herdr-topic.md「面板细化」「建草稿与下一步」「Task 依赖与阻挡」；遇到放弃或清理申请时，读 shared/herdr-topic.md「清理与放弃」。收到 `WAIT=message`、`MESSAGES_UNACKED=`、`[cc-dispatch 跨 Topic]`，或工作会影响别的 Topic 时，读 shared/herdr-cross-topic.md「跨 Topic 协同」。导出导入 Topic，或 Task 说明带导入讨论时，读 shared/herdr-portable.md「导出导入 Topic」。
 
 能做：
 
@@ -42,6 +48,8 @@ python3 $HD topic takeover --topic <id> [--repo R]
 
 ## 3. 派发 Task
 
+遇到面板或负责人派发时，读 shared/herdr-topic.md「面板派发与负责人派发」「投递规则」；拒绝码见 shared/herdr.md「准备时绑定」。
+
 先对照 Topic 的目的和完成标准，确认这项工作仍有必要。按 `python3 $HD gate --kind <kind>` 查 `GATE=auto|ask`：`gate=ask` 的 Task 先问 caron，列出具体对象、后果、推荐和“先放着”；caron 上一次拍板后，同一 Topic 已自动派过两个 Task，第三个不论 `gate` 都先问。已有批准适用于同一项工作时直接采用，不重复确认。caron 选“先放着”就保留草稿。
 
 派发前，把目标、范围、验收标准和相关决定写进 Task 的 `detail`，用 `topic task-add` 建草稿或 `topic task-edit` 更新已有草稿；标明依赖和阻挡，依赖已完成 Task 时写 `--depends <tid>`。相关决定的正文要写进说明，不能只让执行者猜文件路径。用户拍板后先记录决定，再派发：
@@ -53,6 +61,8 @@ python3 $HD topic dispatch --topic <id> --task <tid> [--repo R] [--space S] [--a
 `auto` 且没有本次批准原话时省略 `--approved`。输出 `REQUEST=`、`AGENT=`、`MESSAGE=`；`LAUNCH=opened` 和 `TERMINAL=` 表示已打开新标签页，`LAUNCH=panel` 表示由面板打开，`LAUNCH=unknown` 时核对面板状态，不在本终端代做。对已有未开工派发请求重复调用会复用原 `REQUEST`；先核对已有标签页，不重复开工。遇到 `GATE_ASK` 先取得批准，遇到 `DEPENDS_OPEN` 核对依赖；`TASK_TAKEN`、`REQUEST_STALE` 等按共用拒绝码处理。
 
 ## 4. 记录决定与离开
+
+记录决定时，读 shared/herdr-topic.md「决定记录」；用户说交接、收到额度交接提醒或 `RUN_CONTROL=handoff` 时，读 shared/herdr-handoff.md「主 agent 交接」。
 
 caron 拍板、调整范围或否掉某种做法时，运行：
 

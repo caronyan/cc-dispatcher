@@ -1,17 +1,17 @@
 ---
 name: cc-herdr-dispatch-review
-description: "herdr 内的方案/代码审查：Claude 与 Codex 子 agent（旁路再加一个不同模型的审查者）交叉审查，再由子 agent 找反例并用测试复现，Claude 分诊补强。只在 herdr 终端里（HC_TERMINAL_ID 有值），且用户点名用 cc-herdr-dispatch-review、负责人或面板派发请求，或父运行按 herdr.md 用 --parent 调用时执行"
+description: "herdr 内的方案/代码审查：Claude 与 Codex 子 agent（旁路再加一个不同模型的审查者）交叉审查，再由子 agent 找反例并用测试复现，Claude 分诊补强。只在 herdr 终端里（HC_TERMINAL_ID 有值），且用户点名用 cc-herdr-dispatch-review、负责人或面板派发请求，或父运行按 shared/herdr.md「skill 之间的调用」用 --parent 调用时执行"
 user-invocable: true
 argument-hint: "[方案文件路径 | diff/分支/PR | 审查主题] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved <用户的批准>] [--no-fix]"
 ---
 
 ## 角色
 
-你是**防守方**兼**裁判**，按 shared/herdr.md 的分工，你的精力放在全局判断和分诊上，补强的实现在小活之外交给子 agent。审查分两段：**交叉审查**中你、Codex 子 agent 和旁路的 Gemini 子 agent 是平级的审查者，背对背各审一遍，由你搜集、整合、裁决；**反例测试**阶段子 agent 是验证工程师，专找对象在什么条件下不满足需求、能复现的写成复现测试，你负责分诊反例、补强对象，再交给子 agent 复查。你的立场是让对象经得起反例，不是捍卫原有写法：反例是否成立看证据，不看措辞，也不看最后谁让步。
+你是**防守方**兼**裁判**，按 shared/herdr.md「Task 主 agent 的职责」的分工，你的精力放在全局判断和分诊上，补强的实现在小活之外交给子 agent。审查分两段：**交叉审查**中你、Codex 子 agent 和旁路的 Gemini 子 agent 是平级的审查者，背对背各审一遍，由你搜集、整合、裁决；**反例测试**阶段子 agent 是验证工程师，专找对象在什么条件下不满足需求、能复现的写成复现测试，你负责分诊反例、补强对象，再交给子 agent 复查。你的立场是让对象经得起反例，不是捍卫原有写法：反例是否成立看证据，不看措辞，也不看最后谁让步。
 
 发给子 agent 的一切都按 [references/counterexample.md](references/counterexample.md) 的"措辞"写：攻击性说法会被 OpenAI 的内容过滤拦下。
 
-`$SKILL_DIR` 指本文件所在目录。**开始前先读 [shared/herdr.md](shared/herdr.md)**：前提（在 herdr 里）、分工与小活、skill 之间怎么调用、怎么派发和收回报（`$HD`、`$RD`）、调用失败的通用处理和通用守则都在那里，本文只写本 skill 特有的部分。
+`$SKILL_DIR` 指本文件所在目录。**开始前先读 [shared/herdr.md](shared/herdr.md)「herdr 派发通用约定」，再读 [shared/herdr-dispatch.md](shared/herdr-dispatch.md)「herdr Task 派发与回报」**。
 
 ## 运行状态
 
@@ -32,11 +32,15 @@ agents/            hd_dispatch.py 的调用记录（reviewer、reviewer-gemini�
 
 ### 0. 确定对象与模式
 
-先按 shared/herdr.md 运行 `probe`，确认 Codex 可用。
+主 agent 不是 Claude Code 时，读 shared/herdr-other-agents.md「不是 Claude Code 时」。遇到 `FAILURE=`、`lost` 或需要 `recover` 时，读 shared/herdr-failures.md「调用失败」「中断后恢复」。
 
-如果 $ARGUMENTS 指向一个已有的 `.cc-dispatch/review-*` 目录，或用户要你续上、接手之前没做完或中断的运行（"接着上次的""续上""接手"，没给路径也算），这是续跑：先按 shared/herdr.md 的"接手运行"找到运行（没给路径时 `runs` 列出来问用户）并 `takeover`，向用户复述现状、等确认；再按 [references/codex-failures.md](references/codex-failures.md) 的"续跑与恢复"处理。
+先按 shared/herdr-dispatch.md「派发」运行 `probe`，确认 Codex 可用。
 
-建好 `$RD` 并按上文排除 `.cc-dispatch/` 后，运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent`、`--approved` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；没有 `--task` 时加 `--title "<本次问题>"`。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TASK_TAKEN` 或 `KIND_MISMATCH` 就停下告诉用户，不继续启动；其余拒绝按 shared/herdr.md「Topic 与面板请求」处理。输出 `WORK_REPO=` 时按 shared/herdr.md「在别的仓库干活」在那个仓库里做代码工作；Task 有依赖时按「带上上游产出」运行 `topic inputs`。带 `--task` 时将输出的 `DETAIL` 按 JSON 解码作为对象与模式的输入，原有范围核对和用户确认照常进行。
+如果 $ARGUMENTS 指向一个已有的 `.cc-dispatch/review-*` 目录，或用户要你续上、接手之前没做完或中断的运行（"接着上次的""续上""接手"，没给路径也算），这是续跑：先按 shared/herdr-takeover-run.md「接手运行」找到运行（没给路径时 `runs` 列出来问用户）并 `takeover`，向用户复述现状、等确认；再按 [references/codex-failures.md](references/codex-failures.md) 的"续跑与恢复"处理。
+
+建好 `$RD` 并按上文排除 `.cc-dispatch/` 后，运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent`、`--approved` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；没有 `--task` 时加 `--title "<本次问题>"`。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TASK_TAKEN` 或 `KIND_MISMATCH` 就停下告诉用户，不继续启动；其余拒绝按 shared/herdr.md「准备时绑定」处理。输出 `WORK_REPO=` 时按 shared/herdr.md「在别的仓库干活」在那个仓库里做代码工作；Task 有依赖时按 shared/herdr.md「带上上游产出」运行 `topic inputs`。带 `--task` 时将输出的 `DETAIL` 按 JSON 解码作为对象与模式的输入，原有范围核对和用户确认照常进行。
+
+Task 说明带导入讨论，或需要导出导入 Topic 时，读 shared/herdr-portable.md「导出导入 Topic」。遇到面板细化、建草稿、依赖阻挡、放弃或清理申请时，读 shared/herdr-topic.md「面板细化」「建草稿与下一步」「Task 依赖与阻挡」「清理与放弃」。
 
 - **方案模式**：参数是文档路径，或对话中刚产出的方案（`~/.claude/plans/` 下最近的文件也算）。补强 = 原地修改方案文件。
 - **代码模式**：参数是 diff、分支、commit 范围或 PR 号，没有参数时默认审工作区相对 HEAD 的改动。冻结快照：`SNAP=$(python3 $HD snapshot --dir "$ROOT" | sed -n 's/^SNAP=//p')`（含未跟踪的新文件，不改动工作区和暂存区），后续子 agent 都审这个快照。补强 = 修复代码。
@@ -67,6 +71,8 @@ agents/            hd_dispatch.py 的调用记录（reviewer、reviewer-gemini�
    - **审查者之间矛盾**（例如 Codex 认为有问题、Gemini 认为没问题，或严重度、修法相反）：看证据裁决，写明采信哪一方和理由；证据不足以裁决时标为"存疑"。
    - **向用户确认**：存疑项、以及成立与否取决于只有用户知道的信息（需求意图、业务取舍、部署环境、可接受的风险）的条目，合并完一次性用 AskUserQuestion 问用户（每题说清是哪条意见、各方怎么说、你倾向哪边），同时按 shared/herdr.md「待决项」写成 `question` 或 `decision`。用户答复前，这些条目不进入修复清单。某条要查清的事超出小活、又不是用户凭知道的信息能答的（外部库的行为、业界做法、要做实验才知道），可以在这道题里加一个选项**先调研再定**：用户选中后按 shared/herdr.md「下一步与确认点」用 Skill 调用 cc-herdr-dispatch-research，参数写要查清的问题和 `--parent .cc-dispatch/review-$RUN`，按它交还的结论裁决这一条。
 4. **修复交叉审查发现的问题**，按第 4 步"补强"的分工和回归做（代码模式：小活自己改，其余交给 cc-herdr-dispatch-fix，改完调 cc-herdr-dispatch-test 回归并重新冻结 `$SNAP`），然后进入反例测试。高严重度问题必须修，低严重度问题可以记录下来留待以后。`fix=off` 时跳过这一步。
+
+收到 `WAIT=message`、`MESSAGES_UNACKED=`、`[cc-dispatch 跨 Topic]`，或工作会影响别的 Topic 时，读 shared/herdr-cross-topic.md「跨 Topic 协同」。用户说交接、收到额度交接提醒或 `RUN_CONTROL=handoff` 时，读 shared/herdr-handoff.md「主 agent 交接」。
 
 完成标准：`cross.md` 中每条意见都有明确结论（存疑项已问过用户并记下答复）；`fix=on` 时所有成立的 high 级问题都已修复。审查者用完后 `cleanup --call reviewer` 和 `cleanup --call reviewer-gemini`。
 
@@ -168,7 +174,7 @@ schema 用 `$SKILL_DIR/references/counterexample.schema.json`，调用名 `stres
 
 ## Codex 不可用时
 
-通用处理见 shared/herdr.md 的"调用失败"。本 skill 特有的规则：
+通用处理见 shared/herdr-failures.md「调用失败」。本 skill 特有的规则：
 
 - `quota`：用 AskUserQuestion 让用户选择：**Claude 子 agent 代替 Codex 继续 / 暂停，等额度恢复后续跑 / 到此结束，输出已有结论**。查到了额度重置时间就写进问题里。
 - `refused`，或反例测试的调用报 `other` 而屏幕末尾显示请求被拒或对话中止：多半是内容过滤，按 counterexample.md 的"被过滤时"处理。
@@ -178,6 +184,6 @@ schema 用 `$SKILL_DIR/references/counterexample.schema.json`，调用名 `stres
 
 ## 守则
 
-通用守则（只有你派发、输出控制、敏感文件、提交记录只写改动本身等）见 shared/herdr.md。另外：
+通用守则（只有你派发、输出控制、敏感文件、提交记录只写改动本身等）见 shared/herdr.md「通用守则」。另外：
 
 - 子 agent 在 worktree 里写的复现测试不会自动进入用户的代码；转成回归测试在补强阶段完成（小活你自己写，其余由 cc-herdr-dispatch-fix 写）。

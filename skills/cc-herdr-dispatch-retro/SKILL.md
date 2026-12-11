@@ -10,7 +10,7 @@ argument-hint: "[仓库路径] [.cc-dispatch/<运行目录> ...] [--days N] [--t
 
 你是**核查人**兼**编辑**：准备材料，核实复盘员提出的每条教训，交给用户拍板，再把确认的改动写进文件。Codex 子 agent 是**复盘员**：读材料和现有 skill 文字，找出值得改的地方并给出改动。通读材料归子 agent；你只核对它引用的那几段证据和目标文件的那一节。
 
-`$SKILL_DIR` 指本文件所在目录。**开始前先读 [shared/herdr.md](shared/herdr.md)**：前提、分工与小活、派发和收回报（`$HD`、`$RD`）、调用失败和通用守则都在那里。本 skill 不调用其他 skill。
+`$SKILL_DIR` 指本文件所在目录。**开始前先读 [shared/herdr.md](shared/herdr.md)「herdr 派发通用约定」，再读 [shared/herdr-dispatch.md](shared/herdr-dispatch.md)「herdr Task 派发与回报」**。本 skill 不调用其他 skill。
 
 `$CCD` 是这套 skill 所在的仓库：`CCD=$(cd "$(realpath "$SKILL_DIR")/../.." && pwd)`。`$MEM` 是被复盘仓库的 Claude 记忆目录：`MEM=~/.claude/projects/$(printf %s "$ROOT" | sed 's|[/.]|-|g')/memory`（目录可能还不存在）。`$RETRO` 是 `"$SKILL_DIR/shared/scripts/hd_retro.py"`，写进命令时展开成绝对路径。
 
@@ -29,9 +29,13 @@ agents/            hd_dispatch.py 的调用记录（调用名 review）
 
 ### 0. 准备
 
-按 shared/herdr.md 运行 `probe`。
+主 agent 不是 Claude Code 时，读 shared/herdr-other-agents.md「不是 Claude Code 时」。遇到 `FAILURE=`、`lost` 或需要 `recover` 时，读 shared/herdr-failures.md「调用失败」「中断后恢复」。续跑、接手运行或需要 `takeover` 时，读 shared/herdr-takeover-run.md「接手运行」。
 
-建好 `$RD`，在 git 仓库内时把 `.cc-dispatch/` 写进 `$ROOT/.git/info/exclude`。随后运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent`、`--approved` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；没有 `--task` 时加 `--title "<本次问题>"`。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TASK_TAKEN` 或 `KIND_MISMATCH` 就停下告诉用户，不继续启动；其余拒绝按 shared/herdr.md「Topic 与面板请求」处理。输出 `WORK_REPO=` 时按 shared/herdr.md「在别的仓库干活」在那个仓库里做代码工作；Task 有依赖时按「带上上游产出」运行 `topic inputs`。带 `--task` 时将输出的 `DETAIL` 按 JSON 解码作为复盘范围与参数的输入，原有用户确认点照常保留。
+按 shared/herdr-dispatch.md「派发」运行 `probe`。
+
+建好 `$RD`，在 git 仓库内时把 `.cc-dispatch/` 写进 `$ROOT/.git/info/exclude`。随后运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent`、`--approved` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；没有 `--task` 时加 `--title "<本次问题>"`。遇到 `REQUEST_STALE`、`TOPIC_PAUSED`、`TASK_TAKEN` 或 `KIND_MISMATCH` 就停下告诉用户，不继续启动；其余拒绝按 shared/herdr.md「准备时绑定」处理。输出 `WORK_REPO=` 时按 shared/herdr.md「在别的仓库干活」在那个仓库里做代码工作；Task 有依赖时按 shared/herdr.md「带上上游产出」运行 `topic inputs`。带 `--task` 时将输出的 `DETAIL` 按 JSON 解码作为复盘范围与参数的输入，原有用户确认点照常保留。
+
+Task 说明带导入讨论，或需要导出导入 Topic 时，读 shared/herdr-portable.md「导出导入 Topic」。遇到面板细化、建草稿、依赖阻挡、放弃或清理申请时，读 shared/herdr-topic.md「面板细化」「建草稿与下一步」「Task 依赖与阻挡」「清理与放弃」。
 
 ### 1. 生成材料
 
@@ -53,7 +57,9 @@ python3 $HD run --run $RD --call review --mode read --role reviewer \
   --title "retro"
 ```
 
-然后按 shared/herdr.md 启动 `wait`。
+然后按 shared/herdr-dispatch.md「等待与回报」启动 `wait`。
+
+收到 `WAIT=message`、`MESSAGES_UNACKED=`、`[cc-dispatch 跨 Topic]`，或工作会影响别的 Topic 时，读 shared/herdr-cross-topic.md「跨 Topic 协同」。用户说交接、收到额度交接提醒或 `RUN_CONTROL=handoff` 时，读 shared/herdr-handoff.md「主 agent 交接」。
 
 ### 3. 核实
 
@@ -61,7 +67,7 @@ python3 $HD run --run $RD --call review --mode read --role reviewer \
 
 - **证据**：用 `grep -n` 在 `digest.md` 里找它摘录的原文（只取几个有特征的词），读命中处前后几行。找不到，或原文的意思与 lesson 不符，就驳回。
 - **现有文字**：读 `target_file` 的那一节，确认 `existing_coverage` 属实、`proposed_change` 的原句真的在文件里。已经写清楚、只是没照做的，除非反复违反，否则驳回。
-- **范围**：scope 为 project 的改动不能出现流程信息（见 shared/herdr.md"提交记录只写改动本身"）；scope 为 skill 的改动不能只对这一个项目成立；scope 为 memory 的不能是代码、文档或 git 记录里已经有的，和已有记忆说同一件事的要改成更新那条。三者放错了就改 scope 和目标文件。
+- **范围**：scope 为 project 的改动不能出现流程信息（见 shared/herdr.md「提交记录只写改动本身」）；scope 为 skill 的改动不能只对这一个项目成立；scope 为 memory 的不能是代码、文档或 git 记录里已经有的，和已有记忆说同一件事的要改成更新那条。三者放错了就改 scope 和目标文件。
 - **合并**：两条说的是同一件事就合成一条。
 
 证据有问题但教训可能成立时，`send` 给 review 追问一次（reviewer.md 的追问提示）；仍不成立就驳回。全部处理完 `cleanup` 它。
@@ -124,7 +130,7 @@ skill 文件的改动在新开的 Claude Code 会话里生效。
 
 ## 守则
 
-通用守则见 shared/herdr.md。另外：
+通用守则见 shared/herdr.md「通用守则」。另外：
 
 - **未经确认不改文件**：第 5 步之前不动 `$CCD`、`$ROOT` 和 `$MEM` 下的任何文件，`.cc-dispatch/` 除外。
 - **改动要小**：一条教训改一两句话；不新建小节，不重写段落，不顺手改别的。

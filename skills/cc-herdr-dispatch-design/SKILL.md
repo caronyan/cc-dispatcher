@@ -1,6 +1,6 @@
 ---
 name: cc-herdr-dispatch-design
-description: "herdr 内的出方案：以调研结论为输入，两个不同模型的方案员和 Claude 背对背各出备选，对比后推荐，由用户在面板或对话里选定，再写成 dev 能直接拆卡的方案（模块边界、接口、改哪些文件、验收标准）。只在 herdr 终端里（HC_TERMINAL_ID 有值），且用户点名用 cc-herdr-dispatch-design、负责人或面板派发请求，或父运行按 herdr.md 用 --parent 调用时执行"
+description: "herdr 内的出方案：以调研结论为输入，两个不同模型的方案员和 Claude 背对背各出备选，对比后推荐，由用户在面板或对话里选定，再写成 dev 能直接拆卡的方案（模块边界、接口、改哪些文件、验收标准）。只在 herdr 终端里（HC_TERMINAL_ID 有值），且用户点名用 cc-herdr-dispatch-design、负责人或面板派发请求，或父运行按 shared/herdr.md「skill 之间的调用」用 --parent 调用时执行"
 user-invocable: true
 argument-hint: "[要出方案的需求 | 调研结论路径] [--topic <id> --task <tid> [--request <rid>]] [--parent .cc-dispatch/<run>] [--approved <用户的批准>]"
 ---
@@ -9,7 +9,7 @@ argument-hint: "[要出方案的需求 | 调研结论路径] [--topic <id> --tas
 
 你是**架构师**：定目标和评估标准、出自己的备选、对比、推荐、写方案。两个子 agent 是**方案员**（派发表里 design 的 `planner` 和 `planner-alt`，默认是不同的模型）：背对背各出 2–3 个备选，让方案的好坏不取决于某一个模型当时的发挥。选哪个方案由用户定，你给出推荐和理由。
 
-`$SKILL_DIR` 指本文件所在目录。**开始前先读 [shared/herdr.md](shared/herdr.md)**：前提、分工与小活、派发和收回报（`$HD`、`$RD`）、确认点、调用失败和通用守则都在那里，本文只写本 skill 特有的部分。本 skill 只读用户的代码，不改、不提交。
+`$SKILL_DIR` 指本文件所在目录。**开始前先读 [shared/herdr.md](shared/herdr.md)「herdr 派发通用约定」，再读 [shared/herdr-dispatch.md](shared/herdr-dispatch.md)「herdr Task 派发与回报」**。本 skill 只读用户的代码，不改、不提交。
 
 ## 运行状态
 
@@ -27,9 +27,13 @@ agents/            hd_dispatch.py 的调用记录（options-a、options-b，需�
 
 ### 0. 准备
 
-按 shared/herdr.md 运行 `probe`。续跑（$ARGUMENTS 指向已有的 `.cc-dispatch/design-*`，或用户要你接着之前的运行）按 shared/herdr.md「接手运行」找到运行并 `takeover`，复述现状、等确认后从断点继续。
+主 agent 不是 Claude Code 时，读 shared/herdr-other-agents.md「不是 Claude Code 时」。遇到 `FAILURE=`、`lost` 或需要 `recover` 时，读 shared/herdr-failures.md「调用失败」「中断后恢复」。
 
-建好 `$RD` 后运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent`、`--approved` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；没有 `--task` 时加 `--title "<本次需求>"`。拒绝码按 shared/herdr.md「Topic 与面板请求」处理。输出 `WORK_REPO=` 时，方案针对的是那个仓库。Task 有依赖时运行 `topic inputs`，上游调研的结论和产物就是主要输入。带 `--task` 时把 `DETAIL` 按 JSON 解码作为需求。
+按 shared/herdr-dispatch.md「派发」运行 `probe`。续跑（$ARGUMENTS 指向已有的 `.cc-dispatch/design-*`，或用户要你接着之前的运行）按 shared/herdr-takeover-run.md「接手运行」找到运行并 `takeover`，复述现状、等确认后从断点继续。
+
+建好 `$RD` 后运行 `python3 $HD topic start --run "$RD"`，把收到的 `--topic`、`--task`、`--request`、`--parent`、`--approved` 及其值原样追加；`--topic`、`--task`、`--parent` 都没收到时，先按 shared/herdr.md「归到哪个 Topic」用 `topic list` 选 Topic；没有 `--task` 时加 `--title "<本次需求>"`。拒绝码按 shared/herdr.md「准备时绑定」处理。输出 `WORK_REPO=` 时，方案针对的是那个仓库。Task 有依赖时运行 `topic inputs`，上游调研的结论和产物就是主要输入。带 `--task` 时把 `DETAIL` 按 JSON 解码作为需求。
+
+Task 说明带导入讨论，或需要导出导入 Topic 时，读 shared/herdr-portable.md「导出导入 Topic」。遇到面板细化、建草稿、依赖阻挡、放弃或清理申请时，读 shared/herdr-topic.md「面板细化」「建草稿与下一步」「Task 依赖与阻挡」「清理与放弃」。
 
 ### 1. 立题
 
@@ -52,7 +56,9 @@ python3 $HD run --run $RD --call options-b --mode read --role planner-alt \
   --dir "$ROOT" --schema "$SKILL_DIR/references/options.schema.json" --prompt $RD/options-prompt.md --title "备选方案 B"
 ```
 
-`planner-alt` 不可用时脚本按派发表跳过（`FAILURE=role_skipped`），只用一个方案员，结论里注明。全部派出后按 shared/herdr.md 启动 `wait`。**等待期间你独立列出自己的 2–3 个方案**，写进 `plan.md` 草稿的"方案对比"；写完之前不读方案员的回报。
+`planner-alt` 不可用时脚本按派发表跳过（`FAILURE=role_skipped`），只用一个方案员，结论里注明。全部派出后按 shared/herdr-dispatch.md「等待与回报」启动 `wait`。**等待期间你独立列出自己的 2–3 个方案**，写进 `plan.md` 草稿的"方案对比"；写完之前不读方案员的回报。
+
+收到 `WAIT=message`、`MESSAGES_UNACKED=`、`[cc-dispatch 跨 Topic]`，或工作会影响别的 Topic 时，读 shared/herdr-cross-topic.md「跨 Topic 协同」。用户说交接、收到额度交接提醒或 `RUN_CONTROL=handoff` 时，读 shared/herdr-handoff.md「主 agent 交接」。
 
 ### 4. 对比与选定
 
@@ -113,7 +119,7 @@ python3 $HD run --run $RD --call options-b --mode read --role planner-alt \
 
 ## 守则
 
-通用守则见 shared/herdr.md。另外：
+通用守则见 shared/herdr.md「通用守则」。另外：
 
 - 方案员的方案是候选不是结论：进对比表的每个方案，关键可行性都经你核对过证据。
 - 用户要求把方案放进仓库（例如 `docs/` 下）时，按仓库已有的文档约定放，正文不出现 skill 名、调用名、子 agent 分工这类流程信息。
