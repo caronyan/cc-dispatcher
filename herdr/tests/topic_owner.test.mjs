@@ -54,13 +54,13 @@ function harness(initial = {}) {
   let releaseReply = () => ({ ok: true, out: `BATCH=${batch}\nPROMPT=${promptFile}\nRUNS=2\nTOPICS=1` });
   let screenReply = () => ({ code: 0, stdout: "DRAFT=false\n", stderr: "" });
   let pickReply = () => ({ code: chosen ? 0 : 1, stdout: chosen ? `${chosen}\n` : "", stderr: "" });
-  const calls = [], scripts = [], screens = [], reads = [], actions = [], overlays = [], notifications = [], clipboard = [], pending = [], timers = [], programQueries = [], files = new Map([[promptFile, batchPrompt]]);
+  const afters = [], calls = [], scripts = [], screens = [], reads = [], actions = [], overlays = [], notifications = [], clipboard = [], pending = [], timers = [], programQueries = [], files = new Map([[promptFile, batchPrompt]]);
   let closed = 0;
   const cx = {
     notify() {}, stop_propagation() {}, sleep: async () => {},
     spawn(fn) { pending.push(Promise.resolve().then(() => fn(cx))); },
     write_to_clipboard(text) { clipboard.push(text); },
-    timer: { every(_ms, fn) { timers.push(fn); }, after() {} },
+    timer: { every(_ms, fn) { timers.push(fn); }, after(ms, fn) { afters.push({ ms, fn }); } },
   };
   const context = vm.createContext({
     ...model, ...loader, ...bg, ...stats,
@@ -120,7 +120,7 @@ function harness(initial = {}) {
     renderQuota: () => null, shown: () => true, dependencyVersion: 0, pendingVersion: 0, approvalVersion: 0,
   });
   return {
-    cx, context, calls, scripts, screens, reads, actions, overlays, notifications, clipboard, files, drain, click, startDialog, dialog, panel, programQueries,
+    cx, context, afters, calls, scripts, screens, reads, actions, overlays, notifications, clipboard, files, drain, click, startDialog, dialog, panel, programQueries,
     get closed() { return closed; },
     setTerms(value) { terms = value; }, setChosen(value) { chosen = value; }, setReply(value) { reply = value; },
     setReleaseReply(value) { releaseReply = value; },
@@ -991,6 +991,24 @@ test("the locate button scrolls to the Topic or Task the window in front belongs
     panel.locate(h.cx);
     assert.deepEqual(plain(panel.jump), { key: `${model.topicKey(topic)}|k1`, steps: 2 });
   }
+  // The title stays lit for five seconds, then goes back.
+  assert.equal(panel.flash.key, `${model.topicKey(topic)}|k1`);
+  const lit = h.afters.at(-1);
+  assert.equal(lit.ms, 5000);
+  lit.fn(h.cx);
+  assert.equal(panel.flash, null);
+  // A session reopened from the panel is found by the session in its command, before it takes the run back.
+  task.session = "s-task";
+  h.setTerms([{ address: "t-new", argv: ["/bin/zsh", "-l"], foreground: { argv: ["codex", "resume", "s-task"] } }]);
+  panel.jump = null; h.setFocused({ terminal: "t-new" });
+  panel.locate(h.cx);
+  assert.deepEqual(plain(panel.jump), { key: `${model.topicKey(topic)}|k1`, steps: 2 });
+  h.setTerms([{ address: "t-new", argv: ["/bin/zsh", "-lic", "\"$@\"; exec \"$0\" -li", "/bin/zsh", "claude", "--resume", "s1"] }]);
+  topic.owner = { agent: null, terminal: null, session: null };
+  topic.ownerChanges = [{ from: { agent: "claude", terminal: "t-owner", session: "s1" } }];
+  panel.locate(h.cx);
+  assert.deepEqual(plain(panel.jump), { key: `topic:${model.topicKey(topic)}`, steps: 1 });
+  h.setTerms([]);
   panel.jump = null; h.setFocused({ terminal: "t-other" });
   panel.locate(h.cx);
   assert.equal(panel.jump, null);

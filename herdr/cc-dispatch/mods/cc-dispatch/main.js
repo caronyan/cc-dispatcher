@@ -11,6 +11,7 @@ import { topicTotals, callSpend, fmtTok, fmtDur } from "./stats.js";
 
 const PANEL = "cc-dispatch-panel"; // the layout node the toggle shows and hides
 const POLL = 4000;                 // meta.json re-read while shown; live status comes from terminals()
+const FLASH = 5000;                // how long a located Topic or Task title stays lit
 const HISTORY = 6;                 // ended runs shown before "Show n older"
 const LIVE_POLL = 2000;            // a running background task's dialog re-reads its processes
 const QUOTA_POLL = 30000;          // the main agents' quota (hd_usage.py keeps magpie's answer 60 s)
@@ -1256,7 +1257,19 @@ export default class Dispatch extends View {
       if (helper || (r.control?.owner || r.owner || r.parent) === address) hits.push({ topic, r, rank: (helper ? 0 : 2) + (this.states[r.dir]?.finished ? 1 : 0) });
     }
     hits.sort((a, b) => a.rank - b.rank);
-    return hits.length ? { topic: hits[0].topic, task: taskOf(hits[0].topic, hits[0].r.dir) } : null;
+    if (hits.length) return { topic: hits[0].topic, task: taskOf(hits[0].topic, hits[0].r.dir) };
+    // A session reopened from the panel ("唤回") carries its session in the command it was started with,
+    // before it has taken its Topic or run back.
+    const term = (terminals() ?? []).find((x) => x.address === address);
+    const words = new Set([term?.argv, term?.foreground?.argv].flatMap((argv) => Array.isArray(argv) ? argv.map(String) : []));
+    if (!words.size) return null;
+    for (const topic of this.topics) {
+      const task = topic.tasks.find((x) => x.session && words.has(x.session));
+      if (task) return { topic, task };
+      const owners = [topic.owner, ...(topic.ownerChanges ?? []).map((change) => change?.from)];
+      if (owners.some((o) => o?.session && words.has(o.session))) return { topic, task: null };
+    }
+    return null;
   }
 
   locate(cx) {
@@ -1274,8 +1287,10 @@ export default class Dispatch extends View {
       if (history.indexOf(topic) >= HISTORY) this.showOld = true;
     }
     this.fold.set(topicKey(topic), false);
+    const flash = this.flash = { key: task ? taskKey(topic, task.id) : `topic:${topicKey(topic)}` };
+    cx.timer.after(FLASH, (cx) => { if (this.flash === flash) { this.flash = null; cx.notify(); } });
     if (task) return this.jumpTo(topic, task, cx);
-    this.jump = { key: `topic:${topicKey(topic)}`, steps: 1 }; cx.notify();
+    this.jump = { key: flash.key, steps: 1 }; cx.notify();
   }
 
   jumpTo(topic, task, cx) {
@@ -1313,11 +1328,13 @@ export default class Dispatch extends View {
     const running = this.topicRunning(topic);
     const messageCount = (topic.messages?.unacked ?? 0) + (topic.messages?.answersUnacked ?? 0);
     const pending = this.pendingOf(topic);
+    const lit = this.flash?.key === `topic:${topicKey(topic)}`;
     const head = h_flex().id(`topic-${topicKey(topic)}`).min_h(36).flex_none().pl(10).pr(6).gap(7).items_center().cursor_pointer().hover((s) => s.bg(t.hover))
+      .when(lit, (el) => el.bg(t.selected).border_l(2).border_color(t.accent))
       .on_click((_e, cx) => { this.fold.set(topicKey(topic), !folded); cx.notify(); })
       .child(icon(folded ? "chevron-right" : "chevron-down", 12, t.muted))
       .child(dot(t, waiting ? "blocked" : running ? "working" : active ? "review" : "done", paused ? { state: "paused" } : topic.deleting ? { state: "stopping" } : null))
-      .child(div().flex_1().min_w(0).truncate().tooltip(String(topic.title)).text_size(S().body).font_semibold().text_color(topic.archived || pending ? t.muted : t.foreground).child(topic.title))
+      .child(div().flex_1().min_w(0).truncate().tooltip(String(topic.title)).text_size(S().body).font_semibold().text_color(lit ? t.accent : topic.archived || pending ? t.muted : t.foreground).child(topic.title))
       .when(!topic.implicit, (el) => el.child(this.renderOwner(t, topic)))
       .when(!topic.implicit && (messageCount > 0 || topic.messages?.openOut > 0), (el) => el.child(
         h_flex().id(`messages-${topicKey(topic)}`).min_w(24).h(22).px(4).gap(4).flex_none().justify_center().items_center().rounded(6)
@@ -1597,14 +1614,16 @@ export default class Dispatch extends View {
     const canTidy = r && !pending && !this.pendingOf(topic) && !topic.deleting
       && !["deleting", "stopping"].includes(r.control?.state) && r.calls.some(canTidyCall);
     const box = v_flex().flex_none().border_t(1).border_color(t.border).bg(t.surface);
+    const lit = this.flash?.key === key;
     box.child(h_flex().id(`task-${key}`).min_h(32).pl(12).pr(10).py(5).gap(7).items_center().cursor_pointer().hover((s) => s.bg(t.hover))
+      .when(lit, (el) => el.bg(t.selected).border_l(2).border_color(t.accent))
       .on_click((_e, cx) => { this.fold.set(key, !folded); cx.notify(); })
       .child(icon(folded ? "chevron-right" : "chevron-down", 10, t.muted))
       // Only running work gets a lead mark; every other state is the status icon after the title.
       .when(running, (el) => el.child(icon("ring", 10, t.working).spin(900)))
       .when(Boolean(executor), (el) => el.child(executor))
       .child(pill(t, task.kind))
-      .child(div().min_w(0).flex_shrink(1).truncate().tooltip(String(task.title)).text_size(S().small).font_semibold().child(task.title))
+      .child(div().min_w(0).flex_shrink(1).truncate().tooltip(String(task.title)).text_size(S().small).font_semibold().when(lit, (el) => el.text_color(t.accent)).child(task.title))
       .children([statusMark(t, `mark-${key}`, stage)].filter(Boolean))
       .child(div().flex_1())
       .child(h_flex().id(`tasksum-${key}`).size(22).flex_none().justify_center().items_center().rounded(6)
