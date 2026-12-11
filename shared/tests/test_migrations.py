@@ -1,4 +1,4 @@
-"""永久迁移只操作隔离副本；旧待决项与现行命令的输出逐项比较。"""
+"""永久迁移只操作隔离副本；迁后待决项与固定预期逐项比较。"""
 import importlib
 import json
 import os
@@ -257,7 +257,13 @@ class M0003LegacyReads(MigrationCase):
 
     def test_all_pending_shapes_preserve_cli_items_cards_and_answers(self):
         variants = json.loads((FIXTURES / "v0" / "pending.json").read_text())
-        for index, pending in enumerate(variants):
+        questions = [
+            ["standalone"],
+            ["第一行", "standalone", "7", "布尔编号", "重复", "重复·8", "11", "12", "13", "14"],
+            ["第一行"], [], [], [], [], [], [],
+        ]
+        self.assertEqual(len(variants), len(questions))
+        for index, (pending, expected_questions) in enumerate(zip(variants, questions)):
             with self.subTest(pending=pending):
                 run = self.root / f"dev-pending-{index}"
                 self.put(f"{run.name}/state.json", {"tasks": {
@@ -269,23 +275,32 @@ class M0003LegacyReads(MigrationCase):
                            {"id": "pending:standalone", "at": 100, "text": "确认"},
                            {"id": "explicit", "at": 10, "text": "过期答案"}]
                 (run / "answers.jsonl").write_text("".join(json.dumps(item) + "\n" for item in answers))
-                before = self.ask_list(run)
+                expected = [
+                    f"OPEN={3 + len(expected_questions)}",
+                    "ASK explicit\tquestion\t显式问题",
+                    "ASK card:T1\tdecision\t搁置的卡 T1：继续还是不做\tcard=T1\tANSWERED: 继续",
+                    "ASK card:T1-long\tdecision\t搁置的卡 T1-long：继续还是不做\tcard=T1-long",
+                ]
+                expected.extend(f"ASK pending:{key}\tquestion\t{key}" +
+                                ("\tANSWERED: 确认" if key == "standalone" else "")
+                                for key in expected_questions)
                 legacy.apply(self.root, {})
-                self.assertEqual(self.ask_list(run), before)
+                self.assertEqual(self.ask_list(run), "\n".join(expected) + "\n")
                 self.assertNotIn("pending_decisions", common.read_json(run / "state.json"))
                 self.assertEqual((run / "answers.jsonl").read_text(), "".join(json.dumps(item) + "\n" for item in answers))
         self.idempotent(legacy)
 
-    def test_existing_card_asks_and_pending_id_collisions_match_current_cli(self):
+    def test_existing_card_asks_and_pending_id_collisions_preserve_expected_cli(self):
         self.put("dev-asks/state.json", {"tasks": {"T1": {"status": "parked"}},
                                        "pending_decisions": {"T1-choice": "旧问题", "collision": "旧内容"}})
         self.put("dev-asks/asks.json", {
             "explicit": {"kind": "decision", "title": "新问题", "card": "T1", "asked": 20},
             "pending:collision": {"kind": "decision", "title": "被旧内容覆盖", "asked": 30},
         })
-        before = self.ask_list(self.root / "dev-asks")
         legacy.apply(self.root, {})
-        self.assertEqual(self.ask_list(self.root / "dev-asks"), before)
+        self.assertEqual(self.ask_list(self.root / "dev-asks"),
+                         "OPEN=2\nASK explicit\tdecision\t新问题\tcard=T1\n"
+                         "ASK pending:collision\tquestion\tcollision\n")
         self.assertEqual(set(self.read("dev-asks/asks.json")), {"explicit", "pending:collision"})
 
     def test_resolve_pending_and_parked_card_keeps_answer_semantics(self):

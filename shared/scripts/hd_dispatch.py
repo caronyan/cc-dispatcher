@@ -116,11 +116,11 @@ under "Needs you"). An item: kind decision (pick one of 2-4 options: {key, label
 key and why) or question (facts or a preference only the person has; options, if any, are suggested answers);
 title, context (markdown), card, blocks (cards waiting on it). --add FILE adds or replaces items (a JSON
 object {id: item}, or one item with "id"), stamping asked. Besides asks.json, open items include each card
-parked for the person (id card:<card>) and the run's older state.json pending_decisions (id pending:<key>).
+parked for the person (id card:<card>).
 The person's answers from the panel are appended to <run>/answers.jsonl ({id, at, choice, label, text});
 wait returns as soon as one comes, and wait and collect print ANSWERS=<id>,... with each answer while its
-item is open. --resolve ID --decision TEXT closes an item: drops it from asks.json (pending:<key> from
-pending_decisions) and records state.json decisions[ID] = TEXT; a parked card is closed by its new status.
+item is open. --resolve ID --decision TEXT closes an item: drops it from asks.json and records state.json
+decisions[ID] = TEXT; a parked card is closed by its new status.
 --list prints the open items and their answers.
 
 --run is the skill's run directory (<repo>/.cc-dispatch/<kind>-<run>); each call keeps its state in
@@ -4516,21 +4516,15 @@ def topic_request_args(a):
 
 def run_topic(run: Path):
     """The Topic `run` is bound to, or None. topic.json holds the binding; state.json keeps a copy that a main
-    agent rewriting state.json can drop, and a dropped copy is put back from topic.json."""
+    agent rewriting state.json can drop; a dropped copy is looked up in topic.json."""
     repo = repo_of_run(run)
     if not canonical_topic_run(repo, run):
         return None
-    path = run / "state.json"
-    state = read_json(path, {})
+    state = read_json(run / "state.json", {})
     if state.get("topic"):
         return state["topic"]
     bound = topic_binding(repo, run)
-    if not bound:
-        return None
-    if path.exists():
-        state.update(topic=bound[0], task=bound[1])
-        write_json(path, state)
-    return bound[0]
+    return bound[0] if bound else None
 
 
 def canonical_topic_run(repo, run):
@@ -6404,7 +6398,7 @@ def cmd_topic_refined(a):
         if receipt and receipt["task_ids"] is not None and all(
                 item and item["status"] == "refined" and item["task_ids"] == receipt["task_ids"]
                 and item["updated_at"] == receipt["at"] for item in items):
-            if not_owner and receipt.get("target", "owner") == "owner":
+            if not_owner and receipt["target"] == "owner":
                 fail("only the topic owner can acknowledge this refinement", failure="NOT_OWNER", code=3)
             out(tasks=",".join(receipt["task_ids"]))
             if receipt.get("approvals"):
@@ -7345,8 +7339,7 @@ def check_ask(i: str, item) -> str | None:
 
 
 def open_items(run: Path) -> dict:
-    """id -> item: asks.json, cards parked for the person (card:<id>) and state.json pending_decisions
-    (pending:<key>), as the panel's pendingItems lists them."""
+    """id -> item: asks.json and cards parked for the person (card:<id>), as the panel's pendingItems lists them."""
     items = {k: v for k, v in read_json(run / "asks.json", {}).items() if isinstance(v, dict)}
     st = read_json(run / "state.json", {})
     tasks = st.get("tasks") if isinstance(st.get("tasks"), dict) else {}
@@ -7355,53 +7348,7 @@ def open_items(run: Path) -> dict:
     for k in parked:
         if k not in asked_cards:
             items[f"card:{k}"] = {"kind": "decision", "title": f"搁置的卡 {k}：继续还是不做", "card": k}
-    for k, v in pending_decisions(st).items():
-        text = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
-        card = legacy_card(k, parked)
-        if card and f"card:{card}" in items:  # the same matter as a parked card: one item
-            items[f"card:{card}"].setdefault("pending", []).append(k)
-            items[f"card:{card}"]["context"] = text
-        elif not card or card not in asked_cards:
-            items[f"pending:{k}"] = {"kind": "question", "title": k, "context": text}
     return items
-
-
-def pending_decisions(st: dict) -> dict:
-    """What waits on the person in state.json pending_decisions, as {key: text}. Older runs wrote a {key: text}
-    map; some agents write a list (texts, or objects with id/key and question/title/text) or one text instead.
-    The panel (model.js pendingMap, stats.js) reads it with the same keys."""
-    v = st.get("pending_decisions")
-    if isinstance(v, dict):
-        return v
-
-    def head(s: str) -> str:
-        return s.strip().split("\n")[0].strip()[:80]
-
-    if isinstance(v, str):
-        return {head(v): v} if head(v) else {}
-    out = {}
-    for i, x in enumerate(v if isinstance(v, list) else []):
-        if x is None or x == "":
-            continue
-        o = x if isinstance(x, dict) else None
-        words = next((o[k] for k in ("question", "title", "text", "decision") if o.get(k) is not None), None) if o else x
-        key = o.get("id") if o and o.get("id") is not None else (o.get("key") if o else None)
-        if isinstance(key, (str, int, float)) and not isinstance(key, bool):
-            key = str(key)
-        else:
-            key = (head(words) if isinstance(words, str) else "") or str(i + 1)
-        while key in out:
-            key += f"·{i + 1}"
-        out[key] = x if isinstance(x, str) else json.dumps(x, ensure_ascii=False)
-    return out
-
-
-def legacy_card(key: str, cards: list) -> str | None:
-    """The parked card a pending_decisions key is about: the card id itself or <card>-<what>, longest first."""
-    for c in sorted(cards, key=len, reverse=True):
-        if key == c or key.startswith(c + "-"):
-            return c
-    return None
 
 
 def answers(run: Path) -> list:
@@ -7494,14 +7441,6 @@ def ask_items(run: Path, a):
             write_json(path, asks)
         stp = run / "state.json"
         st = read_json(stp, {})
-        pend = pending_decisions(st)
-        if "pending_decisions" in st:  # kept as {key: text} from here on, so the key just resolved stays gone
-            st["pending_decisions"] = pend
-        if a.resolve.startswith("pending:"):
-            found = pend.pop(a.resolve[len("pending:"):], None) is not None or found
-        elif a.resolve.startswith("card:"):  # an older run's pending_decisions about the card go with it
-            for k in [k for k in pend if legacy_card(k, [a.resolve[len("card:"):]])]:
-                pend.pop(k)
         found = found or a.resolve.startswith("card:")
         if not isinstance(st.get("decisions"), dict):
             st["decisions"] = {}

@@ -999,7 +999,7 @@ class Takeover(unittest.TestCase):
 
 
 class Asks(unittest.TestCase):
-    """What waits on the person: asks.json items, parked cards and older pending_decisions; answers from the panel."""
+    """What waits on the person: asks.json items and parked cards; answers from the panel."""
 
     def item(self, w, body):
         f = w.root / "ask.json"
@@ -1011,8 +1011,11 @@ class Asks(unittest.TestCase):
         w.dispatch()
         (w.run_dir / "state.json").write_text(json.dumps({"tasks": {
             "b": {"status": "parked", "parked_why": "user", "note": "3 轮没过"},
-            "c": {"status": "parked", "note": "superseded by b"}},
-            "pending_decisions": {"b-redaction": "要不要扩大脱敏范围", "db": "用哪个 PG 版本"}}))
+            "c": {"status": "parked", "note": "superseded by b"}}}))
+        (w.run_dir / "asks.json").write_text(json.dumps({
+            "card:b": {"kind": "decision", "title": "搁置的卡 b：继续还是不做", "card": "b",
+                       "pending": ["b-redaction"], "context": "要不要扩大脱敏范围"},
+            "pending:db": {"kind": "question", "title": "db", "context": "用哪个 PG 版本"}}))
         bad = self.item(w, {"x": {"kind": "decision", "title": "t", "options": [{"key": "A", "label": "a"}]}})
         self.assertNotEqual(bad.returncode, 0)
         self.assertIn("at least 2 options", bad.stdout)
@@ -1021,7 +1024,7 @@ class Asks(unittest.TestCase):
         self.assertEqual(w.kv(r)["ASKED"], "api-shape")
         listed = w.hd("ask", "--run", str(w.run_dir), "--list").stdout
         self.assertEqual(w.kv(w.hd("ask", "--run", str(w.run_dir), "--list"))["OPEN"], "3")
-        self.assertIn("ASK card:b\tdecision", listed)       # b-redaction is folded into card b
+        self.assertIn("ASK card:b\tdecision", listed)
         self.assertIn("ASK pending:db\tquestion", listed)
         self.assertNotIn("card:c", listed)                   # superseded: nothing to decide
         with open(w.run_dir / "answers.jsonl", "a") as f:
@@ -1041,23 +1044,8 @@ class Asks(unittest.TestCase):
         w.hd("ask", "--run", str(w.run_dir), "--resolve", "card:b", "--decision", "不做了")
         st = json.loads((w.run_dir / "state.json").read_text())
         self.assertEqual(st["decisions"], {"api-shape": "410（用户选定）", "card:b": "不做了"})
-        self.assertEqual(st["pending_decisions"], {"db": "用哪个 PG 版本"})
-
-    def test_list_shaped_pending_decisions_are_listed_and_resolved(self):
-        """A main agent (e.g. Codex) that wrote pending_decisions as a list: ask --list shows each one under the
-        key the panel uses, and --resolve closes it."""
-        w = Env()
-        w.dispatch()
-        (w.run_dir / "state.json").write_text(json.dumps({"pending_decisions": [
-            "用 A 还是 B？\nA 快，B 稳", {"id": "keep", "question": "保留旧接口吗"}]}))
-        listed = w.hd("ask", "--run", str(w.run_dir), "--list").stdout
-        self.assertIn("ASK pending:用 A 还是 B？\tquestion", listed)
-        self.assertIn("ASK pending:keep\tquestion", listed)
-        kv = w.kv(w.hd("ask", "--run", str(w.run_dir), "--resolve", "pending:keep", "--decision", "保留"))
-        self.assertEqual(kv["FOUND"], "yes")
-        st = json.loads((w.run_dir / "state.json").read_text())
-        self.assertEqual(st["pending_decisions"], {"用 A 还是 B？": "用 A 还是 B？\nA 快，B 稳"})
-        self.assertEqual(w.kv(w.hd("ask", "--run", str(w.run_dir), "--list"))["OPEN"], "1")
+        self.assertEqual(json.loads((w.run_dir / "asks.json").read_text()), {
+            "pending:db": {"kind": "question", "title": "db", "context": "用哪个 PG 版本"}})
 
     def test_wait_returns_when_the_person_answers(self):
         w = Env()

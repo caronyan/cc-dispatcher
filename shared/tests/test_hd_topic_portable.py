@@ -265,7 +265,7 @@ class TopicPortable(unittest.TestCase):
         topic = self.import_file()
         self.assertEqual(self.load(topic)["tasks"]["k1"]["detail"], detail)
 
-    def test_export_keeps_only_unanswered_asks_and_projects_legacy_pending_items(self):
+    def test_export_keeps_only_unanswered_asks_and_projects_migrated_pending_items(self):
         self.task(run=self.w.run_dir.name, started_at=1)
         self.hd.write_json(self.w.run_dir / "asks.json", {
             "pick": {"kind": "decision", "title": "选哪个", "context": "需要一个决定", "asked": 10,
@@ -273,12 +273,12 @@ class TopicPortable(unittest.TestCase):
                                  {"key": "b", "label": "方案 B"}],
                      "recommend": "a", "why": "已验证", "blocks": ["private-card"], "session": "hidden"},
             "answered": {"kind": "question", "title": "已经回答", "asked": 10},
-            "reasked": {"kind": "question", "title": "再次提问", "asked": 30}})
+            "reasked": {"kind": "question", "title": "再次提问", "asked": 30},
+            "pending:兼容问题": {"kind": "question", "title": "兼容问题", "context": "还未决定"}})
         (self.w.run_dir / "answers.jsonl").write_text(
             json.dumps({"id": "answered", "at": 20, "text": "已答"}) + "\n" +
             json.dumps({"id": "reasked", "at": 20, "text": "旧答案"}) + "\n")
         self.hd.write_json(self.w.run_dir / "state.json", {
-            "pending_decisions": {"兼容问题": "还未决定"},
             "tasks": {"parked": {"status": "parked", "parked_why": "user"}}})
         self.export()
         asks = {item["id"]: item for item in self.payload()["asks"]}

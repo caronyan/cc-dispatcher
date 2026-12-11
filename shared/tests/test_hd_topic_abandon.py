@@ -282,10 +282,11 @@ class TopicAbandon(unittest.TestCase):
 
     def test_abandoned_tasks_do_not_block_archive_on_their_unanswered_items(self):
         self.bind()
-        self.hd.write_json(self.w.run_dir / "asks.json", {"choice": {"title": "Choose", "asked": 10}})
+        self.hd.write_json(self.w.run_dir / "asks.json", {
+            "choice": {"title": "Choose", "asked": 10},
+            "pending:other": {"kind": "question", "title": "other", "context": "Choose"}})
         state = self.hd.read_json(self.w.run_dir / "state.json", {})
-        state.update(tasks={"card": {"status": "parked", "note": "user"}},
-                     pending_decisions={"other": "Choose"})
+        state.update(tasks={"card": {"status": "parked", "parked_why": "user"}})
         self.hd.write_json(self.w.run_dir / "state.json", state)
         self.abandon()
         self.assertEqual(self.command("archive", "--topic", self.topic)["ARCHIVED"], self.topic)

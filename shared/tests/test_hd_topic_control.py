@@ -663,15 +663,16 @@ class TopicControl(unittest.TestCase):
         self.assertIsNone(self.data()["archived"])
         self.assertTrue(all(not (run / "archived").exists() for run in runs))
 
-    def test_archive_requires_current_answers_including_parked_cards_and_legacy_pending(self):
+    def test_archive_requires_current_answers_including_parked_cards_and_migrated_pending(self):
         task = self.task()
         run = self.start(task)
         self.set_task(task, finished_at=1)
         state = self.hd.read_json(run / "state.json", {})
-        state.update(tasks={"card": {"status": "parked", "note": "user"}},
-                     pending_decisions={"other": "Choose"})
+        state.update(tasks={"card": {"status": "parked", "parked_why": "user"}})
         self.hd.write_json(run / "state.json", state)
-        self.hd.write_json(run / "asks.json", {"ask": {"title": "Question", "asked": 10}})
+        self.hd.write_json(run / "asks.json", {
+            "ask": {"title": "Question", "asked": 10},
+            "pending:other": {"kind": "question", "title": "other", "context": "Choose"}})
         (run / "answers.jsonl").write_text('{"id": "ask", "at": 9}\n')
         result = self.w.hd("topic", "archive", "--repo", str(self.w.repo), "--topic", self.topic)
         self.assertEqual(result.returncode, 3)

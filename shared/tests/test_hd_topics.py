@@ -311,6 +311,24 @@ class Topics(unittest.TestCase):
         task = self.data(result["TOPIC"])["tasks"][result["TASK"]]
         self.assertEqual((task["title"], task["kind"]), (self.w.run_dir.name, "dev"))
 
+    def test_run_topic_reads_binding_without_writing_state(self):
+        topic = self.start()["TOPIC"]
+        state = self.w.run_dir / "state.json"
+        hd = module()
+        for contents in (state.read_bytes(), b'{ "phase": "implement", "tasks": {} }\n', None):
+            with self.subTest(state=contents):
+                if contents is None:
+                    state.unlink()
+                else:
+                    state.write_bytes(contents)
+                with mock.patch.object(hd, "write_json") as write:
+                    self.assertEqual(hd.run_topic(self.w.run_dir), topic)
+                write.assert_not_called()
+                if contents is None:
+                    self.assertFalse(state.exists())
+                else:
+                    self.assertEqual(state.read_bytes(), contents)
+
     def test_start_without_herdr_recovers_authoritative_binding_despite_stale_state(self):
         result = self.command("start", "--run", self.w.run_dir, HC_TERMINAL_ID="")
         topic, task = result["TOPIC"], result["TASK"]

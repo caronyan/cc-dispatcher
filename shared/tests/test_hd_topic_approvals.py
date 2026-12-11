@@ -545,19 +545,6 @@ class TopicApprovals(unittest.TestCase):
             self.assertEqual(self.invoke("refined", "--topic", self.target, "--ack", rid,
                                          "--drafts", "[]oops", terminal=terminal)[0], original)
 
-    def test_legacy_refinement_receipts_default_to_owner_on_retry(self):
-        rid, original = self.completed_refinement()
-        path = self.hd.topic_dir(self.w.repo, self.target) / "refinements.json"
-        journal = self.hd.read_json(path, {})
-        journal[rid].pop("target", None)
-        self.hd.write_json(path, journal)
-        result, _ = self.invoke("refined", "--topic", self.target, "--ack", rid,
-                                "--drafts", "[]", terminal="t4", code=3)
-        self.assertEqual(result["FAILURE"], "NOT_OWNER")
-        for terminal in ("t2", ""):
-            self.assertEqual(self.invoke("refined", "--topic", self.target, "--ack", rid,
-                                         "--drafts", "[]", terminal=terminal)[0], original)
-
     def test_new_tab_refinement_receipts_preserve_unrestricted_retries(self):
         rid, original = self.completed_refinement()
         path = self.hd.topic_dir(self.w.repo, self.target) / "refinements.json"
