@@ -4,7 +4,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, TextareaState, Textarea, InputState, Input, ScrollHandle, Popover } from "gpui-base";
 import { exec, hc, run, spaces, agents, terminals, panes, focused, theme, settings, layout, openOverlay, closeOverlay, readTextFile, knownAgents, checking, notify, props as blockProps } from "herdr";
-import { statsKey, callTags, callStage, groupCalls, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, runSpace, repoSpaces, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, mainLive, taskHandoff, canTakeOverTask, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicRepo, topicKey, findTopic, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, parsePurgePlan, parseTidyPlan, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, completionNotice, decisionCount, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice, mainKey, ownerPresence, topicExportName } from "./model.js";
+import { statsKey, callTags, callStage, groupCalls, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, runSpace, repoSpaces, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, mainLive, taskHandoff, canTakeOverTask, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicRepo, topicKey, findTopic, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, parsePurgePlan, parseTidyPlan, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, completionNotice, decisionCount, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice, mainKey, ownerPresence, previousOwner, topicExportName } from "./model.js";
 import { findRepo, knownRoots, loadPurgeRequest, loadRuns, loadReport, loadTasks, loadDiff, loadEvents, loadStopReport, loadHandoff, loadHandoffPrompt, controlRun, handOver, earlierReports, loadStats, loadBg, loadOutput, loadLive, loadQuota, archiveRun, saveAnswer, topicCmd, loadSummary, loadDecisions, loadOwnerDraft } from "./loader.js";
 import { assignTasks, bgView, bgSummary, liveMarkdown, BG_MORE } from "./bg.js";
 import { topicTotals, callSpend, fmtTok, fmtDur } from "./stats.js";
@@ -1379,29 +1379,75 @@ export default class Dispatch extends View {
     const presence = ownerPresence(topic.owner, agents()), words = { idle: "空闲", busy: "忙", online: "在线", absent: "不在" };
     const owner = (agents() ?? []).find((agent) => agent.address === topic.owner?.terminal);
     const name = owner?.program?.name ?? (topic.owner?.agent ? agentLabel(mainKey(topic.owner.agent)) : "未设置");
-    const label = presence === "absent" ? "负责人：不在" : `${name} · ${words[presence]}`;
-    const tooltip = `${presence === "absent" ? label : `负责人：${label}`}。负责人接收留言和待细化请求`;
+    const present = presence !== "absent", key = topicKey(topic);
+    const label = present ? `${name} · ${words[presence]}` : "负责人";
+    const tooltip = `${present ? `负责人：${label}` : "负责人：不在"}。负责人接收留言和待细化请求`;
     const enabled = !topic.archived && !topic.deleting && !topic.runs.some((r) => r.control?.state === "stopping");
     const color = presence === "idle" ? t.done : presence === "busy" ? t.working : t.muted;
-    return h_flex().id(`owner-${topicKey(topic)}`).h(22).px(4).gap(4).flex_none().items_center().rounded(6).tooltip(tooltip)
-      .on_mouse_down("left", stop)
-      .when(presence !== "absent", (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => {
-        cx.stop_propagation(); goTo(topic.owner.terminal);
-      }))
-      .child(div().flex_none().opacity(presence === "absent" ? 0.5 : 1)
+    const previous = previousOwner(topic);
+    const previousOpen = Boolean(previous && previous !== topic.owner && previous.terminal
+      && (agents() ?? []).some((agent) => agent.address === previous.terminal));
+    const why = !enabled ? "Topic 已归档、删除中或正在终止" : null;
+    const trigger = h_flex().id(`owner-${key}`).h(22).px(4).gap(4).flex_none().items_center().rounded(6).tooltip(tooltip)
+      .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => cx?.stop_propagation())
+      .child(div().flex_none().opacity(present ? 1 : 0.5)
         .child(topic.owner?.agent ? this.renderExecutor(t, mainKey(topic.owner.agent)) : icon("handover", 13, t.muted)))
       .child(div().size(6).flex_none().rounded_full()
-        .when(presence === "absent", (el) => el.border(1).border_color(color))
-        .when(presence !== "absent", (el) => el.bg(color)))
-      .when(presence !== "absent" || !enabled, (el) => el.child(div().text_size(S().label).text_color(color).child(label)))
-      .when(presence === "absent" && enabled, (el) => el.child(action(`summon-owner-${topicKey(topic)}`, "唤起负责人", "send", t,
-        (_e, cx) => { cx.stop_propagation(); this.summonOwner(cx, topic); }, { color: t.accent })))
-      .when(enabled, (el) => el.child(action(`change-owner-${topicKey(topic)}`, "换负责人", "handover", t,
-        (_e, cx) => { cx.stop_propagation(); this.openOwnerTakeover(topic); }, { iconOnly: true })))
+        .when(!present, (el) => el.border(1).border_color(color))
+        .when(present, (el) => el.bg(color)))
+      .child(div().text_size(S().label).text_color(color).child(label))
+      .child(icon("chevron-down", 10, t.muted));
+    const menu = this.agentMenu(t, `owner-menu-${key}`, trigger, [
+      { id: `jump-owner-${key}`, text: "跳到负责人对话", icon: "terminal", enabled: present,
+        why: "现在没有负责人", run: () => goTo(topic.owner.terminal) },
+      { id: `summon-owner-${key}`, text: "唤起新负责人", icon: "send", enabled: !present && enabled,
+        why: why ?? "负责人还在", run: (cx) => this.summonOwner(cx, topic) },
+      { id: `reopen-owner-${key}`, text: "唤回原负责人", icon: "history", enabled: !present && enabled && Boolean(previous) && !previousOpen,
+        why: why ?? (present ? "负责人还在" : !previous ? "没有记下原负责人的 session" : "原负责人的 session 还开在别的终端里"),
+        run: (cx) => this.reopenSession(cx, topic) },
+      { id: `change-owner-${key}`, text: "交接给新负责人", icon: "handover", enabled: present && enabled,
+        why: why ?? "现在没有负责人，直接唤起新负责人", run: () => this.openOwnerTakeover(topic) },
+    ]);
+    return h_flex().flex_none().gap(4).items_center().child(menu)
       .when(Boolean(topic.release), (el) => el
-        .child(div().id(`owner-release-${topicKey(topic)}`).flex_none().text_size(S().label).text_color(t.accent)
+        .child(div().id(`owner-release-${key}`).flex_none().text_size(S().label).text_color(t.accent)
           .tooltip(`来源：${topic.release.via === "agent" ? "原 agent" : "面板"} · ${topic.release.at != null ? new Date(Number(topic.release.at) * 1000).toLocaleString() : "时间未知"}`)
           .child("已同意交出")));
+  }
+
+  // A dropdown of agent actions; entries that do not apply right now stay listed, greyed, with the reason.
+  agentMenu(t, id, trigger, entries) {
+    const close = (cx) => { this.agentMenuOpen = null; cx?.notify(); };
+    const menu = v_flex().id(`${id}-list`).w(190).p(4).gap(1).bg(t.background).border_1().border_color(t.border).rounded(8).shadow_lg()
+      .children(entries.map((e) => h_flex().id(e.id).h(30).px(8).gap(8).flex_none().items_center().rounded(6)
+        .text_size(S().body).text_color(e.enabled ? t.foreground : t.muted).opacity(e.enabled ? 1 : 0.55)
+        .when(e.enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => { cx?.stop_propagation(); close(cx); e.run(cx); }))
+        .when(!e.enabled && Boolean(e.why), (el) => el.tooltip(e.why))
+        .child(icon(e.icon, 13, t.muted)).child(e.text)));
+    return Popover.new(`${id}-popover`).anchor("top_right")
+      .open(this.agentMenuOpen === id).on_open_change((open, cx) => { this.agentMenuOpen = open ? id : null; cx.notify(); })
+      .trigger(trigger).content(menu);
+  }
+
+  // Reopens the Topic owner's (or a Task main agent's) own session in a new tab; it takes its work back itself.
+  reopenSession(cx, topic, task = null) {
+    const key = `${topicKey(topic)}:${task?.id ?? "owner"}`, busy = this.reopening ??= new Set();
+    if (busy.has(key)) return;
+    const p = this.communicationProps(topic);
+    if (!this.requireSource(cx, p)) return;
+    busy.add(key); this.error = null; cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const res = await topicCmd(io(p.on), p.hd, ["topic", "reopen", "--repo", sourceRepo(p), "--topic", topic.id,
+          ...(task ? ["--task", task.id] : [])]);
+        if (!res.ok) throw new Error(commandError(res.out));
+        const argv = parseJSON(outputValue(res.out, "ARGV")), message = parseJSON(outputValue(res.out, "MESSAGE"));
+        if (!Array.isArray(argv) || !argv.length || typeof message !== "string") throw new Error("读不到续上 session 的命令。");
+        await run("tab.new", { space: p.space, folder: outputValue(res.out, "CWD") || sourceRepo(p), argv, task: message });
+      } catch (e) { this.error = String(e?.message ?? e); }
+      finally { busy.delete(key); cx.notify(); }
+    });
   }
 
   summonOwner(cx, topic) {
@@ -1457,7 +1503,7 @@ export default class Dispatch extends View {
       .border_t(1).border_color(t.border).bg(t.surface)
       .child(icon("handover", 11, t.accent))
       .child(div().flex_1().min_w(0).truncate().tooltip(text).text_size(S().label).text_color(t.accent).child(text))
-      .child(action(`summon-waiting-${topicKey(topic)}`, "唤起负责人", "send", t,
+      .child(action(`summon-waiting-${topicKey(topic)}`, "唤起新负责人", "send", t,
         (_e, cx) => this.summonOwner(cx, topic), { color: t.accent }));
   }
 
@@ -1470,6 +1516,24 @@ export default class Dispatch extends View {
       .child(div().opacity(0.5).child(glyph(h.from)))
       .child(div().text_size(S().label).text_color(t.muted).child("→"))
       .child(glyph(h.to));
+  }
+
+  renderTaskAgentMenu(t, topic, task, key, group) {
+    const r = task.run ?? { dir: task.runDir }, address = r.control?.owner || r.owner || r.parent;
+    const live = Boolean(this.mainAgentOf(r));
+    const closed = topic.archived || topic.deleting;
+    const trigger = h_flex().id(`task-agent-${key}`).size(22).flex_none().justify_center().items_center().rounded(6)
+      .tooltip("Task 的主 agent").cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => cx?.stop_propagation())
+      .child(icon("bot", 13, t.muted));
+    return this.agentMenu(t, `task-menu-${key}`, trigger, [
+      { id: `jump-task-${key}`, text: "跳到 Task 对话", icon: "terminal", enabled: live,
+        why: "主 agent 的对话已经关了", run: () => goTo(address) },
+      { id: `reopen-task-${key}`, text: "唤回原 session", icon: "history", enabled: !live && !closed && Boolean(task.session),
+        why: live ? "主 agent 还在" : closed ? "Topic 已归档或删除中" : "没有记下这个 Task 的 session",
+        run: (cx) => this.reopenSession(cx, topic, task) },
+      { id: `takeover-${key}`, text: "交接给新的 agent", icon: "handover", enabled: canTakeOverTask(task, topic),
+        why: "这个 Task 现在不能交接", run: () => this.openTaskTakeover(topic, task, group === "done") },
+    ]);
   }
 
   renderTask(t, topic, task, assigned = {}) {
@@ -1509,10 +1573,7 @@ export default class Dispatch extends View {
       .when(canTidy, (el) => el.child(action(`tidy-${key}`, "整理", "archive", t, (_e, cx) => {
         cx?.stop_propagation(); this.openTidy(topic, task);
       })))
-      .when(!pending && canTakeOverTask(task, topic), (el) => el
-        .child(h_flex().id(`takeover-${key}`).size(22).flex_none().justify_center().items_center().rounded(6)
-          .tooltip("交接给新的 agent").cursor_pointer().hover((s) => s.bg(t.hover)).on_mouse_down("left", stop)
-          .on_click((_e, cx) => { cx?.stop_propagation(); this.openTaskTakeover(topic, task, group === "done"); }).child(icon("handover", 13, t.muted))))
+      .when(!pending && Boolean(task.runDir || r), (el) => el.child(this.renderTaskAgentMenu(t, topic, task, key, group)))
       .children(pending ? [this.pendingChip(t, `pending-${key}`, pending)] : task.abandonedAt == null ? this.controlButtons(t, r, topic, task) : []));
     for (const { dep, text } of warnings) {
       box.child(note(t, text, ["abandoned", "missing"].includes(dep.state) ? t.ansi3 : t.muted)
@@ -3417,7 +3478,7 @@ export default class Dispatch extends View {
       ?? installed.find((program) => mainKey(program.key) !== mainKey(topic.owner?.agent)) ?? installed[0] ?? null;
     const canPrepare = presence === "idle" && !this.notesReason;
     const waiting = this.notesWaiting, busy = this.sending || waiting || this.ownerInputChecking || this.ownerStale;
-    return dialogFrame(t, "owner-takeover", "换负责人", [
+    return dialogFrame(t, "owner-takeover", "交接给新负责人", [
       v_flex().id("owner-fields").flex_1().min_h(0).overflow_y_scrollbar().gap(12)
         .child(note(t, `${name}${presence === "absent" ? "已经不在了" : presence === "busy" ? "正在忙" : presence === "idle" ? "当前空闲" : "当前在线"}。新的负责人会先读 Topic 和运行记录，复述进度、接手范围和下一步，确认后再继续。`, t.foreground))
         .when(presence !== "absent", (el) => el

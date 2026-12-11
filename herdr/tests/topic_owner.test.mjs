@@ -204,13 +204,15 @@ test("absent owner badge and waiting row expose summon and keep the change-owner
   const badge = byId(root, `owner-${model.topicKey(topic)}`);
   assert.equal(badge.attrs.flex_none, true);
   assert.ok(elements(badge).some((element) => element.attrs.asset === programs[0].icon), "程序别名仍能找到图标");
-  assert.match(texts(badge).join(""), /唤起负责人/);
-  assert.doesNotMatch(texts(badge).join(""), /负责人：不在|换负责人/);
-  assert.equal(byId(badge, `change-owner-${model.topicKey(topic)}`).attrs.tooltip, "换负责人");
   assert.match(badge.attrs.tooltip, /负责人：不在/);
-  await h.click(byId(badge, `change-owner-${model.topicKey(topic)}`));
-  assert.equal(h.overlays.at(-1).props.role, "owner-takeover");
-  assert.equal(h.overlays.at(-1).props.topic.presence, "absent");
+  const menu = byId(root, `owner-menu-${model.topicKey(topic)}-list`);
+  assert.deepEqual(texts(menu), ["跳到负责人对话", "唤起新负责人", "唤回原负责人", "交接给新负责人"]);
+  const k = model.topicKey(topic);
+  // Without an owner: summon is offered; jump and handover are greyed with the reason.
+  assert.equal(typeof byId(menu, `summon-owner-${k}`).attrs.on_click, "function");
+  for (const id of [`jump-owner-${k}`, `change-owner-${k}`, `reopen-owner-${k}`]) assert.equal(byId(menu, id).attrs.on_click, undefined);
+  assert.equal(byId(menu, `reopen-owner-${k}`).attrs.tooltip, "没有记下原负责人的 session");
+  assert.equal(byId(menu, `change-owner-${k}`).attrs.tooltip, "现在没有负责人，直接唤起新负责人");
   h.setTerms([term()]);
   assert.equal(panel.renderOwnerWaiting(colors, topic), null);
   h.setTerms([]);
@@ -228,7 +230,7 @@ test("owner badges use theme colors for each state and hollow dots only for abse
       [[term("unknown")], "在线", palette.muted], [[], "不在", palette.muted],
     ]) {
       h.setTerms(terms);
-      const badge = panel.renderOwner(palette, topic), dot = elements(badge).find((element) => element.attrs.size === 6);
+      const badge = byId(panel.renderOwner(palette, topic), `owner-${model.topicKey(topic)}`), dot = elements(badge).find((element) => element.attrs.size === 6);
       assert.match(badge.attrs.tooltip, new RegExp(`${word}。`));
       assert.equal(word === "不在" ? dot.attrs.border_color : dot.attrs.bg, color);
       assert.equal(Boolean(dot.attrs.border), word === "不在");
@@ -818,10 +820,13 @@ test("a live owner shows its program and activity and focuses its pane", async (
   h.setTerms([term("working")]); h.setPanes([{ terminal: "t1", pane: "owner-pane" }]);
   const root = panel.renderOwner(colors, topic);
   assert.match(texts(root).join(""), /Claude Code · 忙/);
-  assert.equal(byId(root, `summon-owner-${model.topicKey(topic)}`), undefined);
-  await h.click(root);
+  const k = model.topicKey(topic);
+  assert.equal(byId(root, `summon-owner-${k}`).attrs.on_click, undefined);
+  assert.equal(byId(root, `summon-owner-${k}`).attrs.tooltip, "负责人还在");
+  assert.equal(byId(root, `reopen-owner-${k}`).attrs.on_click, undefined);
+  await h.click(byId(root, `jump-owner-${k}`));
   assert.deepEqual(h.actions[0], { name: "pane.focus", args: { pane: "owner-pane" } });
-  await h.click(byId(root, `change-owner-${model.topicKey(topic)}`));
+  await h.click(byId(root, `change-owner-${k}`));
   assert.equal(h.overlays[0].props.role, "owner-takeover");
 });
 
@@ -926,4 +931,45 @@ test("Topic summaries read decisions on their source machine and display them ab
   const timeline = all.filter((element) => element.attrs.id === "timeline").at(-1);
   assert.ok(timeline);
   assert.ok(all.indexOf(byId(expanded, "topic-decisions")) < all.indexOf(timeline));
+});
+
+test("an absent owner with a recorded session reopens it in a new tab; an open one is not reopened", async () => {
+  const h = harness(), panel = h.panel();
+  const gone = { agent: "claude", terminal: "t9", session: "s-old", space: "space-a" };
+  const topic = { ...topicOf({}, { owner: gone }), repo: "/r", dir: "/r/.cc-dispatch/topics/A" };
+  h.setReply((args) => ({ ok: true, out: `WHO=owner\nAGENT=claude\nCWD=/r/sub\nARGV=["claude", "--resume", "s-old"]\nMESSAGE="接回 Topic"` }));
+  await h.click(byId(panel.renderOwner(colors, topic), `reopen-owner-${model.topicKey(topic)}`));
+  await h.drain();
+  assert.equal(panel.error, null);
+  assert.deepEqual(h.calls.at(-1).args, ["topic", "reopen", "--repo", "/r", "--topic", "A"]);
+  assert.deepEqual(h.actions, [{ name: "tab.new", args: { space: "space-a", folder: "/r/sub", argv: ["claude", "--resume", "s-old"], task: "接回 Topic" } }]);
+  // The earlier owner's session still open in another terminal: not reopened.
+  const moved = { ...topicOf({}, { owner: { agent: null, terminal: null, session: null },
+    owner_changes: [{ from: { agent: "claude", terminal: "t1", session: "s-old" }, to: {}, at: 1 }] }), repo: "/r" };
+  h.setTerms([term()]);
+  const item = byId(panel.renderOwner(colors, moved), `reopen-owner-${model.topicKey(moved)}`);
+  assert.equal(item.attrs.on_click, undefined);
+  assert.equal(item.attrs.tooltip, "原负责人的 session 还开在别的终端里");
+  h.setTerms([]);
+  assert.equal(typeof byId(panel.renderOwner(colors, moved), `reopen-owner-${model.topicKey(moved)}`).attrs.on_click, "function");
+});
+
+test("a Task's agent menu jumps to a live main agent, else reopens its recorded session", async () => {
+  const h = harness(), panel = h.panel(), topic = { ...topicOf(), repo: "/r" };
+  const task = { id: "k1", runDir: "/r/.cc-dispatch/dev-x", run: { dir: "/r/.cc-dispatch/dev-x", parent: "t1", calls: [] }, session: "s-task" };
+  h.setTerms([term()]); h.setPanes([{ terminal: "t1", pane: "task-pane" }]);
+  let menu = panel.renderTaskAgentMenu(colors, topic, task, "A:k1", "active");
+  assert.equal(byId(menu, "reopen-task-A:k1").attrs.tooltip, "主 agent 还在");
+  await h.click(byId(menu, "jump-task-A:k1"));
+  assert.deepEqual(h.actions[0], { name: "pane.focus", args: { pane: "task-pane" } });
+  h.setTerms([]);
+  menu = panel.renderTaskAgentMenu(colors, topic, task, "A:k1", "active");
+  assert.equal(byId(menu, "jump-task-A:k1").attrs.on_click, undefined);
+  h.setReply(() => ({ ok: true, out: `ARGV=["codex", "resume", "s-task"]\nCWD=/r\nMESSAGE="接回运行"` }));
+  await h.click(byId(menu, "reopen-task-A:k1"));
+  await h.drain();
+  assert.deepEqual(h.calls.at(-1).args, ["topic", "reopen", "--repo", "/r", "--topic", "A", "--task", "k1"]);
+  assert.deepEqual(h.actions.at(-1), { name: "tab.new", args: { space: "space-a", folder: "/r", argv: ["codex", "resume", "s-task"], task: "接回运行" } });
+  const unknown = panel.renderTaskAgentMenu(colors, topic, { ...task, session: null }, "A:k1", "active");
+  assert.equal(byId(unknown, "reopen-task-A:k1").attrs.tooltip, "没有记下这个 Task 的 session");
 });

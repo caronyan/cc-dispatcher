@@ -64,11 +64,17 @@ dev 运行由脚本强制限制：每卡初始可返工 3 次，
 
 下文命令里的 `$HD` 是 `shared/scripts/hd_dispatch.py` 的绝对路径，`$RD` 是运行目录。
 
-Topic 默认没有负责人。负责人条在无人协调时显示“负责人：不在”和“唤起负责人”；
-在场时显示程序名与忙闲，点击切到它的标签页，另有“换负责人”。状态核对记录的确切终端
+Topic 默认没有负责人。负责人徽章在无人协调时显示空心小点和“负责人”，在场时显示程序名与忙闲。
+点开徽章是负责人菜单：“跳到负责人对话”“唤起新负责人”“唤回原负责人”“交接给新负责人”，
+按有没有负责人启用——有负责人时可跳转、交接；没有时可唤起新负责人，或在原负责人的 session
+有记录、那个终端已经关掉时唤回原负责人。不可用的项置灰并说明原因。状态核对记录的确切终端
 和程序，退回 shell 或换了程序也算不在。
 
-“唤起负责人”在 Topic 所在空间、仓库里打开新标签页，加载 cc-herdr-dispatch-topic，
+“唤回原负责人”和 Task 菜单的“唤回原 session”运行 `topic reopen`，按返回的 `ARGV`（取自各程序的
+resume 命令）、`CWD`、`MESSAGE` 在新标签页续上原来的 session；续上的负责人先 `topic takeover`
+接回 Topic，续上的 Task 主 agent 先 `takeover --run` 接回未完成的运行。误关了对话时用它。
+
+“唤起新负责人”在 Topic 所在空间、仓库里打开新标签页，加载 cc-herdr-dispatch-topic，
 首条消息为 `/cc-herdr-dispatch-topic --topic <id> --repo <repo>`；其他程序收到同义文字。
 负责人先运行 `topic takeover`，读取 `READ=` 文件，按“未处理通知 → 待决 → 待细化 → 建议下一步”
 复述工作区状态。负责人协调草稿、派发、跨 Topic 留言与决定，不做 Task、不派 helper、不改代码。
@@ -82,12 +88,13 @@ Task 开工不接手 Topic。Task 主 agent 收尾把结论和产物写回摘要
 决定记录从 Topic 的 `decisions.md` 读取；`topic decide` 只追加，来源为负责人、用户或 Task。
 负责人离开前补齐决定，关标签页即可；各 Task 继续执行，需要讨论时可再次唤起负责人。
 
-“换负责人”只交接 Topic。确认后面板以用户身份运行 `python3 $HD release --topic <id>`，
+“交接给新负责人”只交接 Topic。确认后面板以用户身份运行 `python3 $HD release --topic <id>`，
 从 `PROMPT=` 文件复制提示或打开新标签页；各 Task 和运行保持原控制者。原负责人空闲时可先请它
 整理讨论，也可直接交接，不依赖它响应。新负责人加载 cc-herdr-dispatch-topic，用
 `python3 $HD takeover --batch <批次目录>` 接手，读取说明、摘要和决定记录；暂停的 Topic 保持暂停。
 
-Task 行的“交接”只交出该运行及其 Task，不换 Topic 负责人。确认后面板用
+Task 行的机器人图标是 Task 菜单：主 agent 还在时“跳到 Task 对话”，对话关了且记有 session 时
+“唤回原 session”，以及“交接给新的 agent”。交接只交出该运行及其 Task，不换 Topic 负责人。确认后面板用
 `python3 $HD release --run $RD`，从 `PROMPT=` 取批次提示，新主 agent 用 `takeover --batch` 接手。
 运行 handoff 行的“复制提示”优先读 `control.batch` 的 `prompt.md`，否则读 `control.prompt`。
 接手者读运行状态、回报、worktree 和 git 现状，复述进度、待决与实际范围，经用户确认后继续。

@@ -100,6 +100,45 @@ class TopicOwner(unittest.TestCase):
         flags = ["--request", request] if request else []
         return self.command("start", "--run", run, "--topic", self.topic, "--task", tid, *flags, **env)
 
+    def reopen(self, *args, code=0):
+        return self.command("reopen", "--topic", self.topic, *args, code=code) if code == 0 else \
+            dict(line.split("=", 1) for line in self.invoke("topic", "reopen", "--repo", self.w.repo, "--topic",
+                                                            self.topic, *args, code=code).splitlines() if "=" in line)
+
+    def test_reopen_owner_resumes_the_recorded_session_only_while_nobody_holds_it(self):
+        before = self.data()
+        self.assertEqual(self.reopen(code=3)["FAILURE"], "OWNER_PRESENT")
+        self.alter(owner={"terminal": "t9", "agent": "claude", "session": "s-own", "space": None, "cwd": "/w/sub"})
+        result = self.reopen()
+        self.assertEqual((result["WHO"], result["CWD"]), ("owner", "/w/sub"))
+        self.assertEqual(json.loads(result["ARGV"]), ["claude", "--resume", "s-own"])
+        self.assertIn(f"topic takeover --topic {self.topic}", json.loads(result["MESSAGE"]))
+        # An emptied owner falls back to the latest earlier owner with a session, unless that one is still open.
+        self.alter(owner=dict(self.hd.EMPTY_OWNER), owner_changes=[
+            {"from": {"agent": "claude", "terminal": "t8", "session": "s-first"}, "to": {}, "at": 1},
+            {"from": {"agent": "codex", "terminal": "t2", "session": "s-codex"}, "to": {}, "at": 2}])
+        self.assertEqual(self.reopen(code=3)["FAILURE"], "SESSION_OPEN")
+        self.alter(owner_changes=[{"from": {"agent": "codex", "terminal": "t9", "session": "s-codex"}, "to": {}, "at": 2}])
+        result = self.reopen()
+        self.assertEqual(json.loads(result["ARGV"]), ["codex", "resume", "--sandbox", "danger-full-access", "s-codex"])
+        self.assertEqual(result["CWD"], str(self.w.repo))
+        self.alter(owner_changes=[])
+        self.assertEqual(self.reopen(code=3)["FAILURE"], "NO_SESSION")
+        self.assertEqual({k: v for k, v in self.data().items() if k not in ("owner", "owner_changes")},
+                         {k: v for k, v in before.items() if k not in ("owner", "owner_changes")})
+
+    def test_reopen_task_resumes_its_main_agent_only_when_its_terminal_is_gone(self):
+        tid, run = self.stub_task(controller="t1", agent="claude", session="s-task")
+        self.assertEqual(self.reopen("--task", tid, code=3)["FAILURE"], "TASK_LIVE")
+        self.hd.write_json(run / "control.json", {"state": "running", "owner": "t9"})
+        result = self.reopen("--task", tid)
+        self.assertEqual(json.loads(result["ARGV"]), ["claude", "--resume", "s-task"])
+        self.assertIn(f"takeover --run {run}", json.loads(result["MESSAGE"]))
+        self.alter(tasks={**self.data()["tasks"], tid: {**self.data()["tasks"][tid], "finished_at": 5}})
+        self.assertIn("已经结束", json.loads(self.reopen("--task", tid)["MESSAGE"]))
+        other, _ = self.stub_task(controller="t9")
+        self.assertEqual(self.reopen("--task", other, code=3)["FAILURE"], "NO_SESSION")
+
     def test_presence_uses_exact_terminal_and_actual_program(self):
         owner = self.data()["owner"]
         self.assertEqual(self.hd.owner_presence(None), "absent")

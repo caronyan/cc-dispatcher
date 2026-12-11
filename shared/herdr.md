@@ -345,8 +345,8 @@ python3 $HD sweep run --plan <PLAN> [--also <ASK 项的路径> ...]
 | 入口 | 交出范围与材料 |
 |---|---|
 | 对原 agent 说“准备交接” | 原 agent 写总说明，运行一次 `handoff --all --notes <总说明文件>`，交出本终端名下的全部；只有 Topic、没有运行也可交接。 |
-| 面板“换负责人” | 面板以用户身份运行 `release --topic <id>`，只交出 Topic；各 Task 仍由各自的主 agent 控制。 |
-| 面板 Task“交接” | 面板以用户身份运行 `release --run $RD`，交出该运行及其 Task，不更换 Topic 负责人。 |
+| 面板负责人菜单的“交接给新负责人” | 面板以用户身份运行 `release --topic <id>`，只交出 Topic；各 Task 仍由各自的主 agent 控制。 |
+| 面板 Task 菜单的“交接给新的 agent” | 面板以用户身份运行 `release --run $RD`，交出该运行及其 Task，不更换 Topic 负责人。 |
 
 面板入口记录用户的同意后即可交接，生成批次无需联系或等待原 agent，也不要求它先写材料；它可能已经没有额度、卡住或不再响应。接手者按「接手运行」自己整理材料与实际范围，复述后等用户确认。
 
@@ -378,7 +378,7 @@ python3 $HD sweep run --plan <PLAN> [--also <ASK 项的路径> ...]
 
 面板随时可在新标签页唤起负责人，首条消息是 `/cc-herdr-dispatch-topic --topic <id> --repo <repo>`；非 Claude 程序收到 `按 cc-herdr-dispatch-topic skill 执行，参数：--topic <id> --repo <repo>`。标签页使用 Topic 所在空间、仓库和面板已登记的负责人程序。按 cc-herdr-dispatch-topic 的 SKILL.md 进入工作区，负责人只协调。
 
-面板“换负责人”只交接 Topic，不连带任何 Task 或运行。收到 Topic 批次提示时，加载 cc-herdr-dispatch-topic，在自己的 herdr 终端运行 `python3 $HD takeover --batch <批次目录>`；批次已记录用户同意，原负责人在线或状态无法确认都不阻挡接手。暂停中的 Topic 换负责人后仍保持暂停。
+面板负责人菜单的“交接给新负责人”只交接 Topic，不连带任何 Task 或运行。收到 Topic 批次提示时，加载 cc-herdr-dispatch-topic，在自己的 herdr 终端运行 `python3 $HD takeover --batch <批次目录>`；批次已记录用户同意，原负责人在线或状态无法确认都不阻挡接手。暂停中的 Topic 换负责人后仍保持暂停。
 
 有用户同意的接手成功后，脚本会在原负责人已交出全部工作、且不会连带结束活子 agent 时，用 `hc kill` 结束原 agent 的程序，保留终端供翻看。有效 `release` 和 `--force` 都算用户同意；单纯接手已不在的负责人不会结束任何终端。`OLD_MAIN=<终端>\t<状态>\t<说明>` 中，`stopped` 表示已结束，`waiting` 表示已提醒、等旧版子 agent 结束后再停，`kept` 表示仍有其他工作、只提醒，`notified` 表示暂不能确认可安全结束、已尝试提醒。延迟停止的复查和限制见「接手运行」。
 
@@ -390,7 +390,9 @@ python3 $HD topic takeover --topic <id> [--repo "$ROOT"]
 
 Topic 有有效的 `release`（`release.by` 与当前负责人一致），且没有传 `--force` 时，这条命令等价于 `takeover --batch <release.batch>`，输出批次结果并额外保留 `TAKEOVER=adopted`。负责人不在时直接认领，`owner_changes.why=summon`；接手不涉及 Task。控制未完成运行的终端会被 `TASK_AGENT` 拒绝。
 
-负责人状态按记录的确切终端和程序判断：终端不存在、退出、退回 shell 或换成其他程序都是 `absent`；`idle`、`done` 是 `idle`，`working`、`blocked`、`error` 是 `busy`，其余是 `online`。没有同意交出的记录而遇到 `OWNER_LIVE` 时，告诉 caron 原负责人可能还在，请他在面板“换负责人”；只有用户明确同意直接接手时，才在原 `topic takeover` 命令加 `--force`。
+负责人状态按记录的确切终端和程序判断：终端不存在、退出、退回 shell 或换成其他程序都是 `absent`；`idle`、`done` 是 `idle`，`working`、`blocked`、`error` 是 `busy`，其余是 `online`。没有同意交出的记录而遇到 `OWNER_LIVE` 时，告诉 caron 原负责人可能还在，请他在面板负责人菜单的“交接给新负责人”；只有用户明确同意直接接手时，才在原 `topic takeover` 命令加 `--force`。
+
+**被面板续上的 session**：用户误关了负责人或 Task 的对话时，面板“唤回原负责人”“唤回原 session”用 `topic reopen` 在新终端续上原 session，首条消息说明终端换了。负责人照提示运行 `topic takeover` 接回 Topic；Task 主 agent 照提示运行 `takeover --run $RD` 接回未完成的运行，读交接说明后接着做；已结束的 Task 只等用户指示。
 
 单 Topic 成功输出 `TAKEOVER=adopted`；本终端已经是负责人时输出 `TAKEOVER=self`。`READ=` 依次列出存在的 `owner_notes.file`、`imported.file`、`summary.md`、`decisions.md`；`PENDING_REQUESTS=` 是待投递请求数，`UNACKED_MESSAGES=` 是未确认消息与答案数。整理稿缺失或仍为 `requested`（`NOTES_PENDING=`）时，用现有 Topic 记录、Task 结论和产物补齐材料。读记录、复述、确认点和离开都按 cc-herdr-dispatch-topic；缺代码或制品时向用户要，先用已有讨论和结论进入工作区。
 
@@ -400,7 +402,7 @@ Topic 有有效的 `release`（`release.by` 与当前负责人一致），且没
 |---|---|
 | `NOT_IN_HERDR` | 在新负责人的 herdr 终端运行，确保 `HC_TERMINAL_ID` 有值。 |
 | `TASK_AGENT` | 做 Task 的终端不能当负责人：从面板唤起负责人。 |
-| `OWNER_LIVE` | 告诉 caron 原负责人可能还在，请他在面板“换负责人”；用户明确同意直接接手后才加 `--force`。 |
+| `OWNER_LIVE` | 告诉 caron 原负责人可能还在，请他在面板负责人菜单的“交接给新负责人”；用户明确同意直接接手后才加 `--force`。 |
 | `TOPIC_ARCHIVED` | 请用户先取消归档，再接手。 |
 | `TOPIC_STOPPING` | 等终止结束后再接手。 |
 | `TOPIC_DELETING` | 向用户说明 Topic 正在删除。 |
@@ -420,7 +422,7 @@ python3 $HD topic notes --topic <id> --ready [--repo "$ROOT"]
 
 收到交接提示，或用户在新会话里说"接着之前的运行""续上中断的卡片"时，你来接手。前后两个主 agent 是什么程序都可以（Claude Code、Codex 或别的能加载这套 skill 的 agent），做法一样。面板读运行目录和 Topic 记录，接手后不需要另外同步面板。
 
-**收到运行批次提示**（对原 agent 说“准备交接”或面板 Task“交接”；只有 Topic 的批次按「接手 Topic」）：
+**收到运行批次提示**（对原 agent 说“准备交接”或面板 Task 菜单的“交接给新的 agent”；只有 Topic 的批次按「接手 Topic」）：
 
 1. 加载提示中列出的各运行所用 skill；只有 Topic 的批次加载 cc-herdr-dispatch-topic。运行：
 
@@ -473,7 +475,7 @@ python3 $HD topic notes --topic <id> --ready [--repo "$ROOT"]
 
    - `TAKEOVER=adopted`：你已是这个运行的主 agent，原来的主 agent 之后再操作会被拒绝。读 `READ=` 指向的 `handoff.md`（交接说明、每个子 agent 的状态、state.json、仓库状态；其中的 adopt 步骤已经做完）。`RECOVERED=`/`FRESH=`/`FAILED=` 是重开的子 agent（同 `recover`）。`RESUME_MAIN=` 是续上原主 agent 自己会话的命令：用户想让原会话接着做时把它给用户，在 herdr 新终端里运行，那个会话再运行一次 `takeover` 即可。
    - `TAKEOVER=self`：这个运行本来就是你这个终端派发的（主 agent 在原终端里重启了），不用接手，照常继续。
-   - `MAIN_LIVE` / `TAKEOVER=refused MAIN=live`，或 `MAIN_UNKNOWN`：告诉用户可以在原 agent 那里说“准备交接”，或用面板 Task“交接”取得批次提示，再运行 `takeover --batch`。没有批次时，只有用户明确同意直接接手，才在原单运行命令加 `--force`。
+   - `MAIN_LIVE` / `TAKEOVER=refused MAIN=live`，或 `MAIN_UNKNOWN`：告诉用户可以在原 agent 那里说“准备交接”，或用面板 Task 菜单的“交接给新的 agent”取得批次提示，再运行 `takeover --batch`。没有批次时，只有用户明确同意直接接手，才在原单运行命令加 `--force`。
    - `RUN_STOPPING`：运行正在终止，等它结束再接手。
    - `OWNER_COORDINATES` / `TASK_BUSY`：按「Topic 与面板请求」的职责拒绝码处理，把独立工作派到新标签页。
 

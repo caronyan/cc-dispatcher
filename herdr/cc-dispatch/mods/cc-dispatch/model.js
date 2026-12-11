@@ -730,6 +730,7 @@ export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
         dependsOn: Array.isArray(t.depends_on) ? [...t.depends_on] : [], parentTask: t.parent_task ?? null, workRepo: typeof t.work_repo === "string" ? t.work_repo : null,
         fromBacklog: t.from_backlog ?? null, run,
         runDir: run?.dir ?? (repo != null ? boundRunDir(raw, t.run) : t.run ?? null), agent: t.agent ?? null,
+        session: typeof t.session === "string" ? t.session : null,
         handoffs: Array.isArray(t.handoffs) ? t.handoffs.filter((h) => h && typeof h === "object").map((h) => ({ from: h.from ?? null, to: h.to ?? null, at: epochMs(h.at) })) : [],
         request: requestView(t.request), summaryLine: t.summary_line ?? null,
         artifacts: Array.isArray(t.artifacts) ? t.artifacts.filter((x) => typeof x === "string") : [],
@@ -2366,4 +2367,10 @@ export function discussionNotice(way, path, topicId, deliverOut) {
   if (!arrived && why) return { title: "消息已记下，负责人还没收到", level: "warning", body: WAIT_WORDS[why] ?? WAIT_WORDS.busy, timeout: 15000 };
   return { title: way === "export" ? "已请负责人导出讨论" : "已请负责人读入讨论", level: "success",
     body: way === "export" ? `写好后在 ${path}` : "它读完会列出两边的不同，等你确认再合并。" };
+}
+
+/** The Topic's owner if its session is known, else the latest earlier owner with one: who "唤回原负责人" reopens. */
+export function previousOwner(topic) {
+  const olds = [topic?.owner, ...[...(topic?.ownerChanges ?? [])].reverse().map((change) => change?.from)];
+  return olds.find((o) => o && typeof o.session === "string" && o.session && o.agent) ?? null;
 }

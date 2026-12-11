@@ -6219,6 +6219,54 @@ def cmd_topic_inputs(a):
     out(inputs=shown)
 
 
+def reopen_target(repo, data: dict, task_id):
+    """The main agent to reopen: (who, agent, session, cwd, run). The Topic's owner, else the latest owner it
+    had with a known session; or a Task's main agent. Fails while that agent is still there."""
+    if task_id is None:
+        owner = data.get("owner") or {}
+        if owner.get("terminal") and owner_presence(owner) != "absent":
+            fail("Topic 负责人还在，直接跳到它的对话", failure="OWNER_PRESENT", code=3)
+        olds = [owner] + [(c.get("from") or {}) for c in reversed(data.get("owner_changes") or [])]
+        old: dict = next((o for o in olds if o.get("session") and o.get("agent")), {})
+        if not old:
+            fail("没有记下原负责人的 session，只能唤起新负责人", failure="NO_SESSION", code=3)
+        if old is not owner and owner_presence(old) != "absent":
+            fail("原负责人的 session 还开在另一个终端里，直接跳过去", failure="SESSION_OPEN", code=3)
+        return "owner", old["agent"], old["session"], old.get("cwd") or str(repo), None
+    task: dict = (data.get("tasks") or {}).get(task_id) or {}
+    if not task:
+        fail(f"no Task {task_id}", failure="NOT_FOUND", code=3)
+    if not task.get("run") or not task.get("session") or not task.get("agent"):
+        fail("这个 Task 没有记下主 agent 的 session", failure="NO_SESSION", code=3)
+    run = Path(repo) / ".cc-dispatch" / task["run"]
+    m = main_of(run) if run.is_dir() else {"presence": "absent", "cwd": None}
+    if m["presence"] == "live":
+        fail("这个 Task 的主 agent 还在，直接跳到它的对话", failure="TASK_LIVE", code=3)
+    return "task", task["agent"], task["session"], m.get("cwd") or task.get("work_repo") or str(repo), run
+
+
+def cmd_topic_reopen(args):
+    """Reopen the Topic owner's or a Task main agent's own session in a new tab (the panel launches ARGV in
+    CWD and sends MESSAGE); the reopened session takes the Topic or the run back itself."""
+    repo = topic_repo(args)
+    data = load_topic(repo, args.topic)
+    who, agent, session, cwd, run = reopen_target(repo, data, args.task)
+    key = main_key(agent)
+    if not key:
+        fail(f"不知道怎么续上 {agent} 的 session", failure="UNKNOWN_AGENT", code=3)
+    argv = shlex.split(MAIN_AGENTS[key]["resume"].format(session=shlex.quote(session)))
+    hd = Path(__file__).resolve()
+    if who == "owner":
+        message = (f"面板重新打开了你这个 Topic 负责人的会话，终端换了。先运行 python3 {hd} topic takeover "
+                   f"--topic {args.topic} --repo {repo} 接回 Topic，再按 cc-herdr-dispatch-topic 继续协调。")
+    elif topic_task_done(data["tasks"][args.task], run):
+        message = "面板重新打开了你的会话，终端换了。这个 Task 已经结束，等用户的指示。"
+    else:
+        message = (f"面板重新打开了你的会话，终端换了。先运行 python3 {hd} takeover --run {run} 接回这个运行，"
+                   "读它给的交接说明，再接着做。")
+    out(who=who, agent=key, session=session, cwd=cwd, argv=json.dumps(argv), message=json.dumps(message, ensure_ascii=False))
+
+
 def cmd_topic_decide(args):
     repo = topic_repo(args)
     text = args.text.strip()
@@ -7081,6 +7129,7 @@ def cmd_topic(a):
                 "start": cmd_topic_start,
                 "finish": cmd_topic_finish, "abandon": cmd_topic_abandon, "list": cmd_topic_list,
                 "takeover": cmd_topic_takeover, "notes": cmd_topic_notes, "decide": cmd_topic_decide,
+                "reopen": cmd_topic_reopen,
                 "export": cmd_topic_export, "import": cmd_topic_import,
                 "peers": cmd_topic_peers, "follow": cmd_topic_follow, "msg": cmd_topic_msg,
                 "msg-withdraw": cmd_topic_msg_withdraw, "inbox": cmd_topic_inbox,
@@ -7113,7 +7162,7 @@ def register_topic_parser(sub):
                  "request", "dispatch", "deliver", "start", "finish", "abandon", "list", "refined", "pause", "resume", "stop",
                  "archive", "unarchive", "delete", "peers", "follow", "msg", "msg-withdraw", "inbox", "msg-ack",
                  "msg-reject", "approval-request", "approval-decide", "approval-withdraw", "takeover", "notes",
-                 "export", "import", "edit", "inputs", "decide"):
+                 "export", "import", "edit", "inputs", "decide", "reopen"):
         c = commands.add_parser(name)
         c.set_defaults(topic_parser=c)
         c.add_argument("--repo", default=argparse.SUPPRESS)
@@ -7130,6 +7179,8 @@ def register_topic_parser(sub):
             c.add_argument("--done-when", help="when the Topic counts as done")
         elif name == "export":
             c.add_argument("--out", required=True)
+        elif name == "reopen":
+            c.add_argument("--task")
         elif name == "decide":
             c.add_argument("--text", required=True)
             c.add_argument("--as-user", action="store_true")

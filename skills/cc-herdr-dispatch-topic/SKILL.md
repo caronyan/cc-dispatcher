@@ -19,7 +19,7 @@ argument-hint: "--topic <id> [--repo <仓库路径>]"
 python3 $HD topic takeover --topic <id> [--repo R]
 ```
 
-负责人不在时直接认领，变更原因是 `summon`；本终端已负责这个 Topic 时返回 `TAKEOVER=self`。遇到 `OWNER_LIVE`，告诉 caron 原负责人可能还在，请他在面板“换负责人”，或明确确认直接接手后再加 `--force`。遇到 `TASK_AGENT`，告诉 caron 从面板唤起负责人，在新标签页协调；不在做 Task 的终端里继续接手。
+负责人不在时直接认领，变更原因是 `summon`；本终端已负责这个 Topic 时返回 `TAKEOVER=self`。遇到 `OWNER_LIVE`，告诉 caron 原负责人可能还在，请他在面板负责人菜单的“交接给新负责人”，或明确确认直接接手后再加 `--force`。遇到 `TASK_AGENT`，告诉 caron 从面板唤起负责人，在新标签页协调；不在做 Task 的终端里继续接手。
 
 读完输出的每个 `READ=` 文件：依次为 `owner_notes.file`、`imported.file`、`summary.md`、`decisions.md`，只列存在的文件。再读 `topic inbox --topic <id> [--repo R]`，用 `topic peers --topic <id> [--repo R]` 查看 Task 的结论和产物，对有关运行用 `ask --list --run <运行目录>` 查待决项，并查看 Topic 的 `backlog.json` 与未开工草稿。`PENDING_REQUESTS=` 和 `UNACKED_MESSAGES=` 分别是待投递请求和未确认消息数。
 

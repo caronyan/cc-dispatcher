@@ -1440,11 +1440,13 @@ test("a Task offers 交接 whether it goes on or has finished, and whether or no
   assert.equal(canTakeOverTask(task, { deleting: true }), false);
 });
 
-test("the Task head's 交接 button sits beside its summary button and opens the takeover dialog", () => {
+test("the Task head's agent menu sits beside its summary button and its 交接 entry opens the takeover dialog", () => {
   const src = readFileSync(new URL("../cc-dispatch/mods/cc-dispatch/main.js", import.meta.url), "utf8");
   const head = src.slice(src.indexOf("id(`tasksum-${key}`)"), src.indexOf("id(`tasksum-${key}`)") + 900);
-  assert.match(head, /canTakeOverTask\(/);
-  assert.match(head, /openTaskTakeover\(topic, task, group === "done"\)/);
+  assert.match(head, /this\.renderTaskAgentMenu\(t, topic, task, key, group\)/);
+  const menu = src.slice(src.indexOf("  renderTaskAgentMenu("), src.indexOf("  renderTask(t, topic, task"));
+  assert.match(menu, /enabled: canTakeOverTask\(task, topic\)/);
+  assert.match(menu, /openTaskTakeover\(topic, task, group === "done"\)/);
   assert.match(src, /p\.role === "takeover"\) return this\.renderTaskTakeover/);
 });
 
