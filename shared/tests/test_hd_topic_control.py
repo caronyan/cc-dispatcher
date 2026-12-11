@@ -24,7 +24,7 @@ class TopicControl(unittest.TestCase):
 
     def command(self, name, *args, code=0):
         env = {}
-        if name == "delete":
+        if name == "clean":
             env = dict(HC_TERMINAL_ID="", CC_HD_AGY_HOME=str(self.w.root / "agy"),
                        CC_HD_CLAUDE_TMP=str(self.w.root / "claude-tmp"),
                        CC_DISPATCH_REPOS=str(self.w.root / "registry" / "repos"))
@@ -42,7 +42,10 @@ class TopicControl(unittest.TestCase):
         if name == "finish":
             run = self.hd.Path(args[args.index("--run") + 1])
             env["HC_TERMINAL_ID"] = self.hd.run_message_controller(run) or ""
-        result = self.w.hd("topic", name, "--repo", str(self.w.repo), *map(str, args), **env)
+        if name == "clean":
+            result = self.w.clean(*args, **env)
+        else:
+            result = self.w.hd("topic", name, "--repo", str(self.w.repo), *map(str, args), **env)
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return self.w.kv(result)
 
@@ -94,9 +97,16 @@ class TopicControl(unittest.TestCase):
 
     def direct(self, name, **extra):
         args = argparse.Namespace(repo=str(self.w.repo), topic=self.topic, **extra)
-        env = self.w.env(HC_TERMINAL_ID="") if name == "delete" else self.w.env()
-        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(io.StringIO()) as output:
-            getattr(self.hd, "cmd_topic_" + name)(args)
+        env = self.w.env(HC_TERMINAL_ID="") if name == "clean" else self.w.env()
+        with mock.patch.dict(os.environ, env), mock.patch.object(
+                self.hd.hd_format, "GLOBAL", self.hd.REPOS.parent), contextlib.redirect_stdout(io.StringIO()) as output:
+            if name == "clean":
+                args = argparse.Namespace(clean_cmd="run", kind="archived", repo=[str(self.w.repo)],
+                                          topic=[self.topic], run=[], select=[], **extra)
+                args.plan = self.hd.build_clean_plan(args)["plan"]
+                self.hd.cmd_clean(args)
+            else:
+                getattr(self.hd, "cmd_topic_" + name)(args)
         return dict(line.split("=", 1) for line in output.getvalue().splitlines()
                     if "=" in line and line.split("=", 1)[0].isupper())
 
@@ -680,14 +690,13 @@ class TopicControl(unittest.TestCase):
         return runs
 
     def test_delete_requires_archiving_and_preflights_all_runs_before_deleting_any(self):
-        self.assertEqual(self.command("delete", "--topic", self.topic, code=3)["FAILURE"], "NOT_ARCHIVED")
+        self.assertEqual(self.command("clean", "--topic", self.topic, code=3)["FAILURE"], "NOT_ARCHIVED")
         first, second = self.archived_runs()
         before = self.data()
         for state in ("paused", "stopping", "handoff"):
             with self.subTest(state=state):
                 self.hd.set_control(second, state=state)
-                result = self.w.hd("topic", "delete", "--repo", str(self.w.repo), "--topic", self.topic,
-                                   HC_TERMINAL_ID="")
+                result = self.w.clean("--topic", self.topic, HC_TERMINAL_ID="")
                 self.assertEqual(result.returncode, 3)
                 self.assertEqual(self.w.kv(result)["FAILURE"], "DELETE_BLOCKED")
                 self.assertIn(second.name, result.stdout)
@@ -697,7 +706,7 @@ class TopicControl(unittest.TestCase):
                 self.assertEqual(self.data(), before)
         self.hd.set_control(second, state="running")
         (second / "archived").unlink()
-        self.assertEqual(self.command("delete", "--topic", self.topic, code=3)["FAILURE"], "DELETE_BLOCKED")
+        self.assertEqual(self.command("clean", "--topic", self.topic, code=3)["FAILURE"], "DELETE_BLOCKED")
         self.assertTrue(first.exists())
         self.assertIsNone(self.data()["deleting"])
 
@@ -707,20 +716,19 @@ class TopicControl(unittest.TestCase):
         meta = self.dispatch()
         self.set_task(task, finished_at=1)
         self.command("archive", "--topic", self.topic)
-        result = self.w.hd("topic", "delete", "--repo", str(self.w.repo), "--topic", self.topic,
-                           HC_TERMINAL_ID="")
+        result = self.w.clean("--topic", self.topic, HC_TERMINAL_ID="")
         self.assertEqual(result.returncode, 3)
         self.assertIn("HELPERS_AT_WORK", result.stdout)
         self.assertTrue(self.w.run_dir.exists())
         self.assertIsNone(self.data()["deleting"])
         self.assertFalse(any(call[0] in ("kill", "rm") for call in self.w.hc_state()["calls"]))
         self.w.patch(meta["name"], status="done")
-        self.command("delete", "--topic", self.topic)
+        self.command("clean", "--topic", self.topic)
         self.assertFalse(self.w.run_dir.exists())
 
     def test_delete_removes_bound_runs_topic_and_preserves_external_lock(self):
         runs = self.archived_runs()
-        result = self.command("delete", "--topic", self.topic)
+        result = self.command("clean", "--topic", self.topic)
         self.assertEqual(result["DELETED"], self.topic)
         self.assertEqual(result["RUNS"], "2")
         self.assertTrue(all(not run.exists() for run in runs))
@@ -738,7 +746,7 @@ class TopicControl(unittest.TestCase):
 
         with mock.patch.object(self.hd, "purge_remove", side_effect=fail_second):
             with self.assertRaises(SystemExit) as raised:
-                self.direct("delete")
+                self.direct("clean")
         self.assertEqual(raised.exception.code, 3)
         self.assertFalse(first.exists())
         self.assertTrue(second.exists())
@@ -752,7 +760,7 @@ class TopicControl(unittest.TestCase):
         self.assertEqual(self.w.kv(result)["FAILURE"], "TOPIC_DELETING")
         self.assertEqual(self.data()["deleting"], deleting)
         self.assertEqual(self.delivery(), "")
-        self.assertEqual(self.command("delete", "--topic", self.topic)["RUNS"], "2")
+        self.assertEqual(self.command("clean", "--topic", self.topic)["RUNS"], "2")
         self.assertFalse(second.exists())
         self.assertFalse(self.hd.topic_dir(self.w.repo, self.topic).exists())
 

@@ -9,7 +9,7 @@ import sys
 import unittest
 from unittest import mock
 
-from test_hd_dispatch import Env, HD, module
+from test_hd_dispatch import Env, HD, clean_command, module
 
 
 WRITES = {
@@ -54,10 +54,13 @@ class TopicApprovals(unittest.TestCase):
     def invoke(self, name, *args, terminal="t1", code=0):
         output = io.StringIO()
         with mock.patch.dict(os.environ, self.w.env(HC_TERMINAL_ID=terminal)), mock.patch.object(
-                sys, "argv", [str(HD), "topic", name, "--repo", str(self.w.repo), *map(str, args)]):
+                self.hd.hd_format, "GLOBAL", self.hd.REPOS.parent):
             with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
                 try:
-                    self.hd.main()
+                    command = (clean_command(self.hd, "--repo", self.w.repo, *args) if name == "clean"
+                               else ["topic", name, "--repo", str(self.w.repo), *map(str, args)])
+                    with mock.patch.object(sys, "argv", [str(HD), *command]):
+                        self.hd.main()
                     actual = 0
                 except SystemExit as e:
                     actual = e.code
@@ -285,9 +288,9 @@ class TopicApprovals(unittest.TestCase):
         self.terminal_request()
         self.make_archivable()
         self.invoke("archive", "--topic", self.target, terminal="")
-        self.invoke("delete", "--topic", self.target, terminal="")
+        self.invoke("clean", "--topic", self.target, terminal="")
         self.invoke("archive", "--topic", self.source, terminal="")
-        self.invoke("delete", "--topic", self.source, terminal="")
+        self.invoke("clean", "--topic", self.source, terminal="")
         self.w.patch("helper", status="idle")
         self.assertFalse(self.invoke("deliver")[0].get("MESSAGE_DELIVERED"))
         self.assertFalse(self.w.hc_state()["terminals"]["helper"].get("sent"))
@@ -780,7 +783,7 @@ class TopicApprovals(unittest.TestCase):
         self.assertEqual([item["state"] for item in self.approvals()["items"]],
                          ["withdrawn", "withdrawn"])
         self.assertEqual(len(self.notices()), 2)
-        self.invoke("delete", "--topic", self.target, terminal="")
+        self.invoke("clean", "--topic", self.target, terminal="")
         self.invoke("deliver")
         self.assertEqual(len(self.notices()), 2)
         self.assertEqual(self.invoke("deliver")[0]["APPROVALS_OPEN"], "0")
@@ -792,7 +795,7 @@ class TopicApprovals(unittest.TestCase):
         data["archived"] = 1
         self.hd.save_topic(self.w.repo, self.target, data)
         (self.w.run_dir / "archived").write_text("1")
-        self.invoke("delete", "--topic", self.target, terminal="")
+        self.invoke("clean", "--topic", self.target, terminal="")
         self.assertEqual(len(self.notices()), 1)
         self.assertIn("已撤回", self.notices()[0]["text"])
 
@@ -802,7 +805,7 @@ class TopicApprovals(unittest.TestCase):
                 self.request()
                 self.invoke("archive", "--topic", self.source)
                 if delete:
-                    self.invoke("delete", "--topic", self.source, terminal="")
+                    self.invoke("clean", "--topic", self.source, terminal="")
                 self.decide(f"a{2 if delete else 1}")
                 self.assertEqual(len(self.notices()), 2 if delete else 1)  # notices from surviving Topics stay
                 notice = self.notices()[-1]

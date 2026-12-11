@@ -1,4 +1,6 @@
 """hd_dispatch.py against a fake hc (fake_hc.py). Run: python3 -m unittest discover -s shared/tests"""
+import contextlib
+import io
 import json
 import os
 import shlex
@@ -8,6 +10,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 # Tests never add their temp repositories to the person's list of repositories (hd_dispatch.REPOS).
@@ -23,6 +26,15 @@ for _spec in _table["tasks"].values():
 os.environ["CC_HD_TABLE"] = str(Path(tempfile.mkdtemp(prefix="hd-table-")) / "dispatch.json")
 Path(os.environ["CC_HD_TABLE"]).write_text(json.dumps(_table, ensure_ascii=False))
 SCHEMA = {"type": "object", "required": ["status"], "properties": {"status": {"type": "string"}}}
+
+
+def clean_command(hd, *scope):
+    scope = list(map(str, scope))
+    with mock.patch.object(sys, "argv", [str(HD), "clean", "plan", "--kind=archived", *scope, "--json"]), \
+            contextlib.redirect_stdout(io.StringIO()) as output:
+        hd.main()
+    plan = json.loads(output.getvalue())["plan"]
+    return ["clean", "run", "--kind=archived", *scope, "--plan", plan]
 
 
 class Env:
@@ -70,6 +82,14 @@ class Env:
     def hd(self, *args, **env):
         r = subprocess.run([sys.executable, str(HD), *args], capture_output=True, text=True, env=self.env(**env))
         return r
+
+    def clean(self, *selectors, **env):
+        scope = ["--repo", str(self.repo), *map(str, selectors)]
+        result = self.hd("clean", "plan", "--kind=archived", *scope, "--json", **env)
+        if result.returncode:
+            return result
+        plan = json.loads(result.stdout)["plan"]
+        return self.hd("clean", "run", "--kind=archived", *scope, "--plan", plan, **env)
 
     def kv(self, r):
         return dict(l.split("=", 1) for l in r.stdout.splitlines() if "=" in l and l.split("=", 1)[0].isupper())
@@ -152,7 +172,7 @@ class Archive(unittest.TestCase):
     def test_delete_refuses_a_run_that_is_not_archived(self):
         w = Env()
         w.dispatch("a")
-        r = w.hd("delete", "--run", str(w.run_dir), HC_TERMINAL_ID="")
+        r = w.clean("--run", str(w.run_dir), HC_TERMINAL_ID="")
         self.assertIn("NOT_ARCHIVED", r.stdout)
         self.assertTrue(w.run_dir.exists())
 
@@ -173,7 +193,7 @@ class Archive(unittest.TestCase):
         ledger.write_text(json.dumps({"dev-x": "retro-1", "dev-y": "retro-1"}))
         (w.run_dir / "archived").write_text("1\n")
         w.patch(m["name"], status="done", turn=1)
-        r = w.hd("delete", "--run", str(w.run_dir), HC_TERMINAL_ID="",
+        r = w.clean("--run", str(w.run_dir), HC_TERMINAL_ID="",
                  CC_HD_AGY_HOME=str(w.root / "agy"), CC_HD_CLAUDE_TMP=str(w.root / "claude-tmp"),
                  CC_DISPATCH_REPOS=str(w.root / "registry" / "repos"))
         kv = w.kv(r)

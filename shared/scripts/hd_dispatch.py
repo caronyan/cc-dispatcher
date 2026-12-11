@@ -13,8 +13,9 @@ usage:
   hd_dispatch.py status   --run DIR
   hd_dispatch.py diagnose --run DIR --call ID
   hd_dispatch.py cleanup  --run DIR [--call ID]
-  hd_dispatch.py tidy plan --run DIR [--json]
-  hd_dispatch.py tidy run  --run DIR --plan ID
+  hd_dispatch.py clean plan [--kind tidy,archived,orphans,backups] [--run DIR] [--repo DIR] [--topic ID] [--json]
+  hd_dispatch.py clean run --plan ID [同范围] [--select ID]
+  hd_dispatch.py clean request --why TEXT [同范围]
   hd_dispatch.py card merged --run DIR --card ID
   hd_dispatch.py pause    --run DIR
   hd_dispatch.py resume   --run DIR
@@ -87,13 +88,14 @@ first: RUN= skill= state= main=live|gone|none(<agent>) helpers= cards= last= ope
 when its state.json says so ("finished": <epoch s>) or nothing is open: no paused / stopped / handoff state,
 no lost helper, no card left (merged, done or parked other than for the user), no helper at work.
 
-purge plan previews archived Topics and unbound archived runs without writing anything; purge run --plan ID
+clean plan --kind=archived previews archived Topics and unbound archived runs without writing anything;
+clean run --kind=archived --plan ID
 removes the confirmed resources, including worktrees, branches and exclusive native sessions. Main sessions
 shared with other Topics/runs or still running in a terminal are kept. Only a user may execute deletion;
-agents use purge request to ask the user to confirm in the panel. delete --run and topic delete use the same
-planner and executor (an optional --plan checks the panel's preview). Partial failures can be retried.
+agents use clean request to ask the user to confirm in the panel. --run and --topic narrow the scope.
+Partial failures can be retried.
 
-tidy plan previews completed calls; tidy run closes their terminals and removes dedicated worktrees,
+clean plan --kind=tidy previews completed calls; clean run --kind=tidy closes their terminals and removes dedicated worktrees,
 branches, snapshot refs and temporary files, keeping reports, dispatch history and native sessions.
 Sessions are removed only when deleting the whole Topic or run. run --card records a call's card; without
 it, an exact card name or a <card>- prefix infers the longest matching card. card merged marks a card
@@ -201,6 +203,7 @@ import shlex
 import shutil
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -6617,20 +6620,6 @@ def cmd_topic_unarchive(a):
     out(unarchived=a.topic)
 
 
-def cmd_topic_delete(a):
-    require_purge_user()
-    repo = purge_current_repo(getattr(a, "repo", None))
-    path = topic_dir(repo, a.topic) / "topic.json"
-    data = read_json_strict(path, {})
-    if not data:
-        fail(f"topic not found: {a.topic}", failure="TOPIC_NOT_FOUND", code=3)
-    if data.get("archived") is None:
-        fail(f"archive topic {a.topic} first", failure="NOT_ARCHIVED", code=3)
-    result = execute_purge(argparse.Namespace(repo=[str(repo)], topic=[a.topic], run=[],
-                                             plan=getattr(a, "plan", None)))
-    out(deleted=a.topic, runs=result["runs"])
-
-
 def topic_pending_requests(data, backlog):
     terminal = (data.get("owner") or {}).get("terminal")
 
@@ -7166,8 +7155,6 @@ def cmd_topic_deliver(a):
 
 
 def cmd_topic(a):
-    if a.topic_cmd == "delete":
-        require_purge_user()
     handlers = {"init": cmd_topic_init, "request": cmd_topic_request, "dispatch": cmd_topic_dispatch,
                 "start": cmd_topic_start,
                 "finish": cmd_topic_finish, "abandon": cmd_topic_abandon, "list": cmd_topic_list,
@@ -7184,7 +7171,7 @@ def cmd_topic(a):
                 "refined": cmd_topic_refined, "deliver": cmd_topic_deliver,
                 "edit": cmd_topic_edit, "inputs": cmd_topic_inputs,
                 "pause": cmd_topic_pause, "resume": cmd_topic_resume, "stop": cmd_topic_stop,
-                "archive": cmd_topic_archive, "unarchive": cmd_topic_unarchive, "delete": cmd_topic_delete}
+                "archive": cmd_topic_archive, "unarchive": cmd_topic_unarchive}
     handler = (cmd_topic_task if a.topic_cmd.startswith("task-") else
                cmd_topic_backlog if a.topic_cmd.startswith("backlog-") else
                handlers[a.topic_cmd])
@@ -7203,7 +7190,7 @@ def register_topic_parser(sub):
     commands = topic.add_subparsers(dest="topic_cmd", required=True)
     for name in ("init", "task-add", "task-edit", "task-rm", "backlog-add", "backlog-edit", "backlog-rm",
                  "request", "dispatch", "deliver", "start", "finish", "abandon", "list", "refined", "pause", "resume", "stop",
-                 "archive", "unarchive", "delete", "peers", "follow", "msg", "msg-withdraw", "inbox", "msg-ack",
+                 "archive", "unarchive", "peers", "follow", "msg", "msg-withdraw", "inbox", "msg-ack",
                  "msg-reject", "approval-request", "approval-decide", "approval-withdraw", "takeover", "notes",
                  "export", "import", "edit", "inputs", "decide", "reopen"):
         c = commands.add_parser(name)
@@ -7227,8 +7214,6 @@ def register_topic_parser(sub):
         elif name == "decide":
             c.add_argument("--text", required=True)
             c.add_argument("--as-user", action="store_true")
-        elif name == "delete":
-            c.add_argument("--plan")
         elif name == "import":
             c.add_argument("--file", required=True)
         elif name in ("task-add", "task-edit"):
@@ -7648,7 +7633,7 @@ def purge_lib():
 
 def require_purge_user():
     if os.environ.get("HC_TERMINAL_ID"):
-        fail("only a user can delete archived work; use purge request", failure="USER_ONLY", code=3)
+        fail("只有用户能删除归档内容；请改用 clean request", failure="USER_ONLY", code=3)
 
 
 def purge_git(repo, *args, env=None):
@@ -8174,6 +8159,7 @@ def tidy_authority(run):
     terminal = os.environ.get("HC_TERMINAL_ID")
     if terminal and terminal != run_message_controller(run):
         out(failure="NOT_MINE")
+        print("请改用 clean request 申请用户确认")
         refuse_if_adopted(run)
         fail("只有用户或运行控制主能整理这个运行", failure="NOT_MINE", code=3)
     refuse_if_adopted(run)
@@ -8329,8 +8315,8 @@ def tidy_notify(run, plan):
     if info:
         message = (f"[cc-dispatch 面板] 用户整理了 Task「{plan['title']}」（{run}）。"
                    f"{','.join(plan['unmerged'])} 已完成但改动还没合进集成分支：请按流程验收并合并，"
-                   f"然后运行 python3 {Path(__file__).resolve()} tidy plan --run {run} 查看，"
-                   f"再用 tidy run --run {run} --plan <PLAN> 整理它们。")
+                   f"然后运行 python3 {Path(__file__).resolve()} clean plan --kind=tidy --run {run} 查看，"
+                   f"再用 clean run --kind=tidy --run {run} --plan <PLAN> 整理它们。")
         if send_terminal_text(address, info, message):
             out(notified=address)
             return
@@ -8338,26 +8324,15 @@ def tidy_notify(run, plan):
     print(f"NOTIFY=skipped\t{reasons.get(reason, reasons['offline'])}")
 
 
-def cmd_tidy(a):
-    run = Path(a.run).resolve()
-    if a.tidy_cmd == "plan":
-        plan, _ = build_tidy_plan(run)
-        if a.json:
-            print(json.dumps(plan, ensure_ascii=False, indent=2))
-        else:
-            out(plan=plan["plan"], tidy=len(plan["tidy"]), keep=len(plan["keep"]),
-                unmerged=",".join(plan["unmerged"]) or "none")
-            for item in plan["tidy"]:
-                print(f"TIDY_CALL={item['call']}\t{item['kind']}\t{clean_line(item['title'])}")
-            for item in plan["keep"]:
-                print(f"KEEP_CALL={item['call']}\t{item['reason']}\t{item['text']}\t{clean_line(item['title'])}")
-        return
+def tidy_execute(run, plan):
+    run = Path(run).resolve()
+    expected = plan["plan"]
     tidy_authority(run)
     tidy_topic_hold(run)
     plan, _ = build_tidy_plan(run)
 
     def check_plan(plan):
-        if plan["plan"] != a.plan:
+        if plan["plan"] != expected:
             out(plan=plan["plan"])
             fail("整理内容已变化，请重新预览", failure="PLAN_CHANGED", code=3)
 
@@ -8795,7 +8770,7 @@ def execute_purge(a):
     def check(current):
         if current["plan"] != expected:
             out(plan=current["plan"])
-            fail("purge contents changed; preview again", failure="PLAN_CHANGED", code=3)
+            fail("清理内容已变化，请重新运行 clean plan", failure="PLAN_CHANGED", code=3)
         if current["blocked"]:
             fail("cannot delete: " + "; ".join(current["blocked"]), failure="DELETE_BLOCKED", code=3)
 
@@ -8860,7 +8835,7 @@ def execute_purge(a):
             if failures:
                 for category, path, reason in failures:
                     print(f"FAILED={category}\t{path}\t{reason}")
-                fail("cannot save purge retry state", failure="PURGE_PARTIAL", code=3)
+                fail("无法保存清理重试记录", failure="PURGE_PARTIAL", code=3)
             closed_terminals = set()
 
             def close(terminal, sources):
@@ -9068,7 +9043,7 @@ def execute_purge(a):
     for category, path, reason in failures:
         print(f"FAILED={category}\t{path}\t{reason}")
     if failures:
-        fail("some purge resources could not be deleted; preview and retry", failure="PURGE_PARTIAL", code=3)
+        fail("部分资源未能清理，请重新运行 clean plan 后重试", failure="PURGE_PARTIAL", code=3)
     return counts
 
 
@@ -9099,7 +9074,8 @@ def run_of_worktree(name: str, runs: list):
 
 
 def git_out(*args) -> str:
-    r = subprocess.run(["git", *map(str, args)], capture_output=True, text=True)
+    r = subprocess.run(["git", *map(str, args)], capture_output=True, text=True,
+                       env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
@@ -9118,30 +9094,94 @@ def worktree_entries(repo: Path) -> list:
     return rows[1:]
 
 
-def build_sweep_plan() -> dict:
+def clean_repo_runs(repo):
+    return [path for path in sorted((repo / ".cc-dispatch").glob("*/"))
+            if path.is_dir() and not path.is_symlink() and not path.name.startswith(".")
+            and path.name not in ("topics", "messages", "handoffs")]
+
+
+def import_in_use(repo):
+    root = Path(repo) / ".cc-dispatch"
+    locks = [root / ".topic-import.lock", root / ".import.lock", *sorted((root / "topics").glob(".*.lock"))]
+    for path in locks:
+        try:
+            with path.open("rb") as stream:
+                try:
+                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return True
+                fcntl.flock(stream, fcntl.LOCK_UN)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+    return False
+
+
+def clean_primary_branch(repo):
+    remote = git_out("-C", repo, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+    if remote.startswith("refs/remotes/origin/"):
+        local = "refs/heads/" + remote.removeprefix("refs/remotes/origin/")
+        for branch in (local, remote):
+            if git_out("-C", repo, "rev-parse", "--verify", branch + "^{commit}"):
+                return branch
+    candidates = git_out("-C", repo, "for-each-ref", "--format=%(refname)",
+                         "refs/heads/main", "refs/heads/master").splitlines()
+    candidates = [branch for branch in candidates if branch in ("refs/heads/main", "refs/heads/master")]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def build_sweep_plan(repos=None) -> dict:
     items, tidy_runs, tags, helper_dirs = [], [], set(), set()
-    repos = registered_repos()
-    for repo in repos:
-        runs = [d for d in sorted((repo / ".cc-dispatch").glob("*"))
-                if d.is_dir() and not d.name.startswith(".") and d.name not in ("topics", "messages", "handoffs")]
+    repos = sorted(set(map(Path, repos if repos is not None else registered_repos())))
+    known_runs = {repo: clean_repo_runs(repo) for repo in purge_known_repos(repos)}
+    for runs in known_runs.values():
         for run in runs:
             tag = run / "agents" / "tag"
             if tag.is_file():
                 tags.add(tag.read_text().strip())
-            untidied = 0
             for path in (run / "agents").glob("*/meta.json"):
                 meta = read_json(path, {})
-                if isinstance(meta, dict) and not is_tidied(meta):
-                    helper_dirs.add(str(Path(meta.get("dir", "/")).resolve()))
-                    untidied += 1
+                if isinstance(meta, dict) and not is_tidied(meta) and meta.get("dir"):
+                    helper_dirs.add(str(Path(meta["dir"]).resolve()))
+    for repo in repos:
+        runs = known_runs.get(repo, [])
+        base = clean_primary_branch(repo)
+        for run in runs:
+            untidied = sum(not is_tidied(read_json(path, {})) for path in (run / "agents").glob("*/meta.json"))
             if untidied and not run_active(run):
                 eligible = len(build_tidy_plan(run)[0]["tidy"])
                 if eligible:
                     tidy_runs.append({"run": str(run), "untidied": eligible})
+        registered = worktree_entries(repo)
+        attached = {branch for _, branch in registered}
+        attached.add(git_out("-C", repo, "symbolic-ref", "--short", "HEAD"))
+        branches = git_out("-C", repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/cc/").splitlines()
+        inventory = {"repos": repos, "worktrees": {str(path): set() for path, _ in registered}, "folders": {},
+                     "branches": {(str(repo), branch): set() for branch in branches}}
+        referenced = {target for target, _ in purge_in_use(inventory, {})}
+        live_names = set()
+        for run in runs:
+            state = read_json_strict(run / "state.json", {})
+            if not (run / "archived").exists() and not state.get("finished"):
+                live_names.update({run.name, run.name.split("-", 1)[-1], str(state.get("run") or run.name)})
+        for branch in branches:
+            if (branch in attached or branch in referenced
+                    or any(branch == f"cc/{name}" or branch.startswith(f"cc/{name}/") for name in live_names)):
+                continue
+            merged = bool(base) and purge_git(repo, "merge-base", "--is-ancestor", branch, base).returncode == 0
+            items.append({"kind": "branch", "target": branch, "repo": str(repo), "branch": branch,
+                          "safe": merged, "why": "没有运行引用这个分支" + ("" if merged else "；有没进主分支的提交")})
+        if not import_in_use(repo):
+            for staging in sorted((repo / ".cc-dispatch").glob(".topic-import-*")):
+                if staging.is_dir() and not staging.is_symlink() and time.time() - staging.stat().st_mtime > 3600:
+                    items.append({"kind": "import", "target": str(staging), "repo": str(repo), "branch": None,
+                                  "safe": True, "why": "导入暂存已超过 1 小时，且没有导入锁被占用",
+                                  "mtime": staging.stat().st_mtime_ns})
         root = (repo.parent / ".cc-dispatch-wt" / repo.name).resolve()
         if not root.is_dir():
             continue
-        trees = [(path, branch) for path, branch in worktree_entries(repo) if path.is_relative_to(root)]
+        trees = [(path, branch) for path, branch in registered if path.is_relative_to(root)]
         for top in sorted(d for d in root.iterdir() if d.is_dir()):
             owner = run_of_worktree(top.name, runs)
             if owner is not None and run_active(owner):
@@ -9155,10 +9195,12 @@ def build_sweep_plan() -> dict:
                               "safe": False, "why": why + "；不是 git 工作区的残留文件夹"})
                 continue
             for path, branch in inside:
+                if (str(path) in referenced or branch in referenced or branch and any(
+                        branch == f"cc/{name}" or branch.startswith(f"cc/{name}/") for name in live_names)):
+                    continue
                 dirty = bool(git_out("-C", path, "status", "--porcelain"))
                 head = git_out("-C", path, "rev-parse", "HEAD")
-                merged = bool(head) and subprocess.run(
-                    ["git", "-C", str(repo), "merge-base", "--is-ancestor", head, "HEAD"], capture_output=True).returncode == 0
+                merged = bool(head and base) and purge_git(repo, "merge-base", "--is-ancestor", head, base).returncode == 0
                 notes = [n for n, bad in (("有未提交的改动", dirty), ("有没进主分支的提交", not merged)) if bad]
                 items.append({"kind": "worktree", "target": str(path), "repo": str(repo),
                               "branch": branch if branch and branch.startswith("cc/") else None,
@@ -9174,6 +9216,11 @@ def build_sweep_plan() -> dict:
 
 def sweep_remove(item) -> str | None:
     """Delete one sweep item; returns the error, or None."""
+    if item["kind"] == "branch":
+        result = purge_git(item["repo"], "branch", "-D", item["branch"])
+        return (result.stderr or result.stdout).strip() if result.returncode else None
+    if item["kind"] == "import" and import_in_use(item["repo"]):
+        return "导入锁被占用，请重新预览 clean plan"
     target = Path(item["target"])
     if item["kind"] == "worktree":
         r = subprocess.run(["git", "-C", item["repo"], "worktree", "remove", "--force", str(target)],
@@ -9181,10 +9228,15 @@ def sweep_remove(item) -> str | None:
         if r.returncode and target.exists():
             return (r.stderr or r.stdout).strip() or "git worktree remove failed"
         if item["branch"]:
-            subprocess.run(["git", "-C", item["repo"], "branch", "-D", item["branch"]], capture_output=True)
+            branch = purge_git(item["repo"], "branch", "-D", item["branch"])
+            if branch.returncode:
+                return (branch.stderr or branch.stdout).strip()
         return None
     try:
-        shutil.rmtree(target)
+        if item["kind"] in ("legacy", "legacy-dir", "migrate", "settings"):
+            clean_backup_remove(target, item["kind"])
+        else:
+            purge_remove(target)
     except FileNotFoundError:
         pass
     except OSError as e:
@@ -9192,106 +9244,435 @@ def sweep_remove(item) -> str | None:
     return None
 
 
-def cmd_sweep(a):
-    if a.sweep_cmd == "plan":
-        with queue_lock():
-            queued = len(queue_rows())
-        out(working=len(working_helpers()), limit=config_lib().limit(), queued=queued)
-        plan = build_sweep_plan()
-        if a.json:
+CLEAN_KINDS = ("tidy", "archived", "orphans", "backups")
+
+
+def clean_hash(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=False).encode()).hexdigest()[:16]
+
+
+def clean_scope(args):
+    kinds = sorted(set((getattr(args, "kind", None) or ",".join(CLEAN_KINDS)).split(",")))
+    if not kinds or set(kinds) - set(CLEAN_KINDS):
+        fail("--kind 必须是 tidy,archived,orphans,backups 的组合", failure="BAD_KIND", code=2)
+    return {"kind": kinds,
+            "repo": sorted({str(purge_current_repo(Path(path).expanduser()))
+                            for path in getattr(args, "repo", []) or []}),
+            "run": sorted({str(Path(path).expanduser().resolve()) for path in getattr(args, "run", []) or []}),
+            "topic": sorted(set(getattr(args, "topic", []) or []))}
+
+
+def clean_repos(scope):
+    if scope["repo"]:
+        return list(map(Path, scope["repo"]))
+    if scope["run"] and not scope["topic"]:
+        return sorted({Path(run).parent.parent for run in scope["run"]})
+    return sorted({path.resolve() for path in registered_repos()} or {purge_current_repo()})
+
+
+def clean_reference_repos(scope):
+    return sorted(set(clean_repos(scope)) | {path.resolve() for path in registered_repos()}
+                  | {purge_current_repo()})
+
+
+def clean_tidy_runs(scope, repos):
+    runs = {Path(run) for run in scope["run"]}
+    found = set()
+    for repo in repos:
+        if scope["topic"]:
+            for tid in scope["topic"]:
+                data = read_json_strict(topic_dir(repo, tid) / "topic.json", {})
+                if data:
+                    found.add(tid)
+                for task in (data.get("tasks") or {}).values():
+                    name = task.get("run")
+                    if name and Path(name).name == name and name not in (".", ".."):
+                        run = repo / ".cc-dispatch" / name
+                        if run.is_dir():
+                            runs.add(run)
+        elif not scope["run"]:
+            runs.update(run for run in clean_repo_runs(repo)
+                        if any((run / name).exists() for name in ("state.json", "control.json", "agents")))
+    if set(scope["topic"]) - found:
+        fail("Topic 不存在：" + ", ".join(sorted(set(scope["topic"]) - found)),
+             failure="TOPIC_NOT_FOUND", code=3)
+    if any(run.parent.parent not in repos or run.parent.name != ".cc-dispatch" for run in runs):
+        fail("--run 不在所选仓库范围内", failure="BAD_SCOPE", code=2)
+    return sorted(runs)
+
+
+def clean_tidy_plans(plan):
+    return [plan] if "run" in plan else plan.get("runs", [])
+
+
+def clean_tidy_summary(plans, blocked):
+    result = (plans[0].copy() if len(plans) == 1 else {
+        "plan": clean_hash(plans), "runs": plans,
+        "tidy": [{**item, "run": plan["run"]} for plan in plans for item in plan["tidy"]],
+        "keep": [{**item, "run": plan["run"]} for plan in plans for item in plan["keep"]],
+        "unmerged": [f"{plan['run']}:{call}" for plan in plans for call in plan["unmerged"]]})
+    return {**result, "blocked": blocked}
+
+
+def clean_orphan_matches(item, runs):
+    if not item["repo"]:
+        return False
+    repo = Path(item["repo"]).resolve()
+    runs = [Path(run).resolve() for run in runs if Path(run).resolve().parent.parent == repo]
+    if item["kind"] == "branch":
+        return any(item["target"].startswith(f"cc/{name}/") for run in runs
+                   for name in (run.name, run.name.split("-", 1)[-1]))
+    target = Path(item["target"])
+    root = (repo.parent / ".cc-dispatch-wt" / repo.name).resolve()
+    return (target.is_relative_to(root) and target != root
+            and run_of_worktree(target.relative_to(root).parts[0], runs) is not None)
+
+
+def clean_backup_root(kind):
+    return {"legacy": hd_format.GLOBAL, "legacy-dir": Path.home() / ".cc-dispatch-backup",
+            "settings": Path.home() / ".claude", "migrate": hd_format.GLOBAL / "backups"}[kind]
+
+
+def clean_backup_path(path, kind):
+    root = Path(os.path.abspath(clean_backup_root(kind)))
+    path = Path(os.path.abspath(path))
+    try:
+        parts = path.relative_to(root).parts
+        if (not parts or kind == "migrate" and (len(parts) not in (1, 2) or not parts[0].startswith("migrate-"))
+                or kind != "migrate" and len(parts) != 1
+                or kind == "legacy" and not parts[0].startswith("backup-")
+                or kind == "settings" and not parts[0].startswith("settings.json.bak-cc-dispatch-")):
+            return False
+        if kind == "migrate" and hd_format.GLOBAL.is_symlink():
+            return False
+        current = root
+        for part in ("", *parts):
+            current /= part
+            if current.is_symlink():
+                return False
+        return path.resolve().is_relative_to(root.resolve())
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def clean_backup_remove_entry(directory_fd, name):
+    entry = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+    if not stat.S_ISDIR(entry.st_mode):
+        os.unlink(name, dir_fd=directory_fd)
+        return
+    child_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory_fd)
+    try:
+        for child in os.listdir(child_fd):
+            clean_backup_remove_entry(child_fd, child)
+    finally:
+        os.close(child_fd)
+    os.rmdir(name, dir_fd=directory_fd)
+
+
+def clean_backup_remove(path, kind):
+    if not clean_backup_path(path, kind):
+        raise OSError("备份路径已越界或包含符号链接，请重新预览 clean plan")
+    root = hd_format.GLOBAL if kind == "migrate" else clean_backup_root(kind)
+    root = Path(os.path.abspath(root))
+    parts = Path(os.path.abspath(path)).relative_to(root).parts
+    with contextlib.ExitStack() as opened:
+        directory_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        opened.callback(os.close, directory_fd)
+        for part in parts[:-1]:
+            directory_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory_fd)
+            opened.callback(os.close, directory_fd)
+        clean_backup_remove_entry(directory_fd, parts[-1])
+
+
+def clean_backups(scope):
+    candidates = []
+    for kind, pattern in (("legacy", "backup-*"), ("legacy-dir", "*"),
+                          ("settings", "settings.json.bak-cc-dispatch-*"), ("migrate", "migrate-*")):
+        root = clean_backup_root(kind)
+        if root.is_symlink() or kind == "migrate" and hd_format.GLOBAL.is_symlink() or not root.is_dir():
+            continue
+        for path in sorted(root.glob(pattern)):
+            if not clean_backup_path(path, kind):
+                continue
+            if kind == "migrate":
+                if not path.is_dir():
+                    continue
+                children = sorted(child for child in path.glob("*") if clean_backup_path(child, kind) and child.is_dir())
+                candidates += [(child, kind) for child in children or [path]]
+            else:
+                candidates.append((path, kind))
+    items, latest = [], {}
+    repos = clean_repos(scope)
+    if scope["run"] or scope["topic"]:
+        return {"items": []}
+    for path, kind in sorted(candidates):
+        if not clean_backup_path(path, kind) or not path.exists():
+            continue
+        repo = None
+        if kind == "migrate":
+            manifest = read_json_strict(path / "manifest.json", {})
+            origin = manifest.get("repo") or manifest.get("repository")
+            if origin:
+                repo = str(Path(origin).expanduser().resolve())
+            else:
+                repo = next((str(repo) for repo in repos
+                             if path.name == f"{repo.name}-{hd_format.repo_key(repo)[:8]}"), None)
+            if scope["repo"] and repo not in scope["repo"]:
+                continue
+        stamp = path.stat()
+        content = (hd_format.fingerprint(path) if path.is_dir()
+                   else hashlib.sha256(path.read_bytes()).hexdigest())
+        item = {"id": "backups-" + clean_hash(str(path)), "kind": kind, "target": str(path),
+                "repo": repo, "branch": None, "safe": False, "mtime": stamp.st_mtime_ns,
+                "fingerprint": content, "why": "备份，需逐项确认"}
+        items.append(item)
+        if kind == "migrate":
+            key = repo or path.name
+            if key not in latest or (path.parent.name, item["target"]) > (
+                    Path(latest[key]["target"]).parent.name, latest[key]["target"]):
+                latest[key] = item
+    for item in latest.values():
+        item["why"] = "最近的恢复备份；需逐项确认"
+    return {"items": items}
+
+
+def build_clean_plan(args):
+    scope = clean_scope(args)
+    repos = clean_repos(scope)
+    known = clean_reference_repos(scope)
+    outdated = [str(repo) for repo in known if not hd_format.is_current(repo)]
+    blocked = "先迁移 " + "、".join(outdated) if outdated else None
+    kinds = {}
+    if "tidy" in scope["kind"]:
+        plans = [build_tidy_plan(run)[0] for run in clean_tidy_runs(scope, repos)] if not blocked else []
+        kinds["tidy"] = clean_tidy_summary(plans, blocked)
+    if "archived" in scope["kind"]:
+        if blocked:
+            kinds["archived"] = {"repos": list(map(str, repos)), "topics": [], "runs": [], "worktrees": [],
+                                 "folders": [], "branches": [], "tabs": [], "spaces": [], "kept_windows": [],
+                                 "sessions": {"delete": [], "keep": []}, "temp": [],
+                                 "batches": {"delete": [], "trim": []}, "blocked": blocked}
+        else:
+            kinds["archived"] = build_purge_plan(argparse.Namespace(
+                repo=list(map(str, repos)), run=scope["run"], topic=scope["topic"]))[0]
+        if "tidy" in kinds and not blocked:
+            deleted = {str(Path(row["repo"]) / ".cc-dispatch" / row["run"])
+                       for row in kinds["archived"]["runs"]}
+            kinds["tidy"] = clean_tidy_summary(
+                [plan for plan in clean_tidy_plans(kinds["tidy"]) if plan["run"] not in deleted], blocked)
+    if "orphans" in scope["kind"]:
+        orphan = build_sweep_plan(repos) if not blocked else {"items": [], "tidy": []}
+        if scope["run"] or scope["topic"]:
+            selected = clean_tidy_runs(scope, repos) if not blocked else []
+            orphan["items"] = [item for item in orphan["items"] if clean_orphan_matches(item, selected)]
+        for item in orphan["items"]:
+            item["id"] = "orphans-" + clean_hash([item["kind"], item["repo"], item["target"]])
+            if item["kind"] == "branch":
+                item["head"] = git_out("-C", item["repo"], "rev-parse", item["branch"])
+        kinds["orphans"] = {"items": orphan["items"], "tidy": orphan["tidy"], "blocked": blocked}
+    if "backups" in scope["kind"]:
+        kinds["backups"] = clean_backups(scope)
+    if "orphans" in kinds:
+        owned = set()
+        branches = set()
+        archived = kinds.get("archived", {})
+        owned.update(archived.get("worktrees", []))
+        owned.update(archived.get("folders", []))
+        branches.update((row["repo"], row["branch"]) for row in archived.get("branches", []))
+        for plan in clean_tidy_plans(kinds.get("tidy", {})):
+            for item in plan["tidy"]:
+                if item.get("worktree"):
+                    owned.add(item["worktree"])
+                if item.get("branch"):
+                    branches.add((str(Path(plan["run"]).parent.parent), item["branch"]))
+        kinds["orphans"]["items"] = [item for item in kinds["orphans"]["items"]
+            if (item["repo"], item["branch"]) not in branches and not any(
+                Path(item["target"]) == Path(path) or Path(path) in Path(item["target"]).parents
+                or Path(item["target"]) in Path(path).parents for path in owned)]
+    result = {"scope": scope, "kinds": kinds}
+    signature = {**kinds}
+    if "tidy" in signature:
+        signature["tidy"] = {"blocked": kinds["tidy"]["blocked"], "plans": [
+            {"run": child["run"], "plan": child["plan"]} for child in clean_tidy_plans(kinds["tidy"])]}
+    return {"plan": clean_hash({"scope": scope, "kinds": signature}), **result}
+
+
+def clean_authority(plan):
+    kinds = plan["kinds"]
+    archived = kinds.get("archived", {})
+    if (archived.get("topics") or archived.get("runs") or archived.get("batches", {}).get("delete")
+            or archived.get("batches", {}).get("trim")):
+        require_purge_user()
+    tidy = kinds.get("tidy", {})
+    if not tidy.get("blocked"):
+        for child in clean_tidy_plans(tidy):
+            tidy_authority(Path(child["run"]))
+            tidy_topic_hold(Path(child["run"]))
+    for kind, child in kinds.items():
+        if child.get("blocked"):
+            if isinstance(child["blocked"], str) and "backups" in kinds:
+                continue
+            failure = "DATA_OUTDATED" if isinstance(child["blocked"], str) else "DELETE_BLOCKED"
+            if kind == "archived" and isinstance(child["blocked"], list):
+                unarchived = {f"{tid}: NOT_ARCHIVED" for tid in plan["scope"]["topic"]}
+                unarchived.update(f"{Path(run).name}: not archived" for run in plan["scope"]["run"])
+                if unarchived.intersection(child["blocked"]):
+                    failure = "NOT_ARCHIVED"
+            fail("清理被阻挡：" + str(child["blocked"]),
+                 failure=failure, code=3)
+
+
+def clean_operation_repos(plan):
+    repos = set(clean_repos(plan["scope"]))
+    kinds = plan["kinds"]
+    if any(kind != "backups" and not child.get("blocked") for kind, child in kinds.items()):
+        repos.update(clean_reference_repos(plan["scope"]))
+    for child in clean_tidy_plans(kinds.get("tidy", {})):
+        repo = Path(child["run"]).parent.parent
+        repos.add(repo)
+        for item in child["tidy"]:
+            repos.add(worktree_repo(item.get("worktree"), repo))
+    archived = kinds.get("archived", {})
+    repos.update(map(Path, archived.get("repos", [])))
+    repos.update(Path(item["repo"]) for item in archived.get("branches", []))
+    fallback = next(iter(sorted(repos)), Path.cwd())
+    for path in archived.get("worktrees", []) + archived.get("folders", []):
+        repos.add(worktree_repo(path, fallback))
+    for kind in ("orphans", "backups"):
+        for item in kinds.get(kind, {}).get("items", []):
+            if item.get("repo"):
+                repo = Path(item["repo"])
+                repos.add(repo)
+                if item["kind"] == "worktree":
+                    repos.add(worktree_repo(item["target"], repo))
+    return {repo.resolve() for repo in repos}
+
+
+def cmd_clean(args):
+    if args.clean_cmd == "request":
+        return cmd_clean_request(args)
+    scope = clean_scope(args)
+    if args.clean_cmd == "run" and scope["kind"] == ["archived"]:
+        require_purge_user()
+    if (args.clean_cmd == "run" and scope["kind"] == ["tidy"]
+            and all(hd_format.is_current(repo) for repo in clean_reference_repos(scope))):
+        for run in scope["run"]:
+            tidy_authority(Path(run))
+            tidy_topic_hold(Path(run))
+    plan = build_clean_plan(args)
+    if args.clean_cmd == "plan":
+        if getattr(args, "json", False):
             print(json.dumps(plan, ensure_ascii=False, indent=2))
             return
-        out(plan=plan["plan"], safe=sum(i["safe"] for i in plan["items"]),
-            ask=sum(not i["safe"] for i in plan["items"]), tidy_runs=len(plan["tidy"]))
-        for i in plan["items"]:
-            print(f"{'SAFE' if i['safe'] else 'ASK'}={i['kind']}\t{i['target']}\t{i['why']}")
-        for t in plan["tidy"]:
-            print(f"TIDY_RUN={t['run']}\t{t['untidied']} 个子 agent 还没整理")
-        return
-    plan = build_sweep_plan()
-    if plan["plan"] != a.plan:
         out(plan=plan["plan"])
-        fail("清理清单已变化，请重新运行 sweep plan 并重新确认", failure="PLAN_CHANGED", code=3)
-    also = {str(Path(t).resolve()) for t in a.also}
-    unknown = also - {i["target"] for i in plan["items"] if not i["safe"]}
+        for kind, child in plan["kinds"].items():
+            if child.get("blocked"):
+                out(kind=kind, blocked=child["blocked"])
+                continue
+            if kind == "tidy":
+                out(tidy=len(child["tidy"]), keep=len(child["keep"]), unmerged=",".join(child["unmerged"]) or "none")
+                for item in child["tidy"]:
+                    print(f"TIDY_CALL={item['call']}\t{item['kind']}\t{clean_line(item['title'])}")
+                for item in child["keep"]:
+                    print(f"KEEP_CALL={item['call']}\t{item['reason']}\t{item['text']}\t{clean_line(item['title'])}")
+            elif kind == "archived":
+                out(topics=len(child["topics"]), runs=len(child["runs"]), worktrees=len(child["worktrees"]),
+                    branches=len(child["branches"]), sessions=len(child["sessions"]["delete"]),
+                    kept_sessions=len(child["sessions"]["keep"]), spaces=len(child["spaces"]), tabs=len(child["tabs"]))
+            else:
+                for item in child["items"]:
+                    print(f"{'SAFE' if item['safe'] else 'ASK'}={item['id']}\t{item['target']}\t{item['why']}")
+        if "orphans" in plan["kinds"]:
+            out(working=len(working_helpers()), limit=config_lib().limit(), queued=len(queue_rows()))
+        return
+
+    def check(current):
+        if current["plan"] != args.plan:
+            out(plan=current["plan"])
+            fail("清理清单已变化，请重新运行 clean plan 并确认", failure="PLAN_CHANGED", code=3)
+        clean_authority(current)
+
+    check(plan)
+    selected = set(getattr(args, "select", []) or [])
+    items = [item for kind in ("orphans", "backups") for item in plan["kinds"].get(kind, {}).get("items", [])]
+    unknown = selected - {item["id"] for item in items}
     if unknown:
-        fail(f"--also 只能是清单里标 ASK 的项：{', '.join(sorted(unknown))}", failure="NOT_IN_PLAN", code=2)
+        fail("--select 只能指定清单中的项：" + ", ".join(sorted(unknown)), failure="NOT_IN_PLAN", code=2)
+    repos = clean_operation_repos(plan)
     removed = failed = 0
-    for i in plan["items"]:
-        if not i["safe"] and i["target"] not in also:
-            continue
-        error = sweep_remove(i)
-        if error:
-            failed += 1
-            print(f"FAILED={i['kind']}\t{i['target']}\t{clean_line(error)}")
-        else:
-            removed += 1
-            print(f"REMOVED={i['kind']}\t{i['target']}" + (f"\tbranch={i['branch']}" if i["branch"] else ""))
-    for repo in {i["repo"] for i in plan["items"] if i["repo"]}:
-        subprocess.run(["git", "-C", repo, "worktree", "prune"], capture_output=True)
-    out(removed=removed, failed=failed)
+    try:
+        with contextlib.ExitStack() as locks:
+            for repo in sorted(repos):
+                locks.enter_context(hd_format.ops_lock(repo))
+            plan = build_clean_plan(args)
+            check(plan)
+            if clean_operation_repos(plan) - repos:
+                fail("清理资源所属仓库已变化，请重新预览 clean plan", failure="PLAN_CHANGED", code=3)
+            kinds = plan["kinds"]
+            if not kinds.get("tidy", {}).get("blocked"):
+                for child in clean_tidy_plans(kinds.get("tidy", {})):
+                    tidy_execute(Path(child["run"]), child)
+            archived = kinds.get("archived")
+            if archived is not None and not archived["blocked"] and (
+                    archived["topics"] or archived["runs"] or archived["batches"]["delete"] or archived["batches"]["trim"]):
+                counts = execute_purge(argparse.Namespace(repo=list(map(str, clean_repos(plan["scope"]))),
+                    run=plan["scope"]["run"], topic=plan["scope"]["topic"], plan=archived["plan"]))
+                out(runs=counts["runs"], helpers=counts["helpers"], closed=counts["closed"],
+                    reports=counts["reports"], snapshots=counts["snapshots"])
+                for item in archived["runs"]:
+                    out(deleted=Path(item["repo"]) / ".cc-dispatch" / item["run"])
+                for item in archived["topics"]:
+                    out(deleted=item["id"])
+            for kind in ("orphans", "backups"):
+                child = kinds.get(kind, {})
+                if child.get("blocked"):
+                    continue
+                for item in child.get("items", []):
+                    if not item["safe"] and item["id"] not in selected:
+                        continue
+                    error = sweep_remove(item)
+                    if error:
+                        failed += 1
+                        print(f"FAILED={item['kind']}\t{item['target']}\t{clean_line(error)}")
+                    else:
+                        removed += 1
+                        print(f"REMOVED={item['kind']}\t{item['target']}")
+    except hd_format.Busy as error:
+        fail(f"仓库运维锁被占用：{error}", failure="REPO_BUSY", code=3)
+    if "orphans" in plan["kinds"] or "backups" in plan["kinds"]:
+        out(removed=removed, failed=failed)
+    if failed:
+        fail("部分清理失败，请重新预览后重试", failure="CLEAN_PARTIAL", code=3)
 
 
-def cmd_purge(a):
-    if a.purge_cmd == "request":
-        return cmd_purge_request(a)
-    if a.purge_cmd == "run":
-        return execute_purge(a)
-    plan, _ = build_purge_plan(a)
-    if a.json:
-        print(json.dumps(plan, ensure_ascii=False, indent=2))
-    else:
-        out(plan=plan["plan"], topics=len(plan["topics"]), runs=len(plan["runs"]),
-            worktrees=len(plan["worktrees"]), branches=len(plan["branches"]),
-            sessions=len(plan["sessions"]["delete"]), kept_sessions=len(plan["sessions"]["keep"]),
-            spaces=len(plan["spaces"]), tabs=len(plan["tabs"]))
-        for reason in plan["blocked"]:
-            out(blocked=reason)
-
-
-def cmd_purge_request(a):
-    path = REPOS.parent / "purge-request.json"
-    if a.close:
+def cmd_clean_request(args):
+    path = hd_format.GLOBAL / "clean-request.json"
+    if args.close:
         require_purge_user()
     elif not os.environ.get("HC_TERMINAL_ID"):
-        fail("purge request needs a herdr terminal", failure="NOT_IN_HERDR", code=3)
-    with file_lock(path.with_name(".purge-request.lock")):
+        fail("clean request 需要 herdr 终端", failure="NOT_IN_HERDR", code=3)
+    with file_lock(path.with_name(".clean-request.lock")):
         previous = read_json_strict(path, {})
-        if a.close:
-            if previous.get("id") != a.close:
-                fail("purge request not found", failure="REQUEST_NOT_FOUND", code=3)
+        if args.close:
+            if previous.get("id") != args.close:
+                fail("找不到清理申请", failure="REQUEST_NOT_FOUND", code=3)
             if previous.get("state") == "open":
-                previous.update(state=a.state, result=a.result)
+                previous.update(state=args.state, result=args.result)
                 write_json(path, previous)
-                terminal = (previous.get("by") or {}).get("terminal")
+                terminal = previous.get("terminal")
                 info = purge_terminal(terminal) if terminal else None
                 if info and info.get("state") == "live":
-                    hc("send", terminal, f"归档删除申请 {a.close}：{a.state}。{a.result or ''}")
+                    hc("send", terminal, f"清理申请 {args.close}：{args.state}。{args.result or ''}")
             out(request=previous["id"], state=previous["state"])
         else:
-            repos, _ = purge_scope(a)
-            me = dispatcher()
             data = (previous if previous.get("state") == "open" else {
-                "id": message_id("purge-"), "at": time.time(),
-                "by": {"terminal": me["parent"], "agent": me["dispatcher_agent"], "session": me["session"]},
+                "id": message_id("clean-"), "terminal": os.environ["HC_TERMINAL_ID"],
                 "state": "open", "result": None})
-            data.update(repos=list(map(str, repos)), why=a.why or "")
+            data.update(scope=clean_scope(args), why=args.why or "")
             write_json(path, data)
             out(request=data["id"])
             print("已请用户在面板确认")
-
-
-def cmd_delete(a):
-    require_purge_user()
-    run = Path(a.run).expanduser().absolute()
-    if not run.is_dir() or run.parent.name != ".cc-dispatch":
-        fail(f"NO_RUN: {run} is not a cc-dispatch run folder", code=2)
-    if not (run / "archived").exists():
-        fail(f"NOT_ARCHIVED: archive {run.name} first", failure="NOT_ARCHIVED", code=2)
-    result = execute_purge(argparse.Namespace(repo=[str(run.parent.parent)], topic=[], run=[str(run)],
-                                             plan=getattr(a, "plan", None)))
-    out(deleted=run, helpers=result["helpers"], closed=result["closed"],
-        reports=result["reports"], snapshots=result["snapshots"])
 
 
 def cmd_retire(a):
@@ -9768,47 +10149,30 @@ def main():
     target.add_argument("--run")
     target.add_argument("--batch")
     tk.add_argument("--force", action="store_true", help="even while the old main agent still runs (the user said so)")
-    dl = sub.add_parser("delete")
-    dl.add_argument("--run", required=True)
-    dl.add_argument("--plan")
-    td = sub.add_parser("tidy")
-    tidy_commands = td.add_subparsers(dest="tidy_cmd", required=True)
-    for name in ("plan", "run"):
-        command = tidy_commands.add_parser(name)
-        command.add_argument("--run", required=True)
-        if name == "plan":
-            command.add_argument("--json", action="store_true")
-        else:
-            command.add_argument("--plan", required=True)
     cd = sub.add_parser("card")
     card_commands = cd.add_subparsers(dest="card_cmd", required=True)
     merged = card_commands.add_parser("merged")
     merged.add_argument("--run", required=True)
     merged.add_argument("--card", required=True)
-    pg = sub.add_parser("purge")
-    purge_commands = pg.add_subparsers(dest="purge_cmd", required=True)
+    clean = sub.add_parser("clean", help="预览、执行或申请清理")
+    clean_commands = clean.add_subparsers(dest="clean_cmd", required=True)
     for name in ("plan", "run", "request"):
-        command = purge_commands.add_parser(name)
+        command = clean_commands.add_parser(name)
+        command.add_argument("--kind", help="tidy,archived,orphans,backups 的组合")
         command.add_argument("--repo", action="append", default=[])
+        command.add_argument("--topic", action="append", default=[])
+        command.add_argument("--run", action="append", default=[])
         if name in ("plan", "run"):
-            command.add_argument("--topic", action="append", default=[])
-            command.add_argument("--run", action="append", default=[])
             if name == "plan":
                 command.add_argument("--json", action="store_true")
             else:
                 command.add_argument("--plan", required=True)
+                command.add_argument("--select", action="append", default=[])
         else:
             command.add_argument("--why")
             command.add_argument("--close")
             command.add_argument("--state", choices=("done", "cancelled"))
             command.add_argument("--result")
-    sw = sub.add_parser("sweep", help="list, then remove, worktrees and temp folders no live run accounts for")
-    sweep_commands = sw.add_subparsers(dest="sweep_cmd", required=True)
-    command = sweep_commands.add_parser("plan")
-    command.add_argument("--json", action="store_true")
-    command = sweep_commands.add_parser("run")
-    command.add_argument("--plan", required=True, help="PLAN= of the sweep plan the user confirmed")
-    command.add_argument("--also", action="append", default=[], help="an ASK item the user agreed to delete")
     rt = sub.add_parser("retire")
     rt.add_argument("--run", required=True)
     rt.add_argument("--keep", action="store_true", help="do not archive it")
@@ -9843,7 +10207,7 @@ def main():
     register_topic_parser(sub)
     a = p.parse_args()
     gate_repo(a)
-    if a.cmd == "purge" and a.purge_cmd == "request":
+    if a.cmd == "clean" and a.clean_cmd == "request":
         if bool(a.close) != bool(a.state):
             p.error("--close and --state must be used together")
         if a.result is not None and not a.close:
@@ -9856,7 +10220,7 @@ def main():
         if not a.all and a.notes:
             p.error("--notes is for handoff --all")
     try:
-        {"main-settings": cmd_main_settings, "owner-input": cmd_owner_input, "topic": cmd_topic, "purge": cmd_purge, "tidy": cmd_tidy, "sweep": cmd_sweep, "card": cmd_card, "recover": cmd_recover, "adopt": cmd_adopt, "takeover": cmd_takeover, "release": cmd_release, "runs": cmd_runs, "delete": cmd_delete, "retire": cmd_retire, "ask": cmd_ask, "handoff": cmd_handoff, "handover": cmd_handover, "probe": cmd_probe, "gate": cmd_gate, "table": cmd_table, "snapshot": cmd_snapshot, "run": cmd_run, "send": cmd_send, "wait": cmd_wait, "collect": cmd_collect,
+        {"main-settings": cmd_main_settings, "owner-input": cmd_owner_input, "topic": cmd_topic, "clean": cmd_clean, "card": cmd_card, "recover": cmd_recover, "adopt": cmd_adopt, "takeover": cmd_takeover, "release": cmd_release, "runs": cmd_runs, "retire": cmd_retire, "ask": cmd_ask, "handoff": cmd_handoff, "handover": cmd_handover, "probe": cmd_probe, "gate": cmd_gate, "table": cmd_table, "snapshot": cmd_snapshot, "run": cmd_run, "send": cmd_send, "wait": cmd_wait, "collect": cmd_collect,
          "status": cmd_status, "diagnose": cmd_diagnose, "cleanup": cmd_cleanup, "freeze": cmd_freeze,
          "pause": cmd_pause, "resume": cmd_resume, "stop": cmd_stop, **handlers}[a.cmd](a)
     except FileUnreadable as e:

@@ -9,7 +9,7 @@ import sys
 import unittest
 from unittest import mock
 
-from test_hd_dispatch import Env, HD, module
+from test_hd_dispatch import Env, HD, clean_command, module
 
 
 class Messages(unittest.TestCase):
@@ -30,7 +30,10 @@ class Messages(unittest.TestCase):
             topic = args[args.index("--topic") + 1]
             data = self.hd.read_json(self.topic_path(topic), {})
             env.setdefault("HC_TERMINAL_ID", (data.get("owner") or {}).get("terminal") or "")
-        result = self.w.hd("topic", command, "--repo", str(self.w.repo), *map(str, args), **env)
+        if command == "clean":
+            result = self.w.clean(*args, **env)
+        else:
+            result = self.w.hd("topic", command, "--repo", str(self.w.repo), *map(str, args), **env)
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return result
 
@@ -70,9 +73,12 @@ class Messages(unittest.TestCase):
     def invoke(self, *args, **env):
         output = io.StringIO()
         with mock.patch.dict(os.environ, self.w.env(**env)), mock.patch.object(
-                sys, "argv", [str(HD), "topic", *map(str, args), "--repo", str(self.w.repo)]):
+                self.hd.hd_format, "GLOBAL", self.hd.REPOS.parent):
             with contextlib.redirect_stdout(output):
-                self.hd.main()
+                command = (clean_command(self.hd, "--repo", self.w.repo, *args[1:]) if args[0] == "clean"
+                           else ["topic", *map(str, args), "--repo", str(self.w.repo)])
+                with mock.patch.object(sys, "argv", [str(HD), *command]):
+                    self.hd.main()
         return output.getvalue()
 
     def bind(self, topic, run, terminal):
@@ -567,7 +573,7 @@ class Messages(unittest.TestCase):
         mid = self.send()
         self.reply(mid)
         self.command("archive", "--topic", self.b, HC_TERMINAL_ID="t2")
-        self.command("delete", "--topic", self.b, HC_TERMINAL_ID="")
+        self.command("clean", "--topic", self.b, HC_TERMINAL_ID="")
         self.assertFalse(self.topic_path(self.b).exists())
         self.assertEqual([item["id"] for item in self.messages(self.b)["items"]], [mid],
                          "only what surviving Topics sent stays, so their answers survive")
@@ -724,7 +730,7 @@ class Messages(unittest.TestCase):
             self.invoke("msg", "--topic", self.a, "--to", self.b, "--text=Note")
             self.invoke("archive", "--topic", self.b, HC_TERMINAL_ID="t2")
             self.invoke("archive", "--topic", self.a)
-            self.invoke("delete", "--topic", self.b, HC_TERMINAL_ID="")
+            self.invoke("clean", "--topic", self.b, HC_TERMINAL_ID="")
             self.hd.flush_outbox(self.w.repo)
         self.assertEqual(held, [])
 

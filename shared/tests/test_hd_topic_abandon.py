@@ -28,7 +28,10 @@ class TopicAbandon(unittest.TestCase):
                 env.setdefault("HC_TERMINAL_ID", self.hd.run_message_controller(run) or "")
         if name in self.hd.TOPIC_WRITER_COMMANDS:
             env.setdefault("HC_TERMINAL_ID", "")
-        result = self.w.hd("topic", name, "--repo", str(self.w.repo), *map(str, args), **env)
+        if name == "clean":
+            result = self.w.clean(*args, **env)
+        else:
+            result = self.w.hd("topic", name, "--repo", str(self.w.repo), *map(str, args), **env)
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return self.w.kv(result)
 
@@ -83,7 +86,7 @@ class TopicAbandon(unittest.TestCase):
         self.assertEqual(self.command("deliver")["DELIVERED"], "")
         self.assertEqual(self.command("stop", "--topic", self.topic)["STOPPED"], "")
         self.assertEqual(self.command("archive", "--topic", self.topic)["ARCHIVED"], self.topic)
-        self.assertEqual(self.command("delete", "--topic", self.topic, HC_TERMINAL_ID="")["DELETED_TOPICS"], "1")
+        self.assertEqual(self.command("clean", "--topic", self.topic, HC_TERMINAL_ID="")["DELETED_TOPICS"], "1")
         self.assertFalse(self.folder.exists())
 
     def test_existing_run_closes_idle_helpers_preserves_reports_and_keeps_directory(self):
@@ -288,7 +291,7 @@ class TopicAbandon(unittest.TestCase):
         self.assertEqual(self.command("archive", "--topic", self.topic)["ARCHIVED"], self.topic)
         self.assertTrue(self.w.run_dir.is_dir())
         self.assertTrue((self.w.run_dir / "asks.json").exists())
-        self.assertEqual(self.command("delete", "--topic", self.topic, HC_TERMINAL_ID="")["DELETED_TOPICS"], "1")
+        self.assertEqual(self.command("clean", "--topic", self.topic, HC_TERMINAL_ID="")["DELETED_TOPICS"], "1")
         self.assertFalse(self.w.run_dir.exists())
 
     def test_missing_topic_and_task_report_existing_failure_codes(self):

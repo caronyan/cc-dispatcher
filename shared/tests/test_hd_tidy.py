@@ -37,11 +37,12 @@ class TidyCommands(unittest.TestCase):
         return meta
 
     def plan(self, run):
-        return json.loads(self.invoke("tidy", "plan", "--run", run, "--json"))
+        plan = json.loads(self.invoke("clean", "plan", "--kind=tidy", "--run", run, "--json"))
+        return {**plan["kinds"]["tidy"], "plan": plan["plan"]}
 
     def execute(self, run, plan=None, code=0, terminal=""):
         plan = plan or self.plan(run)
-        return self.invoke("tidy", "run", "--run", run, "--plan", plan["plan"], code=code, terminal=terminal)
+        return self.invoke("clean", "run", "--kind=tidy", "--run", run, "--plan", plan["plan"], code=code, terminal=terminal)
 
     def meta(self, run, call="a"):
         return self.hd.load(run, call)
@@ -229,7 +230,7 @@ class TidyCommands(unittest.TestCase):
         self.assertEqual(len(first["plan"]), 16)
         self.assertEqual(self.tree(), before)
         self.assertFalse((run / "agents" / "tag").exists())
-        text = self.invoke("tidy", "plan", "--run", run)
+        text = self.invoke("clean", "plan", "--kind=tidy", "--run", run)
         self.assertIn(f"PLAN={first['plan']}", text)
         self.assertIn("TIDY_CALL=a\tread\ta", text)
         self.assertEqual(self.tree(), before)
@@ -326,6 +327,7 @@ class TidyCommands(unittest.TestCase):
         output = self.execute(run, plan, code=3, terminal="t1")
         self.assertIn("FAILURE=NOT_MINE", output)
         self.assertIn("RUN_CONTROL=adopted", output)
+        self.assertIn("clean request", output)
         self.assertIn("TIDIED=1", self.execute(run, plan, terminal="t-new"))
         second = self.run_folder("test-user")
         self.helper(second)
@@ -572,7 +574,7 @@ class TidyCommands(unittest.TestCase):
         messages = self.w.hc_state()["terminals"]["parent"]["sent"]
         expected = (f"[cc-dispatch 面板] 用户整理了 Task「{run.name}」（{run}）。"
                     f"T1 已完成但改动还没合进集成分支：请按流程验收并合并，然后运行 python3 "
-                    f"{Path(self.hd.__file__).resolve()} tidy plan --run {run} 查看，再用 tidy run --run {run} "
+                    f"{Path(self.hd.__file__).resolve()} clean plan --kind=tidy --run {run} 查看，再用 clean run --kind=tidy --run {run} "
                     "--plan <PLAN> 整理它们。")
         self.assertEqual(messages, [expected])
         sends = [command for command in self.w.hc_state()["calls"] if command[0] == "send"]

@@ -33,6 +33,9 @@ class PurgeCommands(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
         self.hd = module()
+        global_path = mock.patch.object(self.hd.hd_format, "GLOBAL", self.hd.REPOS.parent)
+        global_path.start()
+        self.addCleanup(global_path.stop)
         self.base = self.git("symbolic-ref", "--short", "HEAD").strip()
 
     def git(self, *args):
@@ -107,10 +110,11 @@ class PurgeCommands(unittest.TestCase):
         return output.getvalue()
 
     def plan(self, *selectors):
-        return json.loads(self.invoke("purge", "plan", "--repo", self.w.repo, *selectors, "--json"))
+        plan = json.loads(self.invoke("clean", "plan", "--kind=archived", "--repo", self.w.repo, *selectors, "--json"))
+        return {**plan["kinds"]["archived"], "plan": plan["plan"]}
 
     def execute(self, plan, *selectors, code=0):
-        return self.invoke("purge", "run", "--repo", self.w.repo, *selectors, "--plan", plan["plan"], code=code)
+        return self.invoke("clean", "run", "--kind=archived", "--repo", self.w.repo, *selectors, "--plan", plan["plan"], code=code)
 
     def tree(self):
         # fake_hc records read-only observations in hc.json; all actual purge resources are compared.
@@ -154,9 +158,9 @@ class PurgeCommands(unittest.TestCase):
         self.topic(runs=[run])
         plan = self.plan()
         before = self.tree()
-        for command in (("purge", "run", "--plan", plan["plan"], "--repo", self.w.repo),
-                        ("topic", "delete", "--repo", self.w.repo, "--topic", "old"),
-                        ("delete", "--run", run)):
+        for command in (("clean", "run", "--kind=archived", "--plan", plan["plan"], "--repo", self.w.repo),
+                        ("clean", "run", "--kind=archived", "--plan", plan["plan"], "--repo", self.w.repo, "--topic", "old"),
+                        ("clean", "run", "--kind=archived", "--plan", plan["plan"], "--run", run)):
             with self.subTest(command=command), mock.patch.object(
                     self.hd, "build_purge_plan", side_effect=AssertionError("reject identity first")):
                 self.assertIn("FAILURE=USER_ONLY", self.invoke(*command, terminal="t1", code=3))
@@ -168,7 +172,7 @@ class PurgeCommands(unittest.TestCase):
         self.assertIn("PLAN=", text)
         self.assertEqual(self.tree(), before)
         self.assertIn("FAILURE=PLAN_CHANGED", self.invoke(
-            "topic", "delete", "--repo", self.w.repo, "--topic", "old", "--plan", "outdated", code=3))
+            "clean", "run", "--kind=archived", "--repo", self.w.repo, "--topic", "old", "--plan", "outdated", code=3))
 
     def test_plan_does_not_create_wal_or_shm_files_in_native_homes(self):
         run = self.run_folder()
@@ -600,10 +604,10 @@ class PurgeCommands(unittest.TestCase):
                 native_paths = [*claude_paths, codex_old, codex_recovered, codex_discovered,
                                 unindexed, handoff_log, *agy_paths, db, history, index]
                 native_before = {path: path.read_bytes() for path in native_paths}
-                plan = json.loads(self.invoke("tidy", "plan", "--run", run, "--json"))
-                self.assertNotIn("sessions", plan["tidy"][0])
+                plan = json.loads(self.invoke("clean", "plan", "--kind=tidy", "--run", run, "--json"))
+                self.assertNotIn("sessions", plan["kinds"]["tidy"]["tidy"][0])
                 self.assertIn("TIDIED_CALLS=a", self.invoke(
-                    "tidy", "run", "--run", run, "--plan", plan["plan"]))
+                    "clean", "run", "--kind=tidy", "--run", run, "--plan", plan["plan"]))
                 self.assertTrue(self.hd.load(run, "a")["tidied"])
                 self.assertFalse(temporary.exists())
                 self.assertTrue((directory / "report-r3.json").exists())
@@ -614,7 +618,7 @@ class PurgeCommands(unittest.TestCase):
                                      {*codex_ids, command + "-claude-old", command + "-claude-current", agy_id})
                     self.execute(deletion, "--run", run)
                 else:
-                    self.invoke("delete", "--run", run)
+                    self.execute(self.plan("--run", run), "--run", run)
                 self.assertFalse(run.exists())
                 for path in native_paths[:-3]:
                     self.assertFalse(path.exists(), path)
@@ -630,11 +634,11 @@ class PurgeCommands(unittest.TestCase):
         first = self.run_folder()
         self.topic(runs=[first])
         plan = self.plan("--topic", "old")
-        output = self.invoke("topic", "delete", "--repo", self.w.repo, "--topic", "old", "--plan", plan["plan"])
+        output = self.execute(plan, "--topic", "old")
         self.assertIn("DELETED=old", output)
         second = self.run_folder("dev-single")
         self.git("branch", "cc/single/T1")
-        output = self.invoke("delete", "--run", second)
+        output = self.execute(self.plan("--run", second), "--run", second)
         self.assertIn("DELETED=" + str(second), output)
         self.assertEqual(self.git("branch", "--list", "cc/single/*").strip(), "")
 
@@ -709,35 +713,35 @@ class PurgeCommands(unittest.TestCase):
     def test_requests_are_one_open_record_users_close_and_notify_only_the_initiator(self):
         run = self.run_folder()
         before = self.tree()
-        self.assertIn("FAILURE=NOT_IN_HERDR", self.invoke("purge", "request", code=3))
+        self.assertIn("FAILURE=NOT_IN_HERDR", self.invoke("clean", "request", code=3))
         self.assertEqual(self.tree(), before)
-        output = self.invoke("purge", "request", "--repo", self.w.repo, "--why", "first", terminal="t1")
+        output = self.invoke("clean", "request", "--repo", self.w.repo, "--why", "first", terminal="t1")
         self.assertIn("已请用户在面板确认", output)
-        path = self.hd.REPOS.parent / "purge-request.json"
+        path = self.hd.REPOS.parent / "clean-request.json"
         first = json.loads(path.read_text())
-        self.assertEqual(set(first), {"id", "at", "by", "repos", "why", "state", "result"})
-        self.assertEqual(first["by"]["terminal"], "t1")
-        self.invoke("purge", "request", "--repo", self.w.repo, "--why", "updated", terminal="t1")
+        self.assertEqual(set(first), {"id", "scope", "terminal", "why", "state", "result"})
+        self.assertEqual(first["terminal"], "t1")
+        self.invoke("clean", "request", "--repo", self.w.repo, "--why", "updated", terminal="t1")
         self.assertEqual(json.loads(path.read_text())["id"], first["id"])
         self.assertEqual(json.loads(path.read_text())["why"], "updated")
-        self.invoke("purge", "request", "--repo", self.w.repo, "--why", "another agent", terminal="other")
-        self.assertEqual(json.loads(path.read_text())["by"], first["by"])
-        self.assertEqual(json.loads(path.read_text())["at"], first["at"])
+        self.invoke("clean", "request", "--repo", self.w.repo, "--why", "another agent", terminal="other")
+        self.assertEqual(json.loads(path.read_text())["terminal"], first["terminal"])
+        self.assertEqual(json.loads(path.read_text())["scope"], first["scope"])
         before = self.tree()
-        text = self.invoke("purge", "request", "--close", first["id"], "--state", "done",
+        text = self.invoke("clean", "request", "--close", first["id"], "--state", "done",
                            terminal="t1", code=3)
         self.assertIn("FAILURE=USER_ONLY", text)
         self.assertEqual(self.tree(), before)
-        self.invoke("purge", "request", "--close", first["id"], "--state", "done", "--result", "finished")
+        self.invoke("clean", "request", "--close", first["id"], "--state", "done", "--result", "finished")
         self.assertEqual(json.loads(path.read_text())["result"], "finished")
         sends = [call for call in self.w.hc_state()["calls"] if call[0] == "send"]
         self.assertEqual(len(sends), 1)
         self.assertEqual(sends[0][1], "t1")
         self.assertIn("finished", sends[0][2])
-        self.invoke("purge", "request", "--close", first["id"], "--state", "done")
+        self.invoke("clean", "request", "--close", first["id"], "--state", "done")
         self.assertEqual(len([call for call in self.w.hc_state()["calls"] if call[0] == "send"]), 1)
         self.assertTrue(run.exists())
-        self.invoke("purge", "request", "--repo", self.w.repo, terminal="t1")
+        self.invoke("clean", "request", "--repo", self.w.repo, terminal="t1")
         self.assertNotEqual(json.loads(path.read_text())["id"], first["id"])
 
 

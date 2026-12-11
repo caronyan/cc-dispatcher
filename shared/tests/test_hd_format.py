@@ -297,9 +297,13 @@ class EntryGates(unittest.TestCase):
         self.unsupported("BAD")
         new = self.w.root / "new"
         new.mkdir()
-        code, output = self.invoke("purge", "plan", "--repo", new, "--repo", self.w.repo)
-        self.assertEqual(code, 3, output)
-        self.assertIn("FAILURE=DATA_FORMAT_BAD", output)
+        code, output = self.invoke("clean", "plan", "--repo", new, "--repo", self.w.repo, "--json")
+        self.assertEqual(code, 0, output)
+        plan = json.loads(output)
+        for kind in ("tidy", "archived", "orphans"):
+            self.assertIn(str(self.w.repo), plan["kinds"][kind]["blocked"])
+        self.assertIsNone(plan["kinds"]["backups"].get("blocked"))
+        self.assertIn("items", plan["kinds"]["backups"])
         self.assertFalse((new / ".cc-dispatch").exists())
 
     def test_first_topic_start_stamps_a_precreated_empty_run(self):

@@ -12,7 +12,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
-from test_hd_dispatch import Env, HD, module
+from test_hd_dispatch import Env, HD, clean_command, module
 
 
 class TopicDepends(unittest.TestCase):
@@ -60,8 +60,10 @@ class TopicDepends(unittest.TestCase):
             run = self.hd.Path(args[args.index("--run") + 1])
             env.setdefault("HC_TERMINAL_ID", self.hd.run_message_controller(run))
         with mock.patch.dict(os.environ, self.w.env(**env)), mock.patch.object(
-                sys, "argv", [str(HD), *map(str, args)]), contextlib.redirect_stdout(output):
-            self.hd.main()
+                self.hd.hd_format, "GLOBAL", self.hd.REPOS.parent), contextlib.redirect_stdout(output):
+            command = clean_command(self.hd, *args[1:]) if args[0] == "clean" else list(map(str, args))
+            with mock.patch.object(sys, "argv", [str(HD), *command]):
+                self.hd.main()
         return output.getvalue()
 
     def topic_path(self, topic):
@@ -660,9 +662,9 @@ class TopicDepends(unittest.TestCase):
         self.command("follow", "--topic", self.a, "--target", self.b)
         self.command("archive", "--topic", self.b)
         with mock.patch.object(self.hd, "flush_outbox", return_value=0), self.assertRaises(SystemExit):
-            self.invoke("topic", "delete", "--repo", self.w.repo, "--topic", self.b, HC_TERMINAL_ID="")
+            self.invoke("clean", "--repo", self.w.repo, "--topic", self.b, HC_TERMINAL_ID="")
         self.assertTrue(self.topic_path(self.b).exists(), "an undelivered outbox keeps the Topic for a retry")
-        self.invoke("topic", "delete", "--repo", self.w.repo, "--topic", self.b, HC_TERMINAL_ID="")
+        self.invoke("clean", "--repo", self.w.repo, "--topic", self.b, HC_TERMINAL_ID="")
         self.assertFalse(self.topic_path(self.b).exists())
         self.assertEqual(self.state()["state"], "missing")
         texts = [m["text"] for m in self.messages()]
@@ -712,7 +714,7 @@ class TopicDepends(unittest.TestCase):
             self.invoke("resume", "--run", self.w.run_dir, HC_TERMINAL_ID="t2")
             self.invoke("topic", "finish", "--run", self.w.run_dir, "--line", "Ready")
             self.invoke("topic", "archive", "--repo", self.w.repo, "--topic", self.b)
-            self.invoke("topic", "delete", "--repo", self.w.repo, "--topic", self.b, HC_TERMINAL_ID="")
+            self.invoke("clean", "--repo", self.w.repo, "--topic", self.b, HC_TERMINAL_ID="")
         self.assertEqual(held, [])
 
     def test_simultaneous_cross_topic_finishes_do_not_deadlock_or_duplicate_notices(self):

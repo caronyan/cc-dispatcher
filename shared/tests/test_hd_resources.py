@@ -115,6 +115,9 @@ class Sweep(RunFixture):
     def setUp(self):
         super().setUp()
         self.hd.remember_repo(self.w.repo)
+        global_path = mock.patch.object(self.hd.hd_format, "GLOBAL", self.hd.REPOS.parent)
+        global_path.start()
+        self.addCleanup(global_path.stop)
         self.wt_root = self.w.repo.parent / ".cc-dispatch-wt" / self.w.repo.name
 
     def git(self, *args, cwd=None):
@@ -127,7 +130,8 @@ class Sweep(RunFixture):
         return path.resolve()
 
     def plan(self):
-        return self.hd.build_sweep_plan()
+        plan = self.hd.build_clean_plan(type("Args", (), {"kind": "orphans", "repo": [], "run": [], "topic": []})())
+        return {**plan["kinds"]["orphans"], "plan": plan["plan"]}
 
     def by_target(self):
         return {Path(i["target"]).name: i for i in self.plan()["items"]}
@@ -162,7 +166,8 @@ class Sweep(RunFixture):
         (dirty / "new.txt").write_text("work")
         (self.wt_root / "leftover").mkdir()
         plan = self.plan()["plan"]
-        text = self.direct("sweep", sweep_cmd="run", plan=plan, also=[str(self.wt_root / "leftover")])
+        text = self.direct("clean", clean_cmd="run", kind="orphans", plan=plan,
+                           select=[self.by_target()["leftover"]["id"]])
         self.assertIn("REMOVED=2", text)
         self.assertFalse(clean.exists())
         self.assertFalse((self.wt_root / "leftover").exists())
@@ -173,9 +178,9 @@ class Sweep(RunFixture):
         self.worktree("test-old")
         plan = self.plan()["plan"]
         (self.w.home / "h00aa11").mkdir(parents=True)
-        self.assertIn("FAILURE=PLAN_CHANGED", self.direct("sweep", exit_code=3, sweep_cmd="run", plan=plan, also=[]))
+        self.assertIn("FAILURE=PLAN_CHANGED", self.direct("clean", exit_code=3, clean_cmd="run", kind="orphans", plan=plan, select=[]))
         plan = self.plan()["plan"]
-        text = self.direct("sweep", exit_code=2, sweep_cmd="run", plan=plan, also=[str(self.w.repo)])
+        text = self.direct("clean", exit_code=2, clean_cmd="run", kind="orphans", plan=plan, select=[str(self.w.repo)])
         self.assertIn("FAILURE=NOT_IN_PLAN", text)
         self.assertTrue((self.wt_root / "test-old").exists())
 
