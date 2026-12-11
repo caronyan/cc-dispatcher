@@ -3,7 +3,15 @@ import test from "node:test";
 import { buildCall, callCard, groupCalls } from "../cc-dispatch/mods/cc-dispatch/model.js";
 
 const cards = { T1: { status: "running" }, T2: { status: "merged" }, "T1-review": { status: "pending" } };
-const call = (id, extra = {}) => buildCall({ call: id, open: false, report_check: "ok", ...extra },
+const metaDefaults = {
+  card: null, mode: "", effort: "", round: 1, address: null, parent: null, session: null,
+  space: null, claude_cwd: null, dispatcher_agent: null, mains: [], title: "", dir: "",
+  workdir: "", report: "", schema: "", started_at: 0, hd: null, agent: "codex",
+  claude_sessions: [], tidied: null, acked: null, role: null, model: null, fallback: null,
+  open: true, failure: null, tidy_failed: null,
+};
+
+const call = (id, extra = {}) => buildCall({ ...metaDefaults, call: id, name: id, open: false, report_check: "ok", ...extra },
   "/r/.cc-dispatch/dev-one", []);
 
 test("card ownership uses explicit metadata before exact and longest legacy names", () => {

@@ -46,10 +46,9 @@ test("dependency refs parse strictly and serialize local, cross-Topic and empty 
   assert.equal(model.taskRefs("A", ["broken-ref"]), "broken-ref");
 });
 
-test("dependency choices exclude self, implicit/deleting Topics, other repos and machines; archived Tasks remain", () => {
+test("dependency choices exclude self, deleting Topics, other repos and machines; archived Tasks remain", () => {
   const topics = topicsFixture();
-  topics.push({ id: "history", title: "History", implicit: true, tasks: [{ id: "k1" }] },
-    { id: "remote", title: "Other machine", on: "remote", repo: "/r", tasks: [{ id: "k1" }] });
+  topics.push({ id: "remote", title: "Other machine", on: "remote", repo: "/r", tasks: [{ id: "k1" }] });
   const groups = choices(topics), all = rows(groups);
   assert.deepEqual(groups.map((group) => group.id), ["A", "B", "C", "deleted"]);
   assert.deepEqual(groups[0].tasks.filter((task) => !task.missing).map((task) => task.id), ["k2", "k3", "k4", "k5", "k6", "k10"]);
@@ -158,12 +157,12 @@ test("expanded draft actions and folded dependency/cycle warnings open the same 
   assert.equal(p.on, "remote");
 });
 
-test("bound Tasks and archived, deleting or implicit Topics have no edit-dependency entry", () => {
+test("bound Tasks and archived or deleting Topics have no edit-dependency entry", () => {
   const topics = topicsFixture(), { topic, task } = sourceTask(topics), h = harness();
   preparePanel(h, topics);
   for (const [peer, item] of [
     [{ ...topic, repo: model.topicRepo(topic), archived: 1 }, task], [{ ...topic, repo: model.topicRepo(topic), deleting: true }, task],
-    [{ ...topic, repo: model.topicRepo(topic), implicit: true }, task], [topic, { ...task, runDir: "/r/.cc-dispatch/dev-bound" }],
+    [topic, { ...task, runDir: "/r/.cc-dispatch/dev-bound" }],
   ]) {
     h.view.fold.set(`${model.topicKey(topic)}|k1`, false);
     const rendered = h.view.renderTask(colors("dark"), peer, item);

@@ -7,6 +7,14 @@ import { join } from "node:path";
 import { findRepo, knownRoots, loadRuns, loadReport, loadTask, loadDiff, earlierReports, handOver, topicCmd, loadSummary, loadOwnerDraft, loadHandoffPrompt } from "../cc-dispatch/mods/cc-dispatch/loader.js";
 import { TOPIC_SCRIPT, topicRepo, topicKey, findTopic } from "../cc-dispatch/mods/cc-dispatch/model.js";
 
+const metaDefaults = {
+  card: null, mode: "", effort: "", round: 1, address: null, parent: null, session: null,
+  space: null, claude_cwd: null, dispatcher_agent: null, mains: [], title: "", dir: "",
+  workdir: "", report: "", schema: "", started_at: 0, hd: null, agent: "codex",
+  claude_sessions: [], tidied: null, acked: null, role: null, model: null, fallback: null,
+  open: true, failure: null, tidy_failed: null,
+};
+
 const latest = readFileSync(new URL("../../shared/scripts/migrations/LATEST", import.meta.url), "utf8");
 const panelHome = realpathSync(mkdtempSync(join(tmpdir(), "ccd-panel-home-")));
 const panelScripts = join(panelHome, ".claude/skills/cc-herdr-dispatch-dev/shared/scripts");
@@ -56,15 +64,20 @@ test("owner input ignores dim suggestions while preserving typed drafts and unkn
   }
 });
 
-function fixture() {
+function fixture(topicId = "topic-a") {
   const repo = realpathSync(mkdtempSync(join(tmpdir(), "ccd-")));
   execFileSync("git", ["init", "-q", repo]);
   const run = join(repo, ".cc-dispatch", "review-0107");
   const agent = join(run, "agents", "a");
   mkdirSync(agent, { recursive: true });
   writeFileSync(join(repo, ".cc-dispatch/format.json"), JSON.stringify({ format: Number(latest) }) + "\n");
+  const topic = join(repo, ".cc-dispatch/topics", topicId);
+  mkdirSync(topic, { recursive: true });
+  writeFileSync(join(topic, "topic.json"), JSON.stringify({ id: topicId, tasks: { k1: { run: "review-0107", kind: "review" } } }));
+  writeFileSync(join(topic, "backlog.json"), JSON.stringify({ items: [] }));
+  writeFileSync(join(run, "state.json"), JSON.stringify({ topic: topicId, task: "k1" }));
   const report = join(repo, "report.json");
-  writeFileSync(join(agent, "meta.json"), JSON.stringify({ call: "a", name: "review-a", mode: "read", effort: "high",
+  writeFileSync(join(agent, "meta.json"), JSON.stringify({ ...metaDefaults, call: "a", name: "review-a", mode: "read", effort: "high",
     dir: repo, round: 2, report, agent_dir: agent, started_at: 1, report_check: "ok" }));
   writeFileSync(join(agent, "task-2.md"), "# 任务 a（第 2 轮）\n");
   writeFileSync(report, '{"ok":true}');
@@ -93,7 +106,7 @@ test("loadRuns reads the repo's runs and the ones live helpers point at", async 
 });
 
 test("loadRuns preserves same Topic IDs and run basenames across repositories", async () => {
-  const repos = [fixture(), fixture()];
+  const repos = [fixture("A"), fixture("A")];
   for (const [index, { repo, run }] of repos.entries()) {
     writeFileSync(join(run, "state.json"), JSON.stringify(index ? { finished: 8 } : { title: "First" }));
     writeFileSync(join(run, "control.json"), JSON.stringify({ state: index ? "stopped" : "paused" }));
@@ -302,25 +315,19 @@ test("topicCmd stop launches hd_dispatch.py through nohup in the background", as
   assert.deepEqual(JSON.parse(readFileSync(output, "utf8")), args);
 });
 
-test("loadSummary reads scanned explicit summaries including empty drafts, and historical documents in order", async () => {
-  const { repo, run } = fixture(), dir = join(repo, ".cc-dispatch/topics/draft");
+test("loadSummary reads scanned Topic summaries including empty drafts", async () => {
+  const { repo } = fixture(), dir = join(repo, ".cc-dispatch/topics/draft");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "topic.json"), JSON.stringify({ id: "draft", title: "Draft", tasks: {} }));
   writeFileSync(join(dir, "research.md"), "Do not read this for an explicit Topic");
-  let { topics } = await loadRuns(io, repo, []);
-  const explicit = topics.find((t) => t.id === "draft"), implicit = topics.find((t) => t.implicit);
-  assert.equal(await loadSummary(io, explicit), null);
+  const { topics } = await loadRuns(io, repo, []);
+  const draft = topics.find((t) => t.id === "draft");
+  assert.equal(await loadSummary(io, draft), null);
   writeFileSync(join(dir, "summary.md"), "");
-  assert.equal(await loadSummary(io, explicit), "");
+  assert.equal(await loadSummary(io, draft), "");
   writeFileSync(join(dir, "summary.md"), "## k1\n结论\n");
-  assert.equal(await loadSummary(io, explicit), "## k1\n结论\n");
-  assert.equal(await loadSummary(io, implicit), null);
-  writeFileSync(join(run, "log.md"), "Log");
-  assert.equal(await loadSummary(io, implicit), "Log");
-  writeFileSync(join(run, "result.md"), "Result");
-  assert.equal(await loadSummary(io, implicit), "Result");
-  writeFileSync(join(run, "research.md"), "Research");
-  assert.equal(await loadSummary(io, implicit), "Research");
+  assert.equal(await loadSummary(io, draft), "## k1\n结论\n");
+
 });
 
 test("the run-list dump is cut into sections by plain string search, never a pattern split", () => {

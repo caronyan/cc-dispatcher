@@ -56,11 +56,11 @@ function harness(initial = snapshot()) {
   const defaultReply = ({ args }) => {
     if (args[2] === "plan") {
       const repos = values(args, "--repo"), ids = values(args, "--topic"), runs = values(args, "--run");
-      const topics = data.topics.filter((t) => !t.implicit && repos.includes(model.topicRepo(t))
+      const topics = data.topics.filter((t) => repos.includes(model.topicRepo(t))
         && (ids.length ? ids.includes(t.id) : !runs.length));
       return { code: 0, stdout: JSON.stringify(plan({
         repos, topics: topics.map((t) => ({ repo: model.topicRepo(t), id: t.id, title: t.title })),
-        runs: runs.map((run) => ({ repo: model.topicRepo({ implicit: true, runs: [{ dir: run }] }), run, topic: null })),
+        runs: runs.map((run) => ({ repo: model.topicRepo({ runs: [{ dir: run }] }), run, topic: null })),
       })) };
     }
     if (args[2] === "request") return { code: 0, stdout: "STATE=done" };
@@ -366,16 +366,20 @@ test("skipped leftovers are listed apart from failures and do not count as a fai
   assert.match(text, /失败 0 项/);
 });
 
-test("historical runs use the same dialog with an absolute --run selector", async () => {
+test("migrated runs use the Topic selector in the deletion dialog", async () => {
   const run = { id: "old", dir: "/two/.cc-dispatch/review-old", calls: [], archived: 1000 };
-  const implicit = model.buildTopics([run])[0], h = harness(snapshot([implicit])), panel = h.panel("remote");
-  const d = await openSingle(h, panel, implicit);
+  const migrated = model.buildTopics([run], model.parseTopics(`
+${model.TOPIC_SEP}/two/.cc-dispatch/topics/hreview-old/topic.json
+${JSON.stringify({
+    id: "hreview-old", title: "review-old", archived: 1, tasks: { k1: { run: "review-old", kind: "review" } },
+  })}`))[0], h = harness(snapshot([migrated])), panel = h.panel("remote");
+  const d = await openSingle(h, panel, migrated);
   assert.equal(d.p.role, "purge");
   assert.deepEqual(argsOf(h, "plan")[0].args.slice(1),
-    ["purge", "plan", "--repo", "/two", "--run", run.dir, "--json"]);
+    ["purge", "plan", "--repo", "/two", "--topic", "hreview-old", "--json"]);
   click(d.root(), "go", h.cx); await h.drain();
   assert.deepEqual(argsOf(h, "run")[0].args.slice(1),
-    ["purge", "run", "--plan", "1111111111111111", "--repo", "/two", "--run", run.dir]);
+    ["purge", "run", "--plan", "1111111111111111", "--repo", "/two", "--topic", "hreview-old"]);
   assert.equal(argsOf(h, "run")[0].on, "remote");
 });
 

@@ -134,18 +134,7 @@ test("source paths, serialized directories and runs define identity without reso
   assert.notEqual(model.topicKey({ id: "A", repo: "/r/link" }), model.topicKey({ id: "A", repo: "/r/real" }));
   assert.notEqual(model.topicKey({ id: "A", repo: "/r/../real" }), model.topicKey({ id: "A", repo: "/real" }));
   assert.notEqual(model.topicKey({ id: "A", repo: "/R" }), model.topicKey({ id: "A", repo: "/r" }));
-  const implicit = { id: "run:dev-one", implicit: true, repo: "/wrong", runs: [
-    { dir: "/r/.cc-dispatch/dev-one///", repo: "/also-wrong" },
-  ] };
-  assert.equal(model.topicRepo(implicit), "/r");
-  assert.equal(model.topicKey(implicit), '["/r","run","/r/.cc-dispatch/dev-one"]');
-  const serializedRun = { ...implicit, dir: "/other/.cc-dispatch/dev-one///" };
-  assert.equal(model.topicRepo(serializedRun), "/other");
-  assert.equal(model.topicDir(serializedRun), "/other/.cc-dispatch/dev-one");
-  assert.equal(model.topicKey(serializedRun), '["/other","run","/other/.cc-dispatch/dev-one"]');
-  assert.notEqual(model.topicKey(implicit, null), model.topicKey({
-    ...implicit, runs: [{ dir: "/other/.cc-dispatch/dev-one" }],
-  }, null));
+
 });
 
 test("findTopic requires a unique ID in the requested namespace and never falls back from a known repo", () => {
@@ -171,8 +160,7 @@ test("old raw records keep unique run bindings while ambiguous basenames remain 
   assert.equal(task.run, null);
   assert.equal(task.runDir, "dev-same");
   assert.equal(task.group, "active");
-  assert.equal(ambiguous.filter((topic) => topic.implicit).length, 2);
-  assert.equal(new Set(ambiguous.filter((topic) => topic.implicit).map((topic) => model.topicKey(topic))).size, 2);
+  assert.equal(ambiguous.length, 1);
   const uniqueStates = { [first]: states[first] }, uniqueRuns = model.buildRuns([], [], {}, {}, {}, uniqueStates, raw);
   assert.deepEqual(uniqueRuns[0].mains, [{ agent: "codex", session: "old" }]);
   const unique = model.buildTopics(uniqueRuns, raw, uniqueStates);
@@ -235,17 +223,18 @@ test("dependencies, titles, choices and reverse edges use the source repo even w
   assert.equal(nextChoices.find((group) => group.id === "B").title, "/r:B");
 });
 
-test("raw dependency sources remain scoped beside an unclaimed stopped run", () => {
+test("raw dependency sources remain scoped beside a Topic with a stopped run", () => {
   const dir = "/r/.cc-dispatch/dev-stop", states = { [dir]: {} };
   const runs = model.buildRuns([], [], { [dir]: { state: "stopped" } }, {}, {}, states);
   const tasks = { k1: { depends_on: ["B:k1"] } };
   const legacy = model.buildTopics(runs, {
+    stopped: record("stopped", { k1: { run: dir } }, { repo: "/r" }),
     A: record("A", tasks),
     B: record("B", { k1: { title: "Dependency" } }, { title: "Beta" }),
   }, states);
   const unknown = model.findTopic(legacy, "A");
   assert.equal(model.topicRepo(unknown), null);
-  assert.equal(model.findTopic(legacy, "run:dev-stop", "/r").implicit, true);
+  assert.equal(model.findTopic(legacy, "stopped", "/r").tasks[0].run.dir, dir);
   assert.equal(model.dependsState(legacy, unknown, "B:k1").state, "missing");
   for (const [dependency, expected, text] of [
     [{}, "pending", "等 Beta·Dependency"],

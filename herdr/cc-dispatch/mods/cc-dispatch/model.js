@@ -267,24 +267,20 @@ const repoFromDir = (dir, suffix) => {
 const topicDirRepo = (dir) => repoFromDir(dir, /^(.*)\/\.cc-dispatch\/topics\/[^/]+$/);
 const runDirRepo = (dir) => repoFromDir(dir, /^(.*)\/\.cc-dispatch\/[^/]+$/);
 const runRepo = (run) => runDirRepo(run?.dir) ?? cleanPath(run?.repo);
-const implicitDir = (topic) => cleanPath(topic?.dir ?? topic?.runs?.[0]?.dir);
 const addUnique = (index, key, value) => index.set(key, index.has(key) ? null : value);
 
 /** Local identity comes from the scanned path before any serialized or inferred source. */
 export function topicRepo(topic) {
-  const source = topicDirRepo(topicDirs.get(topic))
-    ?? (topic?.implicit ? runDirRepo(implicitDir(topic)) : topicDirRepo(topic?.dir));
+  const source = topicDirRepo(topicDirs.get(topic)) ?? topicDirRepo(topic?.dir);
   if (source != null) return source;
-  if (!topic?.implicit && cleanPath(topic?.repo) != null) return cleanPath(topic.repo);
+  if (cleanPath(topic?.repo) != null) return cleanPath(topic.repo);
   const repos = new Set((topic?.runs ?? []).map(runRepo).filter((repo) => repo != null));
   if (repos.size === 1) return repos.values().next().value;
-  return topic?.implicit && !repos.size ? cleanPath(topic?.repo) : null;
+  return null;
 }
 
 export function topicKey(topic, repo = topicRepo(topic)) {
-  return JSON.stringify(topic?.implicit
-    ? [cleanPath(repo), "run", implicitDir(topic)]
-    : [cleanPath(repo), topic.id]);
+  return JSON.stringify([cleanPath(repo), topic.id]);
 }
 
 /** A missing source never authorizes choosing the first record with the same ID. */
@@ -460,13 +456,9 @@ export function queuedByRun(rows) {
 
 /** The scanned Topic directory, with a fallback for Topics constructed outside the scanner. */
 export function topicDir(topic) {
-  if (topic?.implicit) return implicitDir(topic);
   const repo = topicRepo(topic);
   return cleanPath(topicDirs.get(topic) ?? topic?.dir) ?? (repo != null ? `${dispatchRoot(repo)}/topics/${topic.id}` : null);
 }
-
-/** Archive (or take back out) an ended run: `sh -c ARCHIVE_SCRIPT _ archive|unarchive <run dir>`. */
-export const ARCHIVE_SCRIPT = 'case "$1" in archive) date +%s > "$2/archived" ;; unarchive) rm -f "$2/archived" ;; *) exit 2 ;; esac';
 
 /**
  * Whether the panel offers to archive a run: once every helper is in a settled stage (report ok, merged,
@@ -546,50 +538,50 @@ export function buildCall(meta, runDir, terminals) {
     key: `${runDir}#${meta.call}`,
     runDir,
     call: meta.call,
-    card: meta.card ?? null,
+    card: meta.card,
     // The name herdr's Agents list shows for this helper: the live terminal's, else the one it was given.
-    name: term?.name || meta.name || meta.call,
-    mode: labels["cc.mode"] || meta.mode || "",
-    effort: meta.effort ?? "",
-    round: Number(labels["cc.round"] || meta.round || 1),
+    name: term?.name || meta.name,
+    mode: labels["cc.mode"] || meta.mode,
+    effort: meta.effort,
+    round: Number(labels["cc.round"] || meta.round),
     report: verdict(labels["cc.report"], meta.report_check),
-    failure: (live ? labels["cc.failure"] : null) || meta.failure || null,
+    failure: (live ? labels["cc.failure"] : null) || meta.failure,
     // "capacity 1/4" while hd_dispatch.py retries a busy server or a rate limit for it.
     retry: (live ? labels["cc.retry"] : null) || null,
     // The network is down (hd_dispatch.py's check): it waits for it, using up no retry.
     offline: live && labels["cc.net"] === "down",
     state: !term ? "gone" : live ? "live" : "finished",
     status,
-    address: term?.address ?? meta.address ?? null,
+    address: term?.address ?? meta.address,
     // hc's parent is set once at start; after `adopt` the new main agent is only in meta.json
-    parent: (meta.adopted ? meta.parent : term?.parent) ?? meta.parent ?? null,
+    parent: (meta.adopted ? meta.parent : term?.parent) ?? meta.parent,
     adoptedFrom: meta.adopted?.from ?? null,
     // The dispatching Claude as hd_dispatch.py recorded it (runs from before that have none).
-    session: meta.session ?? null,
-    space: meta.space ?? null,
-    claudeCwd: meta.claude_cwd ?? null,
-    mainAgent: meta.dispatcher_agent ?? null,
+    session: meta.session,
+    space: meta.space,
+    claudeCwd: meta.claude_cwd,
+    mainAgent: meta.dispatcher_agent,
     // The main agents it had before an adopt ([{terminal, agent, session}], oldest first; hd_dispatch.py earlier_mains).
-    earlierMains: Array.isArray(meta.mains) ? meta.mains.filter((m) => m && typeof m === "object") : [],
+    earlierMains: meta.mains.filter((m) => m && typeof m === "object"),
     title: term?.title ?? "",
     // What hd_dispatch.py run --title gave it (Chinese since the panel went Chinese), shown on its row.
-    taskTitle: meta.title ?? "",
-    dir: meta.dir ?? "",
-    workdir: meta.workdir ?? "",
-    reportPath: meta.report ?? "",
-    schema: meta.schema ?? "",
+    taskTitle: meta.title,
+    dir: meta.dir,
+    workdir: meta.workdir,
+    reportPath: meta.report,
+    schema: meta.schema,
     // The folder its meta.json was read from (meta.agent_dir may name it another way, or where the repository was).
     agentDir: `${runDir}/agents/${meta.call}`,
-    startedAt: Number(meta.started_at || 0) * 1000,
+    startedAt: Number(meta.started_at) * 1000,
     // hd_dispatch.py's path, for the panel's pause / resume / stop (runs from before that have none).
-    hd: meta.hd ?? null,
+    hd: meta.hd,
     // The agent it runs as (codex unless a handover changed it), and the Claude Code sessions it ran.
-    agent: labels["cc.agent"] || meta.agent || "codex",
-    claudeSessions: Array.isArray(meta.claude_sessions) ? meta.claude_sessions : [],
+    agent: labels["cc.agent"] || meta.agent,
+    claudeSessions: meta.claude_sessions,
     // The agent a handover from the panel is moving it to, while that runs (hd_dispatch.py handover).
     handingTo: (live ? labels["cc.handover"] : null) || null,
-    frozen: meta.frozen?.round === Number(labels["cc.round"] || meta.round || 1) ? meta.frozen : null,
-    tidied: meta.tidied ?? null,
+    frozen: meta.frozen?.round === Number(labels["cc.round"] || meta.round) ? meta.frozen : null,
+    tidied: meta.tidied,
     tidyFailed: Array.isArray(meta.tidy_failed) ? meta.tidy_failed : null,
     // Stopped by the run's pause and not told to carry on yet (buildRuns sets it from control.json).
     held: false,
@@ -597,7 +589,7 @@ export function buildCall(meta, runDir, terminals) {
     // it handed in a good report: herdr restarted or crashed, or someone closed it. hd_dispatch.py records
     // it as meta.lost when it sees it; the panel sees it without the main agent, which may be gone too.
     lost: !term && verdict(labels["cc.report"], meta.report_check) !== "ok"
-      && (meta.open === true || meta.lost?.round === Number(meta.round || 1)),
+      && (meta.open === true || meta.lost?.round === Number(meta.round)),
   };
 }
 
@@ -779,9 +771,9 @@ const requestView = (r) => objectJSON(r) ? {
   at: epochMs(r.at) ?? 0, deliveredAt: epochMs(r.delivered_at), deliveredTo: r.delivered_to ?? null,
 } : null;
 
-/** Explicit Topics and historical, single-run Topics share the same panel shape. */
+/** Topics and their bound Tasks as the panel shows them. */
 export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
-  const list = [], claimed = new Set(), allRuns = runs ?? [];
+  const list = [], allRuns = runs ?? [];
   const index = runIndex(allRuns), summaryRepos = new Map();
   for (const entry of summaries) {
     const repo = cleanPath(entry.repo);
@@ -792,7 +784,7 @@ export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
     if (!objectJSON(raw) || !raw.id) continue;
     const topic = {
       id: raw.id, title: raw.title ?? raw.id, purpose: raw.purpose ?? null, doneWhen: raw.done_when ?? null,
-      implicit: false, archived: epochMs(raw.archived),
+      archived: epochMs(raw.archived),
       pausedAt: epochMs(raw.paused_at), deleting: Boolean(raw.deleting), owner: raw.owner ?? null,
       ownerChanges: Array.isArray(raw.owner_changes) ? raw.owner_changes.filter(objectJSON) : [],
       ownerNotes: objectJSON(raw.owner_notes) ? raw.owner_notes : null,
@@ -828,7 +820,6 @@ export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
       taskContexts.set(task, { state: run ? states[run.dir] ?? {} : {}, runs: run ? index.repos.get(runRepo(run)) : [] });
       topic.tasks.push(task);
       if (run) {
-        claimed.add(run.dir);
         if (!topic.runs.includes(run)) topic.runs.push(run);
       }
     }
@@ -838,26 +829,6 @@ export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
       createdAt: epochMs(b.created_at) ?? 0, updatedAt: epochMs(b.updated_at) ?? 0,
     }));
     list.push(topic);
-  }
-  for (const run of allRuns) {
-    if (claimed.has(run.dir)) continue;
-    const task = {
-      // The Topic already carries the run's directory name; the Task shows what the run is about.
-      id: "k1", title: states[run.dir]?.title || run.id || baseName(run.dir), kind: run.kind, detail: "", dependsOn: [],
-      parentTask: null, workRepo: null, fromBacklog: null, run, runDir: run.dir, agent: run.mainAgent ?? null,
-      request: null, summaryLine: null, artifacts: [], next: [], createdAt: run.startedAt || 0,
-      startedAt: run.startedAt || null, finishedAt: null, abandonedAt: null, abandonReason: null,
-      summaryDone: null, summaryOpen: null, group: "active",
-    };
-    taskContexts.set(task, { state: states[run.dir] ?? {}, runs: index.repos.get(runRepo(run)) });
-    list.push({
-      id: `run:${baseName(run.dir)}`, title: baseName(run.dir), implicit: true,
-      archived: run.archived ?? null, pausedAt: run.control?.state === "paused" ? epochMs(run.control.at) : null,
-      deleting: false, owner: null, createdAt: run.startedAt || 0, tasks: [task], backlog: [], runs: [run], updatedAt: 0,
-      ownerChanges: [], ownerNotes: null, release: null, imported: null,
-      follows: [], messages: { unacked: 0, openIn: 0, answersUnacked: 0, openOut: 0 },
-      approvals: parseApprovals(null),
-    });
   }
   const summaryTopics = new Map();
   let hasKnown = false;
@@ -871,7 +842,7 @@ export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
     const repo = topicRepo(topic);
     let lastMessageAt = 0;
     const summarySource = summaryTopics.get(repo).get(topic.id) === topic && (repo != null || !hasKnown);
-    if (!topic.implicit && summarySource) for (const entry of summaryRepos.get(repo) ?? []) {
+    if (summarySource) for (const entry of summaryRepos.get(repo) ?? []) {
       const s = entry.summary, sender = topic.id === "user" ? null : s.by_sender?.[topic.id];
       const count = (n) => Math.max(0, Number(n) || 0);
       if (entry.topic === topic.id) {
@@ -1052,7 +1023,7 @@ const dependencyPeers = (topics, srcTopic) => {
   const snapshot = dependencySnapshot(topics), scope = dependencySource(snapshot, srcTopic);
   if (!scope) return [];
   const sourceOn = scope.source.on ?? null;
-  return [...(snapshot.choices.get(scope.repo)?.get(sourceOn)?.values() ?? [])].filter((topic) => topic && !topic.implicit);
+  return [...(snapshot.choices.get(scope.repo)?.get(sourceOn)?.values() ?? [])].filter(Boolean);
 };
 
 function reverseEdges(peers, srcTopic, srcTask) {
@@ -1251,7 +1222,7 @@ export function topicTimeline(topic) {
   const nodes = [...(topic?.tasks ?? [])].map((task) => {
     const state = taskContexts.get(task)?.state ?? {}, group = taskGroup(task, topic);
     const cards = Object.entries(state.tasks ?? {}).filter(([id, c]) => objectJSON(c) && !c.check && id !== "survey" && !/-check-r\d+$/.test(id));
-    const waiting = task.run ? pendingItems(task.run, Object.fromEntries(cards), state.pending_decisions).filter((x) => !x.answer).map((x) => x.title) : [];
+    const waiting = task.run ? pendingItems(task.run, Object.fromEntries(cards)).filter((x) => !x.answer).map((x) => x.title) : [];
     const unmerged = group === "done" ? [] : cards.filter(([, c]) => !["merged", "parked"].includes(c.status)).map(([id, c]) => `${id} ${c.title ?? ""}`.trim());
     const status = task.abandonedAt != null ? "abandoned" : group === "done" ? "done" : group === "queued" ? "queued" : group === "you" ? "you" : "active";
     return {
@@ -1345,15 +1316,12 @@ export function taskGroup(task, topic) {
     && !c.check && id !== "survey" && !/-check-r\d+$/.test(id)));
   const statuses = Object.fromEntries(Object.entries(cards).map(([id, c]) => [id, c.status]));
   const control = run.control?.state ?? "running";
-  const unanswered = pendingItems(run, cards, state.pending_decisions).some((x) => !x.answer);
+  const unanswered = pendingItems(run, cards).some((x) => !x.answer);
   if (unanswered || ["paused", "handoff"].includes(control)
     || (run.calls ?? []).some((c) => ["blocked", "lost", "failed", "bad"].includes(callStage(c, statuses[c.call])))) return "you";
   const finished = Boolean(task.finishedAt || state.finished || control === "stopped" || run.control?.retired);
   if (finished) return "done";
   if (needsTakeover(run, runTerminals.get(run) ?? [], statuses)) return "you";
-  const children = Array.isArray(state.children) ? state.children : [];
-  const childLive = (context?.runs ?? []).some((r) => r.live && children.some((child) => child === r.dir || child === baseName(r.dir)));
-  if (topic?.implicit && !run.live && !childLive && control !== "stopping" && canArchive(run, statuses)) return "done";
   return "active";
 }
 
@@ -1621,8 +1589,6 @@ export function handoffAsks(c, card) {
 //   - <run>/asks.json, written with `hd_dispatch.py ask --add`: kind "decision" (pick one of 2-4 options, maybe a
 //     recommended one) or "question" (facts or a preference only the person has; options are suggested answers);
 //   - each dev card parked for the person (parked_why user) no ask is about: id card:<card>, carry on or drop it;
-//   - an older run's state.json pending_decisions {key: text} (id pending:<key>); one about a parked card
-//     (<card> or <card>-<what>) is folded into that card's item.
 // The person's answer is appended to <run>/answers.jsonl and sent to the main agent; the item stays, marked
 // answered, until the main agent closes it (ask --resolve, or the card's new status).
 
@@ -1631,38 +1597,12 @@ export const CARD_OPTIONS = [
   { key: "drop", label: "不做了", detail: "记为 dropped；它的 worktree 和分支先问你是否保留，依赖它的卡改依赖或一起搁置" },
 ];
 
-const legacyCard = (key, cards) => [...cards].sort((a, b) => b.length - a.length).find((c) => key === c || key.startsWith(`${c}-`)) ?? null;
-
 /**
  * The run's open items, unanswered first, decisions before questions, oldest first. `cards` is the run's
- * state.json cards (stats.js), `pending` its pending_decisions.
+ * state.json cards (stats.js).
  */
-/**
- * state.json pending_decisions as {key: text}. Older runs wrote a {key: text} map; some agents write a list
- * (texts, or objects with id/key and question/title/text) or one text instead. hd_dispatch.py pending_decisions
- * and stats.js read it with the same keys, so pending:<key> means the same item everywhere.
- */
-export function pendingMap(v) {
-  const head = (s) => Array.from(String(s).trim().split("\n")[0].trim()).slice(0, 80).join("");
-  const text = (x) => typeof x === "string" ? x : JSON.stringify(x);
-  if (objectJSON(v)) return v;
-  if (typeof v === "string") return head(v) ? { [head(v)]: v } : {};
-  const out = {};
-  if (!Array.isArray(v)) return out;
-  v.forEach((x, i) => {
-    if (x == null || x === "") return;
-    const o = objectJSON(x) ? x : null, words = o ? (o.question ?? o.title ?? o.text ?? o.decision) : x;
-    let key = o?.id ?? o?.key;
-    key = typeof key === "string" || typeof key === "number" ? String(key) : (typeof words === "string" && head(words)) || String(i + 1);
-    while (Object.hasOwn(out, key)) key += `·${i + 1}`;
-    out[key] = text(x);
-  });
-  return out;
-}
-
-export function pendingItems(r, cards = {}, pending = {}) {
+export function pendingItems(r, cards = {}) {
   const items = [];
-  pending = pendingMap(pending);
   for (const [id, v] of Object.entries(r?.asks ?? {})) {
     if (!v || typeof v !== "object" || !["decision", "question"].includes(v.kind) || !v.title) continue;
     items.push({ id, kind: v.kind, title: String(v.title), context: v.context ? String(v.context) : "", card: v.card ?? null,
@@ -1680,12 +1620,6 @@ export function pendingItems(r, cards = {}, pending = {}) {
       context: [c.title && `**${c.title}**`, c.note && `负责人的说明：${c.note}`, c.result && `结果：${c.result}`].filter(Boolean).join("\n\n"),
       options: CARD_OPTIONS, recommend: null, why: "", blocks: [], asked: 0, source: "card" };
     items.push(byCard[id]);
-  }
-  for (const [key, v] of Object.entries(pending ?? {})) {
-    const text = typeof v === "string" ? v : JSON.stringify(v), card = legacyCard(key, parked);
-    if (card && byCard[card]) { byCard[card].context = [byCard[card].context, `待你决定（${key}）：${text}`].filter(Boolean).join("\n\n"); continue; }
-    if (card && asked.has(card)) continue;
-    items.push({ id: `pending:${key}`, kind: "question", title: key, context: text, card: null, options: [], recommend: null, why: "", blocks: [], asked: 0, source: "pending" });
   }
   const last = {};  // an answer counts if given since the item was (last) asked
   for (const a of r?.answers ?? []) last[a.id] = a;

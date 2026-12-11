@@ -394,9 +394,12 @@ for (const role of ["task", "backlog", "newtopic"]) {
   });
 }
 
-test("historical runs with the same basename keep full directories in UI and operation state", async () => {
+test("migrated Topics with matching IDs and run basenames keep operations scoped to their repository", async () => {
   const states = { "/one/.cc-dispatch/dev-shared": {}, "/two/.cc-dispatch/dev-shared": {} };
-  const runs = model.buildRuns([], [], {}, {}, {}, states), data = { runs, states, topics: model.buildTopics(runs, {}, states), error: null };
+  const runs = model.buildRuns([], [], {}, {}, {}, states);
+  const records = model.parseTopics(["/one", "/two"].map((repo) => section(model.TOPIC_SEP,
+    `${repo}/.cc-dispatch/topics/hdev-shared/topic.json`, { id: "hdev-shared", tasks: { k1: { run: "dev-shared" } } })).join(""));
+  const data = { runs, states, topics: model.buildTopics(runs, records, states), error: null };
   const h = harness(data), panel = h.panel(), wait = deferred(), [one, two] = data.topics;
   assert.equal(one.id, two.id);
   for (const topic of data.topics) {
@@ -406,11 +409,10 @@ test("historical runs with the same basename keep full directories in UI and ope
   const p = dialogProps(panel, one, "control", { op: "pause", run: panel.topicProps(one).runs[0] }), view = h.dialog(p);
   click(h.renderDialog(view, p), "go", h.cx);
   assert.ok(panel.pendingOf(one));
-  assert.ok(panel.pendingOf(one, one.tasks[0]));
   assert.equal(panel.pendingOf(two), null);
   panel.command(h.cx, two, "pause");
   await h.flush();
-  assert.deepEqual(h.scripts.map((entry) => [entry.args.at(-1), entry.on]), runs.map((r) => [r.dir, null]));
+  assert.deepEqual(h.scripts.map((entry) => [entry.args.slice(1), entry.on]), ["/one", "/two"].map((repo) => [["topic", "pause", "--repo", repo, "--topic", "hdev-shared"], null]));
   wait.resolve({ code: 0, stdout: "PAUSED=1" });
   await h.drain();
 });

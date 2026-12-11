@@ -13,13 +13,21 @@ import {
   CONTROL_SEP, parseControls, controlOps, controlBanner, quotaAgent, runQuotaAgent, quotaView, runParent, activeRuns, callTags,
   ARCHIVE_SEP, parseArchived, canArchive, archivedAway, cardView, parkedWhy, handoffAsks,
   agentIn, mainLive, needsTakeover, takeoverBanner, skillOf, canTakeOverTask, taskHandoff,
-  ASKS_SEP, ANSWERS_SEP, parseAsks, pendingItems, pendingMap, itemLine, answerRecord, answerText, LIST_SCRIPT, ANSWER_SCRIPT,
+  ASKS_SEP, ANSWERS_SEP, parseAsks, pendingItems, itemLine, answerRecord, answerText, LIST_SCRIPT, ANSWER_SCRIPT,
   FORMAT_SEP, parseFormats, parseMessageSummaries,
   TOPIC_SEP, BACKLOG_SEP, STATE_SEP, parseTopics, parseStates, buildTopics, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicKey,
 } from "../cc-dispatch/mods/cc-dispatch/model.js";
 
+const metaDefaults = {
+  card: null, mode: "", effort: "", round: 1, address: null, parent: null, session: null,
+  space: null, claude_cwd: null, dispatcher_agent: null, mains: [], title: "", dir: "",
+  workdir: "", report: "", schema: "", started_at: 0, hd: null, agent: "codex",
+  claude_sessions: [], tidied: null, acked: null, role: null, model: null, fallback: null,
+  open: true, failure: null, tidy_failed: null,
+};
+
 const RUN = "/r/.cc-dispatch/review-0107";
-const meta = (call, extra = {}) => ({ call, name: `review-${call}`, mode: "read", effort: "high", dir: "/r", round: 1,
+const meta = (call, extra = {}) => ({ ...metaDefaults, call, name: `review-${call}`, mode: "read", effort: "high", dir: "/r", round: 1,
   report: `/tmp/cc-dispatch/h1/${call}/report.json`, schema: "/s.json", agent_dir: `${RUN}/agents/${call}`, started_at: 100, ...extra });
 const dump = (...pairs) => pairs.map(([p, m]) => `\n${SEP}${p}\n${JSON.stringify(m)}`).join("");
 const section = (sep, path, value) => `\n${sep}${path}\n${JSON.stringify(value)}`;
@@ -45,7 +53,7 @@ function formatFixture(context, latest = "3\n") {
       mkdirSync(join(dir, "topics/topic-a"), { recursive: true });
       mkdirSync(join(dir, "messages"), { recursive: true });
       for (const [path, value] of [
-        ["dev-one/agents/a/meta.json", { call: "a", agent_dir: join(run, "agents/a"), dir: join(home, name) }],
+        ["dev-one/agents/a/meta.json", { ...meta("a"), agent_dir: join(run, "agents/a"), dir: join(home, name) }],
         ["dev-one/state.json", { topic: "topic-a", task: "k1" }],
         ["dev-one/control.json", { state: "paused" }],
         ["dev-one/asks.json", { q: { kind: "question", title: "Pick" } }],
@@ -259,11 +267,11 @@ test("Topic and state sections preserve the existing parsers, including when old
   assert.deepEqual(parseControls(onlyControl + topics), parseControls(onlyControl));
 });
 
-test("buildTopics binds parent and child runs to independent Tasks, preserves drafts and wraps history", () => {
+test("buildTopics binds parent and child runs to independent Tasks, preserves drafts and migrated history", () => {
   const child = "/r/.cc-dispatch/test-child", old = "/r/.cc-dispatch/fix-old", stale = "/r/.cc-dispatch/dev-stale";
   const states = {
     [RUN]: { topic: "topic-a", task: "wrong-hint" }, [child]: { topic: "topic-a", task: "k2" },
-    [old]: { title: "修复负数" }, [stale]: { topic: "missing", task: "k1" },
+    [old]: { topic: "hfix-old", task: "k1", finished: 3 }, [stale]: { topic: "hdev-stale", task: "k1" },
   };
   const runs = buildRuns([], [], {}, { [old]: 4000 }, {}, states);
   const request = { id: "r123456", type: "dispatch", target: "owner", agent: "codex", at: 11, delivered_at: 12 };
@@ -273,9 +281,12 @@ test("buildTopics binds parent and child runs to independent Tasks, preserves dr
     k3: { title: "Draft", kind: "research", detail: "lines\nhere", depends_on: ["k2"], from_backlog: "b1", request, created_at: 13 },
   }, { archived: 30, paused_at: 25, deleting: 26, owner: { terminal: "t1" } });
   input.backlog.items.push({ id: "b1", text: "Idea", status: "refining", request, task_ids: ["k3"], created_at: 9, updated_at: 14 });
-  const topics = buildTopics(runs, { "topic-a": input, empty: topicRecord({}, { id: "empty", title: "No runs" }) }, states);
+  const topics = buildTopics(runs, {
+    "topic-a": input, empty: topicRecord({}, { id: "empty", title: "No runs" }),
+    history: topicRecord({ k1: { run: "fix-old", kind: "fix", title: "修复负数" } }, { id: "hfix-old", title: "fix-old", archived: 4 }),
+    stale: topicRecord({ k1: { run: "dev-stale", kind: "dev", title: "dev-stale" } }, { id: "hdev-stale" }),
+  }, states);
   const topic = topics.find((t) => t.id === "topic-a");
-  assert.equal(topic.implicit, false);
   assert.deepEqual(topic.runs.map((r) => r.dir), [RUN, child]);
   assert.equal(topic.tasks[0].run, runs.find((r) => r.dir === RUN));
   assert.equal(topic.tasks[0].runDir, RUN);
@@ -290,13 +301,12 @@ test("buildTopics binds parent and child runs to independent Tasks, preserves dr
   assert.deepEqual(topic.backlog[0].taskIds, ["k3"]);
   assert.deepEqual([topic.archived, topic.pausedAt, topic.deleting, topic.updatedAt], [30000, 25000, true, 30000]);
   assert.deepEqual(topics.find((t) => t.id === "empty").runs, []);
-  const history = topics.find((t) => t.id === "run:fix-old");
-  assert.deepEqual([history.implicit, history.archived, history.tasks[0].id, history.tasks[0].kind], [true, 4000, "k1", "fix"]);
+  const history = topics.find((t) => t.id === "hfix-old");
+  assert.deepEqual([history.archived, history.tasks[0].id, history.tasks[0].kind, history.tasks[0].group], [4000, "k1", "fix", "done"]);
   assert.deepEqual(history.backlog, []);
-  // A run from before Topics is wrapped as Topic → Task; the Task names what the run is about, not its directory again.
   assert.deepEqual([history.title, history.tasks[0].title], ["fix-old", "修复负数"]);
-  assert.equal(topics.find((t) => t.id === "run:dev-stale").tasks[0].title, "dev-stale");
-  assert.ok(topics.some((t) => t.id === "run:dev-stale"));
+  assert.equal(topics.find((t) => t.id === "hdev-stale").tasks[0].title, "dev-stale");
+  assert.ok(topics.some((t) => t.id === "hdev-stale"));
   assert.equal(topics.length, 4);
 });
 
@@ -304,7 +314,7 @@ test("a state Topic hint cannot claim a run bound to another directory in topic.
   const runs = buildRuns([], [], {}, {}, {}, { [RUN]: {} });
   const topics = buildTopics(runs, { a: topicRecord({ k1: { run: "other", kind: "dev" } }) }, { [RUN]: { topic: "topic-a" } });
   assert.equal(topics.find((t) => t.id === "topic-a").tasks[0].run, null);
-  assert.ok(topics.some((t) => t.id === "run:review-0107"));
+  assert.equal(topics.length, 1);
 });
 
 test("a run whose state.json lost its Topic copy stays under the Task topic.json binds it to", () => {
@@ -314,21 +324,20 @@ test("a run whose state.json lost its Topic copy stays under the Task topic.json
   assert.ok(!topics.some((t) => t.id === "run:review-0107"), "不再另成一个 Topic");
 });
 
-function groupedTask({ state = {}, control = null, call = {}, terms = [], task = {}, asks = {}, answers = [], implicit = false } = {}) {
+function groupedTask({ state = {}, control = null, call = {}, terms = [], task = {}, asks = {}, answers = [] } = {}) {
   const entries = [{ path: `${RUN}/agents/a/meta.json`, meta: meta("a", { parent: "t-main", report_check: "ok", ...call }) }];
   const runs = buildRuns(entries, terms, control ? { [RUN]: control } : {}, {}, { [RUN]: { asks, answers } });
-  const topics = buildTopics(runs, implicit ? {} : { a: topicRecord({ k1: { run: "review-0107", kind: "dev", ...task } }) },
-    { [RUN]: { ...state, ...(implicit ? {} : { topic: "topic-a" }) } });
+  const topics = buildTopics(runs, { a: topicRecord({ k1: { run: "review-0107", kind: "dev", ...task } }) },
+    { [RUN]: { ...state, topic: "topic-a", task: "k1" } });
   return { topic: topics[0], task: topics[0].tasks[0] };
 }
 
-test("taskGroup keeps explicit Tasks active until finish, and infers completion only for inactive history", () => {
+test("taskGroup keeps Tasks active until their finish is recorded", () => {
   const explicit = groupedTask();
   assert.equal(explicit.task.group, "active");
   assert.equal(taskGroup(explicit.task, explicit.topic), "active");
-  assert.equal(groupedTask({ implicit: true }).task.group, "done");
   const terms = [{ address: "t-main", state: "live", program: { key: "claude-code" } }];
-  assert.equal(groupedTask({ implicit: true, terms }).task.group, "active");
+  assert.equal(groupedTask({ terms }).task.group, "active");
   for (const options of [{ task: { finished_at: 15 } }, { state: { finished: 16 } },
     { control: { state: "stopped" } }, { control: { state: "running", retired: 17 } }]) {
     assert.equal(groupedTask(options).task.group, "done", JSON.stringify(options));
@@ -352,17 +361,6 @@ test("taskGroup puts unanswered questions, helper trouble, pauses, handoffs and 
   ]) {
     assert.equal(groupedTask({ call, terms: [{ address: "t-helper", state: "live", status: "blocked" }] }).task.group, "you");
   }
-  assert.equal(groupedTask({ state: { pending_decisions: { api: "Pick API" } } }).task.group, "you");
-  // A main agent (Codex) that wrote its question as a list or one text: 等你 comes with the question itself,
-  // read from the same keys stats.js hands the 需要你处理 list (stats.test.mjs checks they agree).
-  for (const v of [["用 A 还是 B？"], [{ id: "pick", question: "用 A 还是 B？" }], "用 A 还是 B？"]) {
-    const { task } = groupedTask({ state: { pending_decisions: v } });
-    assert.equal(task.group, "you");
-    const items = pendingItems(task.run, {}, pendingMap(v));
-    assert.equal(items.length, 1);
-    assert.match(items[0].context, /用 A 还是 B？/);
-  }
-  assert.equal(groupedTask({ state: { pending_decisions: [] } }).task.group, "active");
   assert.equal(groupedTask({ state: { tasks: { T2: { status: "parked", parked_why: "user" } } } }).task.group, "you");
   assert.equal(groupedTask({ state: { tasks: { T2: { status: "pending" } } } }).task.group, "you");
   const working = { address: "t-helper", report_check: null };
@@ -378,7 +376,6 @@ test("abandoned Tasks keep the reason and finish even when their run still appea
       terms: [{ address: "t-helper", state: "live", status: "working" }, { address: "t-main", state: "live", program: { key: "codex" } }] },
     { control: { state: "paused" } },
     { asks: { q: { kind: "question", title: "Choose", asked: 10 } } },
-    { state: { pending_decisions: { api: "Pick API" } } },
   ]) {
     const { task, topic } = groupedTask({ ...options, task: { abandoned_at: 200, abandon_reason: reason } });
     assert.equal(task.abandonedAt, 200000);
@@ -475,10 +472,8 @@ test("Task abandonment controls and confirmation follow the command contract", a
       [{ run: "dev-missing", abandoned_at: 20 }, {}, false, false],
       [{ run: "dev-missing" }, { archived: 20 }, false, false],
       [{ run: "dev-missing" }, { deleting: true }, false, false],
-      [{ run: "dev-missing" }, { implicit: true }, false, false],
     ]) {
       const topic = buildTopics([], { a: uiRecord({ k1: taskData }, topicData) })[0];
-      if (topicData.implicit) topic.implicit = true;
       panel.fold.set(taskKey(topic), folded);
       const button = byId(panel.renderTask(colors, topic, topic.tasks[0]), `abandon-${taskKey(topic)}`);
       assert.equal(Boolean(button), expected, JSON.stringify({ taskData, topicData, folded }));
@@ -621,15 +616,14 @@ test("Task abandonment controls and confirmation follow the command contract", a
     // The NewEra space was made while a flushing terminal had focus, so Herdr gives it flushing's folder.
     context.spaces = () => [{ id: "spN", active: true, folder: "/w/flushing" }, { id: "spF", folder: "/w/cc" }];
     context.terminals = () => [];
-    const own = { id: "a1", implicit: false, owner: { space: "spN" }, runs: [], tasks: [], dir: "/w/dsh/.cc-dispatch/topics/a1" };
-    const theirs = { id: "b1", implicit: false, owner: { space: "spF" }, runs: [], tasks: [], dir: "/w/flushing/.cc-dispatch/topics/b1" };
-    const orphan = { id: "c1", implicit: false, owner: { space: "gone" }, runs: [], tasks: [], dir: "/w/flushing/.cc-dispatch/topics/c1" };
+    const own = { id: "a1", owner: { space: "spN" }, runs: [], tasks: [], dir: "/w/dsh/.cc-dispatch/topics/a1" };
+    const theirs = { id: "b1", owner: { space: "spF" }, runs: [], tasks: [], dir: "/w/flushing/.cc-dispatch/topics/b1" };
+    const orphan = { id: "c1", owner: { space: "gone" }, runs: [], tasks: [], dir: "/w/flushing/.cc-dispatch/topics/c1" };
     const recorded = { dir: "/w/flushing/.cc-dispatch/dev-1", repo: "/w/flushing", space: "spF", live: false, calls: [] };
     const unrecorded = { dir: "/w/flushing/.cc-dispatch/dev-0", repo: "/w/flushing", space: null, live: false, calls: [] };
-    const old = (r) => ({ id: `run:${r.dir}`, implicit: true, runs: [r], tasks: [] });
-    Object.assign(panel, { repo: "/w/flushing", runs: [recorded, unrecorded], topics: [own, theirs, orphan, old(recorded), old(unrecorded)], topicActive: () => false });
+    Object.assign(panel, { repo: "/w/flushing", runs: [recorded, unrecorded], topics: [own, theirs, orphan], topicActive: () => false });
     assert.deepEqual(Array.from(panel.split().mine, (x) => x.id), ["a1", "c1"],
-      "本空间发起的 Topic 在这里；别的空间的 Topic、记在别的空间的运行、以及同仓库里没记空间的旧运行（随仓库多数归 flushing 空间）都不串过来");
+      "本空间发起的 Topic 在这里；别的空间发起的 Topic 不串过来，同仓库里空间已消失的 Topic 仍可显示");
     Object.assign(context, saved);
   });
 
@@ -876,23 +870,12 @@ test("Task grouping ignores survey and review-check entries, and retired runs ca
     marked: { status: "parked", check: true },
   };
   assert.equal(groupedTask({ state: { tasks } }).task.group, "active");
-  assert.equal(groupedTask({ state: { tasks }, implicit: true }).task.group, "done");
   const result = groupedTask({
     control: { state: "running", retired: 15 },
     terms: [{ address: "t-main", state: "live", program: { key: "codex" } }],
   });
   assert.equal(result.task.group, "done");
   assert.equal(result.task.run.live, false);
-});
-
-test("an implicit parent stays active while a nested child run is live", () => {
-  const child = "/r/.cc-dispatch/test-child";
-  const runs = buildRuns([
-    { path: `${RUN}/agents/a/meta.json`, meta: meta("a", { report_check: "ok" }) },
-    { path: `${child}/agents/test/meta.json`, meta: meta("test", { address: "t-child", parent: "t-main" }) },
-  ], [{ address: "t-child", state: "live", status: "working" }, { address: "t-main", state: "live", program: { key: "codex" } }]);
-  const topics = buildTopics(runs, {}, { [RUN]: { children: ["test-child"] } });
-  assert.equal(topics.find((t) => t.id === "run:review-0107").tasks[0].group, "active");
 });
 
 test("requestState distinguishes queued from delivered", () => {
@@ -982,7 +965,7 @@ test("callNeed orders what to act on", () => {
   assert.equal(callNeed({ ...base, status: "working", offline: true }), "offline");
   assert.equal(callStage({ ...base, status: "error", offline: true, retry: null }), "offline");
   assert.equal(callNeed({ ...base, status: "blocked", offline: true }), "blocked");
-  assert.equal(buildCall({ call: "a", name: "n" }, "/r/.cc-dispatch/dev-x", [{ name: "n", state: "live", status: "working", labels: { "cc.net": "down" } }]).offline, true);
+  assert.equal(buildCall(meta("a", { name: "n" }), "/r/.cc-dispatch/dev-x", [{ name: "n", state: "live", status: "working", labels: { "cc.net": "down" } }]).offline, true);
   assert.equal(eventWords({ ev: "send", why: "retry", kind: "network" }), "网络恢复，已让它继续");
   assert.equal(callNeed({ ...base, report: "bad" }), "bad");
   assert.equal(callNeed(base), "review");
@@ -1242,7 +1225,7 @@ test("roundsMarkdown: newest round first, each with its events and task file", (
 
 import { agentTag, agentLabel, weakIsolation, canHandOver, AGENTS } from "../cc-dispatch/mods/cc-dispatch/model.js";
 
-test("helper agents: the label wins, then meta.json, else codex; Claude Code is marked weak", () => {
+test("helper agents: the label wins over meta.json; Claude Code is marked weak", () => {
   assert.equal(buildCall(meta("a"), RUN, []).agent, "codex");
   assert.equal(agentTag(buildCall(meta("a"), RUN, [])), null);
   const c = buildCall(meta("a", { agent: "claude", claude_sessions: ["s1", "s2"], address: "t5" }), RUN, []);
@@ -1325,7 +1308,7 @@ test("a run is live while a helper or its main agent goes on: helpers, paused, o
 });
 
 test("buildRuns: a run whose helpers all ended stays live while its main agent works on", () => {
-  const entries = [{ path: "/repo/.cc-dispatch/r1/agents/A/meta.json", meta: { call: "A", address: "t9", parent: "t4h", started_at: 10 } }];
+  const entries = [{ path: "/repo/.cc-dispatch/r1/agents/A/meta.json", meta: meta("A", { address: "t9", parent: "t4h", started_at: 10 }) }];
   const terms = [{ address: "t9", state: "finished" }, { address: "t4h", state: "live" }];
   const [r] = buildRuns(entries, terms);
   assert.equal(r.helpersLive, false);
@@ -1397,26 +1380,27 @@ test("parseAsks reads asks.json and answers.jsonl ahead of the other dumps", () 
   assert.match(LIST_SCRIPT, /asks\.json/);
 });
 
-test("pendingItems: asks, cards parked for you (with older pending_decisions folded in), answers", () => {
+test("pendingItems: asks, cards parked for you and answers", () => {
   const r = { dir: "/r/.cc-dispatch/dev-1", asks: {
     api: { kind: "decision", title: "409 or 410", options: [{ key: "A", label: "409" }, { key: "B", label: "410", detail: "gone for good" }], recommend: "B", why: "the client treats 410 as final", asked: 100 },
     env: { kind: "question", title: "Which staging?", context: "two exist", asked: 50 },
+    "pending:pg": { kind: "question", title: "pg", context: "which PG version", asked: 0 },
     junk: { kind: "maybe", title: "x" },
     about: { kind: "decision", title: "split T3?", card: "T3", options: [{ key: "y", label: "yes" }, { key: "n", label: "no" }] },
   }, answers: [{ id: "env", at: 200, text: "stg-2" }] };
   const cards = { T1: { status: "parked", note: "3 rounds failed", title: "Redact headers" }, T2: { status: "parked", note: "superseded by T1" },
     T3: { status: "parked", parked_why: "user" }, T4: { status: "merged" } };
-  const items = pendingItems(r, cards, { "T1-redaction": "must redact quoted values", "pg": "which PG version" });
+  const items = pendingItems(r, cards);
   assert.deepEqual(items.map((x) => x.id), ["about", "card:T1", "api", "pending:pg", "env"]);
   const t1 = items.find((x) => x.id === "card:T1");
-  assert.match(t1.context, /Redact headers[\s\S]*3 rounds failed[\s\S]*T1-redaction.*quoted values/);
+  assert.match(t1.context, /Redact headers[\s\S]*3 rounds failed/);
   assert.deepEqual(t1.options.map((o) => o.key), ["resume", "drop"]);
   assert.equal(itemLine(items.find((x) => x.id === "api")), "409 / ★ 410");
   assert.equal(itemLine(items.find((x) => x.id === "env")), "已回答 · stg-2");
   assert.equal(items.find((x) => x.id === "env").answer.text, "stg-2");
-  assert.equal(pendingItems({ asks: {}, answers: [] }, {}, {}).length, 0);
+  assert.equal(pendingItems({ asks: {}, answers: [] }, {}).length, 0);
   // asked again after the answer: the old answer no longer counts
-  const again = pendingItems({ ...r, asks: { env: { ...r.asks.env, asked: 300 } } }, {}, {});
+  const again = pendingItems({ ...r, asks: { env: { ...r.asks.env, asked: 300 } } }, {});
   assert.equal(again[0].answer, null);
 });
 
@@ -1429,7 +1413,7 @@ test("answerRecord and answerText: what is saved and what the main agent gets", 
   assert.match(msg, /ask --resolve api/);
   const q = { id: "env", kind: "question", title: "Which staging?", source: "ask", options: [] };
   assert.match(answerText(r, q, { choice: null, text: "stg-2" }), /我的回答：stg-2/);
-  const card = pendingItems(r, { T1: { status: "parked" } }, {})[0];
+  const card = pendingItems(r, { T1: { status: "parked" } })[0];
   assert.match(answerText(r, card, { choice: "drop", text: "" }), /T1 我决定不做了.*parked_why=dropped.*call=T1/);
   assert.match(answerText(r, card, { choice: "resume", text: "try a smaller scope" }), /改回 pending.*补充：try a smaller scope/);
 });
@@ -1574,7 +1558,7 @@ test("Tasks follow the timeline: by start, drafts last; a finished Task suggests
     next: [{ kind: "review", why: "开发前先审方案" }, { kind: "dev", why: "方案已经确定，直接开发" }] });
   const dev = T("k2", { startedAt: 1000, createdAt: 9000, runDir: "/r/b" });
   const draft = T("k3", { kind: "review", createdAt: 500, dependsOn: ["k1"] });
-  const topic = { id: "x1", implicit: false, tasks: [draft, research, dev], runs: [] };
+  const topic = { id: "x1", tasks: [draft, research, dev], runs: [] };
   topic.tasks.forEach((task) => { task.group = task === draft ? "queued" : task === research ? "done" : "active"; });
   assert.deepEqual(timelineTasks(topic).map((x) => x.id), ["k2", "k1", "k3"], "按开始时间排，没派出的草稿排最后");
   assert.equal(taskSource(draft, topic), research, "依赖本 Topic 的 Task 就是接在它后面");

@@ -10,6 +10,14 @@ import * as loader from "../cc-dispatch/mods/cc-dispatch/loader.js";
 import * as bg from "../cc-dispatch/mods/cc-dispatch/bg.js";
 import * as stats from "../cc-dispatch/mods/cc-dispatch/stats.js";
 
+const metaDefaults = {
+  card: null, mode: "", effort: "", round: 1, address: null, parent: null, session: null,
+  space: null, claude_cwd: null, dispatcher_agent: null, mains: [], title: "", dir: "",
+  workdir: "", report: "", schema: "", started_at: 0, hd: null, agent: "codex",
+  claude_sessions: [], tidied: null, acked: null, role: null, model: null, fallback: null,
+  open: true, failure: null, tidy_failed: null,
+};
+
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const colors = { foreground: "white", muted: "grey", ansi1: "red", ansi2: "green", ansi3: "yellow" };
 const valueOf = (args, flag) => args[args.indexOf(flag) + 1];
@@ -30,11 +38,11 @@ const plan = (extra = {}) => ({
 });
 
 function snapshot({ repo = "/one", topicId = "A", taskId = "k1", runId = "dev-one", metas = [{}], cards = {} } = {}) {
-  const dir = `${repo}/.cc-dispatch/${runId}`, states = { [dir]: { title: "Task 标题", tasks: cards } };
+  const dir = `${repo}/.cc-dispatch/${runId}`, states = { [dir]: { topic: topicId, task: taskId, title: "Task 标题", tasks: cards } };
   const entries = metas.map((extra, index) => {
     const call = extra.call ?? `T${index + 1}`;
     return { path: `${dir}/agents/${call}/meta.json`, meta: {
-      call, name: `dev-${call}`, title: `卡片 ${call}`, mode: "write", round: 1,
+      ...metaDefaults, call, name: `dev-${call}`, title: `卡片 ${call}`, mode: "write", round: 1,
       open: false, report_check: "ok", report: `/tmp/cc-dispatch/tag/${call}/report.json`,
       dir: `/wt/${call}`, agent_dir: `${dir}/agents/${call}`, parent: "t-main", space: "space", ...extra,
     } };
@@ -164,7 +172,7 @@ test("call models expose tidy metadata without changing run counts or historical
   assert.deepEqual(Object.fromEntries(after.calls.map((c) => [c.call, [c.tidied, c.tidyFailed]])),
     { T1: [tidied, null], check: [null, ["session: locked"]] });
   assert.deepEqual([after.calls.length, after.counts, after.helpersLive], [before.calls.length, before.counts, before.helpersLive]);
-  assert.equal(model.buildCall({ call: "a", tidy_failed: "damaged" }, after.dir, []).tidyFailed, null);
+  assert.equal(model.buildCall({ ...metaDefaults, call: "a", name: "a", tidy_failed: "damaged" }, after.dir, []).tidyFailed, null);
   const usage = Object.fromEntries(after.calls.map((c) => [c.key, { tokens: { input: 10, output: 5 } }]));
   assert.equal(stats.runTotals(after, usage).tokens.total, 30);
   assert.deepEqual(stats.runTotals(after, usage), stats.runTotals(before, usage));
@@ -247,7 +255,7 @@ test("confirmation uses the preview id and locks duplicate dialogs, controls and
   click(d.root(), "go", h.cx);
   d.view.runTidy(h.cx, d.p); d.view.refreshTidy(h.cx, d.p);
   assert.equal(panel.pendingOf(topic, topic.tasks[0]).label, "正在整理…");
-  assert.ok(panel.pendingOf({ implicit: true, runs: [topic.tasks[0].run] }));
+  assert.ok(panel.pendingOf({ id: topic.tasks[0].run.dir, runs: [topic.tasks[0].run] }));
   assert.equal(remote.pendingOf(topic, topic.tasks[0]), null);
   assert.equal(byId(taskRoot(panel), `tidy-${taskKey(topic)}`), undefined);
   assert.equal(byId(duplicate.root(), "go").attrs.on_click, undefined);

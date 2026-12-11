@@ -224,9 +224,7 @@ test("absent owner badge and waiting row expose summon and keep the change-owner
   assert.equal(panel.renderOwnerWaiting(colors, topic), null);
   h.setTerms([]);
   assert.equal(panel.renderOwnerWaiting(colors, topicOf()), null);
-  assert.equal(panel.renderOwnerWaiting(colors, { ...topic, implicit: true }), null);
   assert.equal(panel.renderOwnerWaiting(colors, { ...topic, archived: 1 }), null);
-  assert.equal(byId(node().children(panel.renderTopic(colors, { ...topic, implicit: true })), `owner-${model.topicKey(topic)}`), undefined);
 });
 
 test("owner badges use theme colors for each state and hollow dots only for absent owners", () => {
@@ -781,8 +779,8 @@ test("a Topic without an owner groups under the space its runs came from, not a 
     panel.context = () => panel.ctx;
     panel.renderTopics = node; panel.renderFooter = node;
     const run = { dir: "/x/.cc-dispatch/test-one", repo: "/x", space: "space-run", calls: [] };
-    const lone = { ...topicOf({}, { title: "历史运行" }), id: "run:test-one", updatedAt: 10, owner: null,
-      implicit: true, dir: null, runs: [run] };
+    const lone = { ...topicOf({}, { title: "历史运行" }), id: "htest-one", updatedAt: 10, owner: null,
+      dir: "/x/.cc-dispatch/topics/htest-one", runs: [run] };
     panel.topics = [lone]; panel.runs = [run];
     panel.spaceSplit = { mine: [], others: [] }; panel.topicOrder = [];
     const words = texts(byId(panel.render(h.cx), "topic-list"));

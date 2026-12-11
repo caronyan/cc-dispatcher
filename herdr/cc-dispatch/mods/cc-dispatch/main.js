@@ -1,11 +1,10 @@
-// Topics contain Tasks, and each bound Task shows its run's helpers. Historical runs use the
-// same view through implicit, single-Task Topics. Only this file imports Herdr.
+// Topics contain Tasks, and each bound Task shows its run's helpers.
 // Only this file imports Herdr: model.js and loader.js are tested under node.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, TextareaState, Textarea, InputState, Input, ScrollHandle, Popover } from "gpui-base";
 import { exec, hc, run, spaces, agents, terminals, panes, focused, theme, settings, layout, openOverlay, closeOverlay, readTextFile, knownAgents, checking, notify, props as blockProps } from "herdr";
 import { statsKey, callTags, callStage, groupCalls, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, runSpace, repoSpaces, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, mainLive, taskHandoff, canTakeOverTask, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicRepo, topicKey, findTopic, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, parsePurgePlan, parseTidyPlan, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, completionNotice, decisionCount, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice, mainKey, ownerPresence, previousOwner, topicExportName } from "./model.js";
-import { findRepo, knownRoots, loadPurgeRequest, loadRuns, loadReport, loadTasks, loadDiff, loadEvents, loadStopReport, loadHandoff, loadHandoffPrompt, controlRun, handOver, earlierReports, loadStats, loadBg, loadOutput, loadLive, loadQuota, archiveRun, saveAnswer, topicCmd, loadSummary, loadDecisions, loadOwnerDraft } from "./loader.js";
+import { findRepo, knownRoots, loadPurgeRequest, loadRuns, loadReport, loadTasks, loadDiff, loadEvents, loadStopReport, loadHandoff, loadHandoffPrompt, controlRun, handOver, earlierReports, loadStats, loadBg, loadOutput, loadLive, loadQuota, saveAnswer, topicCmd, loadSummary, loadDecisions, loadOwnerDraft } from "./loader.js";
 import { assignTasks, bgView, bgSummary, liveMarkdown, BG_MORE } from "./bg.js";
 import { topicTotals, callSpend, fmtTok, fmtDur } from "./stats.js";
 
@@ -28,21 +27,21 @@ const KIND_GUIDE = {
   retro: { use: "复盘已经结束的运行，改进做法。", can: "读运行记录，每条建议标明改 skill、项目规则还是记忆，你确认后再改。", limit: "不改产品代码，不调用其他职责。", hint: "写要复盘的运行或 Topic，以及你关心的问题" },
 };
 const taskKey = (topic, id) => `${topicKey(topic)}|${id}`;
-const runTopic = (run) => ({ implicit: true, runs: [run] });
+const runScope = (run) => ({ id: run?.dir ?? null, runs: [run] });
 const operationKey = (on, topic, kind = "topic", id = null) => JSON.stringify([on ?? null, topicKey(topic), kind, id]);
-const sourceRepo = (p) => topicRepo(p.topic) ?? (p.run ? topicRepo(runTopic(p.run)) : null) ?? topicRepo({ repo: p.repo });
+const sourceRepo = (p) => topicRepo(p.topic) ?? (p.run ? topicRepo(runScope(p.run)) : null) ?? topicRepo({ repo: p.repo });
 const operationTopic = (p) => {
-  if (!p.topic) return runTopic(p.run);
+  if (!p.topic) return runScope(p.run);
   return topicRepo(p.topic) != null ? p.topic : { ...p.topic, repo: sourceRepo(p) };
 };
 const sourceProblem = (p) => {
-  const topicSource = topicRepo(p.topic), runSource = p.run ? topicRepo(runTopic(p.run)) : null;
+  const topicSource = topicRepo(p.topic), runSource = p.run ? topicRepo(runScope(p.run)) : null;
   const source = topicSource ?? runSource;
   const repo = topicRepo({ repo: p.repo });
   if ((source != null && repo != null && source !== repo) || (topicSource != null && runSource != null && topicSource !== runSource)) {
     return "Topic 来源与操作仓库不一致，请关闭弹窗并刷新后重试。";
   }
-  if (sourceRepo(p) == null || ((p.topic?.implicit || (!p.topic && p.run)) && source == null)) {
+  if (sourceRepo(p) == null || (!p.topic && p.run && source == null)) {
     return "无法确定这个 Topic 的来源仓库，已停止操作。请刷新面板后重试。";
   }
   return null;
@@ -95,14 +94,13 @@ const tidyResult = (r) => {
 };
 const purgeArgs = (group) => [
   ...group.repos.flatMap((repo) => ["--repo", repo]),
-  ...[...new Set((group.items ?? []).filter((topic) => !topic.implicit).map((topic) => topic.id))].flatMap((id) => ["--topic", id]),
-  ...(group.items ?? []).filter((topic) => topic.implicit).flatMap((topic) => ["--run", topic.runs[0].dir]),
+  ...[...new Set((group.items ?? []).map((topic) => topic.id))].flatMap((id) => ["--topic", id]),
 ];
 const purgeRunDir = (run) => run.run.startsWith("/") ? run.run : `${run.repo === "/" ? "" : run.repo}/.cc-dispatch/${run.run}`;
 const purgeSources = (entry) => [
   ...(entry.group.items ?? []),
   ...entry.plan.topics.map((topic) => ({ repo: topic.repo, id: topic.id })),
-  ...entry.plan.runs.map((run) => runTopic({ repo: run.repo, dir: purgeRunDir(run) })),
+  ...entry.plan.runs.map((run) => runScope({ repo: run.repo, dir: purgeRunDir(run) })),
 ];
 const MODEL_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const KIND_NAMES = { research: "调研", design: "方案", review: "审查", dev: "开发", fix: "修复", test: "测试", report: "汇报", retro: "复盘" };
@@ -613,7 +611,7 @@ export default class Dispatch extends View {
       // where its runs do, else in its repository's folder. A historical run's own space decides it.
       const owner = ids.has(topic.owner?.space) ? topic.owner.space : null;
       if (owner ? owner === shown?.id
-        : topic.runs.some((r) => mineDirs.has(r.dir)) || (!topic.implicit && this.repo && repo === this.repo)) { mine.push(topic); continue; }
+        : topic.runs.some((r) => mineDirs.has(r.dir)) || (this.repo && repo === this.repo)) { mine.push(topic); continue; }
       if (!this.topicActive(topic)) continue;
       const g = runSplit.others.find((g) => g.runs.some((r) => topic.runs.includes(r)));
       const id = g?.id ?? topic.owner?.space ?? null;
@@ -642,7 +640,7 @@ export default class Dispatch extends View {
       pendingItems(r, this.stats.runs[r.dir]?.cards ?? {}, this.stats.pending?.[r.dir] ?? {})]));
     this.taskViews = new WeakMap(); this.stepsCache = new WeakMap();
     for (const topic of this.topics) {
-      const editable = !topic.implicit && !topic.archived && !topic.deleting;
+      const editable = !topic.archived && !topic.deleting;
       const last = editable ? timelineTasks(topic).filter((task) => taskGroup(task, topic) === "done" && task.abandonedAt == null).at(-1) : null;
       for (const task of topic.tasks) {
         const list = editable && taskGroup(task, topic) === "done" && task.abandonedAt == null ? nextSteps(task) : [];
@@ -696,8 +694,8 @@ export default class Dispatch extends View {
         this.rebuildDerived();
         // Operations that finished before this read began are now shown as they are; later ones read again.
         let again = false;
-        const readRepos = new Set([topicRepo({ repo }), ...topics.map(topicRepo), ...runs.map((r) => topicRepo(runTopic(r))),
-          ...known.map((root) => topicRepo(runTopic({ dir: `${root}/_` })))].filter(Boolean));
+        const readRepos = new Set([topicRepo({ repo }), ...topics.map(topicRepo), ...runs.map((r) => topicRepo(runScope(r))),
+          ...known.map((root) => topicRepo(runScope({ dir: `${root}/_` })))].filter(Boolean));
         for (const [k, op] of pendingOps) if (!error && op.on === (ctx?.on ?? null) && readRepos.has(op.repo) && op.doneAt != null) {
           if (op.doneAt <= startedAt) pendingOps.delete(k); else again = true;
         }
@@ -708,9 +706,9 @@ export default class Dispatch extends View {
         // Deleted Topics can still have terminal results queued in their outboxes. The folder's repository
         // and the repositories of the Topics this space shows each deliver their own.
         let reread = false;
-        const places = new Set([repo, ...this.split().mine.filter((topic) => !topic.implicit).map(topicRepo)].filter(Boolean));
+        const places = new Set([repo, ...this.split().mine.map(topicRepo)].filter(Boolean));
         for (const place of places) {
-          const canDeliver = !checking() && (topics.some((topic) => !topic.implicit && topicRepo(topic) === place)
+          const canDeliver = !checking() && (topics.some((topic) => topicRepo(topic) === place)
             || (await files.sh('test -d "$1/.cc-dispatch/topics"', [place])).code === 0);
           if (token !== this.token) return;
           if (!canDeliver) continue;
@@ -922,20 +920,20 @@ export default class Dispatch extends View {
 
   // Forms only need serializable metadata; render/group/summary keep the original model objects.
   topicProps(topic) {
-    return topic ? { id: topic.id, title: topic.title, implicit: topic.implicit, archived: topic.archived, pausedAt: topic.pausedAt,
+    return topic ? { id: topic.id, title: topic.title, archived: topic.archived, pausedAt: topic.pausedAt,
       deleting: topic.deleting, follows: topic.follows ?? [], messages: topic.messages, repo: topicRepo(topic), dir: topicDir(topic), on: this.ctx?.on ?? null,
       owner: topic.owner, presence: ownerPresence(topic.owner, agents()), ownerNotes: topic.ownerNotes, release: topic.release,
       tasks: topic.tasks.map((task) => ({ id: task.id, title: task.title, kind: task.kind, detail: task.detail,
         run: task.runDir, request: task.request, createdAt: task.createdAt, finishedAt: task.finishedAt, abandonedAt: task.abandonedAt,
         summaryLine: task.summaryLine, next: task.next, artifacts: task.artifacts, dependsOn: [...(task.dependsOn ?? [])] })),
-      runs: topic.runs.map((r) => ({ id: r.id, dir: r.dir, repo: topicRepo(runTopic(r)), hd: r.hd })) } : null;
+      runs: topic.runs.map((r) => ({ id: r.id, dir: r.dir, repo: topicRepo(runScope(r)), hd: r.hd })) } : null;
   }
 
   communicationProps(topic) {
     const repo = this.topicRepo(topic), legacy = repo == null && !this.topics.some((peer) => topicRepo(peer) != null);
     return { topic: this.topicProps(topic), repo, hd: this.topicHD(topic), on: this.ctx?.on ?? null,
       space: this.topicSpace(topic)?.id ?? (spaces() ?? []).find((space) => space.active)?.id, programs: this.programs,
-      peers: this.topics.filter((p) => !p.implicit && this.topicRepo(p) === repo && (repo != null || legacy))
+      peers: this.topics.filter((p) => this.topicRepo(p) === repo && (repo != null || legacy))
         .map((p) => ({ id: p.id, title: p.title, archived: p.archived, deleting: p.deleting,
           repo: topicRepo(p), dir: topicDir(p), on: this.ctx?.on ?? null })) };
   }
@@ -954,12 +952,12 @@ export default class Dispatch extends View {
   }
 
   openOwnerTakeover(topic) {
-    if (topic.implicit || topic.archived || topic.deleting || topic.runs.some((r) => r.control?.state === "stopping")) return;
+    if (topic.archived || topic.deleting || topic.runs.some((r) => r.control?.state === "stopping")) return;
     this.openForm("owner-takeover", topic);
   }
 
   openDependencies(topic, task) {
-    if (topic.implicit || topic.archived || topic.deleting || task.runDir || task.run || taskGroup(task, topic) !== "queued") return;
+    if (topic.archived || topic.deleting || task.runDir || task.run || taskGroup(task, topic) !== "queued") return;
     const repo = this.topicRepo(topic);
     openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 560, height: 700,
       props: { role: "dependencies", topic: this.topicProps(topic),
@@ -981,13 +979,7 @@ export default class Dispatch extends View {
     let ok = false;
     cx.spawn(async (cx) => {
       try {
-        // Historical Topics have no topic.json; their controls still address the underlying run.
-        let res;
-        if (topic.implicit) {
-          const r = topic.runs[0];
-          const got = ["archive", "unarchive"].includes(op) ? await archiveRun(files, r, op) : await controlRun(files, r, op);
-          res = { ok: got.ok, out: got.text ?? got.error };
-        } else res = await topicCmd(files, hd, ["topic", op, "--repo", repo, "--topic", topic.id, ...args]);
+        const res = await topicCmd(files, hd, ["topic", op, "--repo", repo, "--topic", topic.id, ...args]);
         ok = res.ok;
         if (token !== this.token) return;
         if (!res.ok) this.error = commandError(res.out);
@@ -1342,8 +1334,8 @@ export default class Dispatch extends View {
       .child(icon(folded ? "chevron-right" : "chevron-down", 12, t.muted))
       .child(dot(t, waiting ? "blocked" : running ? "working" : active ? "review" : "done", paused ? { state: "paused" } : topic.deleting ? { state: "stopping" } : null))
       .child(div().flex_1().min_w(0).truncate().tooltip(String(topic.title)).text_size(S().body).font_semibold().text_color(lit ? t.accent : topic.archived || pending ? t.muted : t.foreground).child(topic.title))
-      .when(!topic.implicit, (el) => el.child(this.renderOwner(t, topic)))
-      .when(!topic.implicit && (messageCount > 0 || topic.messages?.openOut > 0), (el) => el.child(
+      .child(this.renderOwner(t, topic))
+      .when((messageCount > 0 || topic.messages?.openOut > 0), (el) => el.child(
         h_flex().id(`messages-${topicKey(topic)}`).min_w(24).h(22).px(4).gap(4).flex_none().justify_center().items_center().rounded(6)
           .tooltip(messageCount ? `${messageCount} 条未处理通知或消息` : "有问题待回答").cursor_pointer().hover((s) => s.bg(t.hover))
           .on_mouse_down("left", stop).on_click((_e, cx) => {
@@ -1355,7 +1347,6 @@ export default class Dispatch extends View {
         .on_click((_e, cx) => {
           cx.stop_propagation();
           const files = io(this.ctx?.on ?? null);
-          if (topic.implicit) return this.showText(cx, `${topic.title} · 摘要`, () => loadSummary(files, topic), "还没有总结文档。");
           const nodes = topicTimeline(topic), props = this.communicationProps(topic), token = this.token;
           cx.spawn(async () => {
             const [text, decisions] = await Promise.all([loadSummary(files, topic).catch(() => null), loadDecisions(files, topic)]);
@@ -1379,7 +1370,7 @@ export default class Dispatch extends View {
     const stopped = topic.runs.length && topic.runs.every((r) => r.control?.state === "stopped" || r.control?.retired);
     if (paused || stopping || stopped || topic.deleting) card.child(h_flex().px(12).py(6).gap(7).items_center().border_t(1).border_color(t.border)
       .child(icon(paused ? "pause" : "square", 11, paused ? t.ansi3 : t.muted))
-      .child(note(t, topic.deleting ? "Topic 删除中" : paused ? topic.implicit ? "已暂停" : "Topic 已暂停 · 继续后才能派发 Task" : stopping ? "Topic 终止中 · 子 agent 正在记录进度" : "Topic 已终止", paused ? t.ansi3 : t.muted)));
+      .child(note(t, topic.deleting ? "Topic 删除中" : paused ? "Topic 已暂停 · 继续后才能派发 Task" : stopping ? "Topic 终止中 · 子 agent 正在记录进度" : "Topic 已终止", paused ? t.ansi3 : t.muted)));
     const ownerWaiting = this.renderOwnerWaiting(t, topic);
     if (ownerWaiting) card.child(ownerWaiting);
     const asks = this.renderAsks(t, topic);
@@ -1398,9 +1389,9 @@ export default class Dispatch extends View {
         parts.push(this.renderTask(t, topic, task, this.assigned));
       }
       parts.push(...this.addingRows(t, "task", topic));
-      if (!topic.implicit && !topic.archived && !topic.deleting) parts.push(h_flex().px(12).py(8)
+      if (!topic.archived && !topic.deleting) parts.push(h_flex().px(12).py(8)
         .child(action(`add-task-${topicKey(topic)}`, "+ Task", "task", t, () => this.openForm("task", topic), { color: t.accent })));
-      if (!topic.implicit) parts.push(this.renderBacklog(t, topic));
+      parts.push(this.renderBacklog(t, topic));
     }
     // One card: the first part takes the top edge and the gap above, the last the bottom edge.
     const frame = paused ? t.ansi3 : active ? t.input : t.border, fill = active ? t.surface : t.background;
@@ -1557,7 +1548,7 @@ export default class Dispatch extends View {
   }
 
   renderOwnerWaiting(t, topic) {
-    if (topic.implicit || topic.archived || topic.deleting || ownerPresence(topic.owner, agents()) !== "absent") return null;
+    if (topic.archived || topic.deleting || ownerPresence(topic.owner, agents()) !== "absent") return null;
     const requests = [...topic.tasks.filter((task) => !task.runDir && !task.run), ...topic.backlog]
       .filter((item) => item.request?.target === "owner" && requestState(item, topic) === "queued").length;
     const messages = (topic.messages?.unacked ?? 0) + (topic.messages?.answersUnacked ?? 0);
@@ -1605,7 +1596,7 @@ export default class Dispatch extends View {
     const steps = this.stepsFor(topic, task);
     const folded = this.fold.get(key) ?? !(group === "active" || group === "you" || steps.open), inset = 42;
     const queued = group === "queued", request = requestState(task, topic);
-    const canEditDependencies = queued && !task.runDir && !r && !topic.implicit && !topic.archived && !topic.deleting;
+    const canEditDependencies = queued && !task.runDir && !r && !topic.archived && !topic.deleting;
     const view = this.taskViews?.get(task);
     const dependencies = view?.dependencies ?? (task.dependsOn ?? []).map((ref) => dependsState(this.topics, topic, ref));
     const warnings = view?.warnings ?? dependencies.filter((dep) => dep.state !== "done")
@@ -1673,7 +1664,7 @@ export default class Dispatch extends View {
     }
     // A Task's discussion goes to and comes from another computer as a file; the system dialogs are this
     // computer's, so only a space on this computer offers it.
-    if (!topic.implicit && !topic.archived && !topic.deleting && this.ctx?.on == null) {
+    if (!topic.archived && !topic.deleting && this.ctx?.on == null) {
       const busy = discussionBusy.has(operationKey(this.ctx?.on, topic, "task", task.id)), owner = ownerPresence(topic.owner, agents()) !== "absent";
       const why = !owner ? "负责人不在，先唤起负责人" : busy ? "正在处理…" : null;
       box.child(h_flex().pl(inset).pr(10).py(6).gap(6).flex_wrap()
@@ -1780,7 +1771,7 @@ export default class Dispatch extends View {
   stepsFor(topic, task) {
     const cached = this.stepsCache?.get(task);
     if (cached) return cached;
-    const editable = !topic.implicit && !topic.archived && !topic.deleting;
+    const editable = !topic.archived && !topic.deleting;
     if (!editable || taskGroup(task, topic) !== "done" || task.abandonedAt != null) return { list: [], open: false };
     const list = nextSteps(task);
     const finished = timelineTasks(topic).filter((x) => taskGroup(x, topic) === "done" && x.abandonedAt == null);
@@ -1801,7 +1792,7 @@ export default class Dispatch extends View {
       .child(h_flex().flex_1().min_w(0).gap(6).flex_wrap().children(artifacts.map((artifact, i) =>
         action(`artifact-${key}-${i}`, baseName(artifact), "file", t, (_e, cx) => this.showText(cx, `${task.title} · ${baseName(artifact)}`,
           () => io(this.ctx?.on ?? null).readText(artifact), "这个文件已经不在了。"), { tooltip: artifact })))));
-    if (steps.list.length || (!topic.implicit && !topic.archived && !topic.deleting)) {
+    if (steps.list.length || (!topic.archived && !topic.deleting)) {
       const paused = Boolean(topic.pausedAt);
       const go = (kind) => (_e, cx) => this.openNext(topic, task, kind, artifacts);
       box.child(h_flex().gap(8).items_center()
@@ -1839,8 +1830,8 @@ export default class Dispatch extends View {
     const previous = r.control?.owner || r.owner || r.parent;
     const live = mainLive({ ...r, parent: previous }, terminals());
     return { role: "takeover", on: this.ctx?.on ?? null, space: (spaces() ?? []).find((s) => s.active)?.id, repo: this.topicRepo(topic),
-      topic: { id: topic.id, repo: topicRepo(topic), dir: topicDir(topic), implicit: topic.implicit },
-      task: { id: task.id, title: task.title }, run: { dir: r.dir, repo: topicRepo(runTopic(r)), hd: r.hd, kind: r.kind, id: r.id },
+      topic: { id: topic.id, repo: topicRepo(topic), dir: topicDir(topic) },
+      task: { id: task.id, title: task.title }, run: { dir: r.dir, repo: topicRepo(runScope(r)), hd: r.hd, kind: r.kind, id: r.id },
       live, done, mainName: main?.program?.name ?? agentLabel(r.mainAgent) ?? "主 agent", mainKey: main?.program?.key ?? r.mainAgent ?? null,
       programs: this.programs };
   }
@@ -1918,7 +1909,7 @@ export default class Dispatch extends View {
     const on = sourceOn(topic, this.ctx?.on);
     if (item) return pendingOps.get(operationKey(on, topic, "item", item.id)) ?? null;
     if (task) return pendingOps.get(operationKey(on, topic, "task", task.id))
-      ?? (task.run ? pendingOps.get(operationKey(on, runTopic(task.run))) : null) ?? null;
+      ?? (task.run ? pendingOps.get(operationKey(on, runScope(task.run))) : null) ?? null;
     return pendingOps.get(operationKey(on, topic)) ?? null;
   }
 
@@ -1954,7 +1945,6 @@ export default class Dispatch extends View {
     openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 520, height: 430,
       props: { role: "control", op, topic: this.topicProps(topic), tasks,
         repo: this.topicRepo(topic), hd: this.topicHD(topic), on: this.ctx?.on ?? null,
-        run: topic.implicit ? this.topicProps(topic).runs[0] : null,
         helpers: calls.length, open: calls.filter((c) => c.state === "live").map((c) => c.name),
         working: calls.filter((c) => c.state === "live" && c.status === "working").map((c) => c.name),
         held: calls.filter((c) => c.held && c.state === "live").map((c) => c.name) } });
@@ -1967,14 +1957,14 @@ export default class Dispatch extends View {
     const on = sourceOn(topic, this.ctx?.on);
     openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 600, height: 560,
       props: { role: "tidy", title: task.title, topic: { ...this.topicProps(topic), on },
-        task: { id: task.id }, run: { dir: r.dir, repo: topicRepo(runTopic(r)), hd: r.hd, id: r.id },
+        task: { id: task.id }, run: { dir: r.dir, repo: topicRepo(runScope(r)), hd: r.hd, id: r.id },
         repo: this.topicRepo(topic), hd: r.hd ?? this.topicHD(topic), on } });
   }
 
   tidyPending(p) {
     return pendingOps.has(operationKey(p.on, operationTopic(p)))
       || pendingOps.has(operationKey(p.on, operationTopic(p), "task", p.task?.id))
-      || pendingOps.has(operationKey(p.on, runTopic(p.run)));
+      || pendingOps.has(operationKey(p.on, runScope(p.run)));
   }
 
   refreshTidy(cx, p) {
@@ -2009,7 +1999,7 @@ export default class Dispatch extends View {
     // Share both the Task lock and the run lock with control dialogs and duplicate tidy dialogs.
     const locks = [
       beginOp(p.on, operationTopic(p), "tidy", "task", p.task.id),
-      beginOp(p.on, runTopic(p.run), "tidy"),
+      beginOp(p.on, runScope(p.run), "tidy"),
     ];
     const plan = this.tidyPlan;
     this.sending = true; this.failed = null; this.tidyNotice = null; cx.notify();
@@ -2071,7 +2061,7 @@ export default class Dispatch extends View {
     }
     if (request) {
       const repos = request.repos.length ? request.repos : [this.repo,
-        ...known.map((root) => topicRepo(runTopic({ dir: `${root}/_` })))].filter(Boolean);
+        ...known.map((root) => topicRepo(runScope({ dir: `${root}/_` })))].filter(Boolean);
       const on = this.ctx?.on ?? null;
       groups.set(on, { on, hd: this.topicHD(null), repos: [...new Set(repos)], items: null });
     }
@@ -2101,9 +2091,9 @@ export default class Dispatch extends View {
           if (!plan || plan.repos.some((repo) => !group.repos.includes(repo))) return "删除预览格式或来源不正确，请刷新后重试。";
           // Repeated Topic IDs across repositories must not expand the selected space's list.
           const extra = group.items && (plan.topics.some((topic) => !group.items.some((item) =>
-            !item.implicit && topicRepo(item) === topic.repo && item.id === topic.id))
+            topicRepo(item) === topic.repo && item.id === topic.id))
             || plan.runs.some((run) => !group.items.some((item) => topicRepo(item) === run.repo
-              && ((!item.implicit && item.id === run.topic) || (item.runs ?? []).some((r) => r.dir === purgeRunDir(run))))));
+              && ((item.id === run.topic) || (item.runs ?? []).some((r) => r.dir === purgeRunDir(run))))));
           if (extra && group.repos.length > 1) {
             entry.split = group.repos.map((repo) => ({ group: { ...group, repos: [repo],
               items: group.items.filter((topic) => topicRepo(topic) === repo) }, plan: null, result: null }));
@@ -2253,7 +2243,7 @@ export default class Dispatch extends View {
     // A bound, unfinished Task of an editable Topic can also be abandoned: the stop dialog offers it as its
     // second choice, and when its run can no longer be stopped (gone, stopped, handed off) the square opens
     // the abandon dialog on its own.
-    const abandonable = Boolean(task) && !topic?.implicit && Boolean(task.runDir) && taskGroup(task, topic) !== "done"
+    const abandonable = Boolean(task) && Boolean(task.runDir) && taskGroup(task, topic) !== "done"
       && !topic?.archived && !topic?.deleting;
     const abandon = abandonable ? () => ({ topic: this.topicProps(topic), repo: this.topicRepo(topic), hd: this.topicHD(topic),
       task: { id: task.id, title: task.title } }) : null;
@@ -2268,8 +2258,8 @@ export default class Dispatch extends View {
       const settled = r.calls.filter((c) => c.state === "live" && c.status !== "working" && !c.held).map((c) => c.name);
       const parentLive = Boolean(r.parent) && (terminals() ?? []).some((x) => x.address === r.parent && x.state === "live");
       openOverlay({ mod: "cc-dispatch", kind: "dialog", width: op === "stop" && abandon ? 560 : 480, height: op === "stop" ? (abandon ? 500 : 330) : 280,
-        props: { role: "control", op, on: this.ctx?.on ?? null, repo: topicRepo(runTopic(r)),
-          run: { dir: r.dir, repo: topicRepo(runTopic(r)), hd: r.hd, id: r.id }, working, held, settled, parentLive,
+        props: { role: "control", op, on: this.ctx?.on ?? null, repo: topicRepo(runScope(r)),
+          run: { dir: r.dir, repo: topicRepo(runScope(r)), hd: r.hd, id: r.id }, working, held, settled, parentLive,
           abandon: op === "stop" && abandon ? abandon() : null } });
     };
     // Solid chips, the icon in the panel's background color: a filled pause on `foreground`, a filled
@@ -2328,8 +2318,8 @@ export default class Dispatch extends View {
       const open = r.calls.filter((c) => c.state === "live").map((c) => c.name);
       const working = r.calls.filter((c) => c.state === "live" && c.status === "working").map((c) => c.name);
       openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 500, height: 330,
-        props: { role: "control", op: "retire", on: this.ctx?.on ?? null, repo: topicRepo(runTopic(r)),
-          run: { dir: r.dir, repo: topicRepo(runTopic(r)), hd: r.hd, id: r.id }, open, working } });
+        props: { role: "control", op: "retire", on: this.ctx?.on ?? null, repo: topicRepo(runScope(r)),
+          run: { dir: r.dir, repo: topicRepo(runScope(r)), hd: r.hd, id: r.id }, open, working } });
     };
   }
 
@@ -2374,7 +2364,7 @@ export default class Dispatch extends View {
         this.takeoverPending ??= new Set();
         if (this.takeoverPending.has(r.dir)) return;
         this.takeoverPending.add(r.dir); cx.notify();
-        const p = { run: r, on: this.ctx?.on ?? null, repo: topicRepo(runTopic(r)) };
+        const p = { run: r, on: this.ctx?.on ?? null, repo: topicRepo(runScope(r)) };
         cx.spawn(async (cx) => {
           try {
             const prompt = await this.releasePrompt(p, ["--run", r.dir]);
@@ -3574,7 +3564,7 @@ export default class Dispatch extends View {
   }
 
   exportTopic(cx, p) {
-    if (p.on != null || !p.topic || p.topic.implicit || this.exporting || this.exportClosed) return;
+    if (p.on != null || !p.topic || this.exporting || this.exportClosed) return;
     if (!this.requireSource(cx, p)) return;
     this.exporting = true; this.failed = null; cx.notify();
     const files = io(null);
@@ -3898,7 +3888,7 @@ export default class Dispatch extends View {
       const modes = h_flex().flex_none().p(2).gap(2).rounded(7).border_1().border_color(t.border)
         .child(seg("timeline", "时间线", !this.raw, false)).child(seg("source", "原文", Boolean(this.raw), true));
       const body = this.raw ? monoBox(t, "out", p.text || "还没有 Task 完成摘要。") : this.renderTimeline(t, p.nodes ?? [], p.on ?? null);
-      const transfer = p.topic && !p.topic.implicit && p.on == null
+      const transfer = p.topic && p.on == null
         ? h_flex().flex_none().gap(8).items_center()
           .child(action("topic-export", this.exporting ? "正在导出…" : this.exportPath ? "重试导出 Topic" : "导出 Topic", "upload", t,
             (_e, cx) => this.exportTopic(cx, p), { enabled: !this.exporting }))
@@ -4057,7 +4047,7 @@ export default class Dispatch extends View {
         if (!key) return;
         this.sending = true; this.failed = null; cx.notify();
         cx.spawn(async (cx) => {
-          const r = await (p.topic && !p.topic.implicit
+          const r = await (p.topic
             ? topicCmd(io(p.on ?? null), p.hd, ["topic", op, "--repo", sourceRepo(p), "--topic", p.topic.id]).then((res) => ({ ok: res.ok, text: res.out }))
             : controlRun(io(p.on ?? null), run, op)).catch((e) => ({ ok: false, text: String(e?.message ?? e) }));
           const done = r.ok && !/RUN_CONTROL=|RUN_STOPPING/.test(r.text);

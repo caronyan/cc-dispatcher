@@ -31,7 +31,7 @@ function fixture() {
   execFileSync("sqlite3", [db, `create table threads (id text, rollout_path text, created_at integer, first_user_message text);
     insert into threads values ('a', '${log}', 1, '<hc>…</hc>\n\n读取任务文件 ${run}/agents/T1/task-1.md，按其中要求完成。');
     insert into threads values ('b', '/nowhere.jsonl', 2, 'something else');`]);
-  writeFileSync(join(run, "state.json"), JSON.stringify({ tasks: { T1: { status: "merged" }, T2: { status: "running" }, T3: { status: "parked", parked_why: "superseded", by: "T2", note: "n" }, "T2-check-r1": { status: "accepting" }, T4: { status: "pending", depends_on: ["T2"] } }, finished: 1790000000, pending_decisions: { db: "which PG", obj: { a: 1 } } }));
+  writeFileSync(join(run, "state.json"), JSON.stringify({ tasks: { T1: { status: "merged" }, T2: { status: "running" }, T3: { status: "parked", parked_why: "superseded", by: "T2", note: "n" }, "T2-check-r1": { status: "accepting" }, T4: { status: "pending", depends_on: ["T2"] } }, finished: 1790000000, topic: "topic-a", task: "k1" }));
   const r = { dir: run, live: false, startedAt: Date.parse("2026-11-08T02:59:00Z"), calls: [{ key: `${run}#T1`, agentDir: `${run}/agents/T1` }] };
   return { home, log, run, r };
 }
@@ -55,7 +55,7 @@ test("stats script: skips every incompatible repository before reading calls or 
       if (format !== undefined) writeFileSync(join(root, "format.json"), format);
       if (name === "migrating") mkdirSync(root + ".migrating");
       if (name === "old-tree") mkdirSync(root + ".old");
-      writeFileSync(join(dir, "state.json"), JSON.stringify({ tasks: { T1: { status: "merged" } }, finished: 1, pending_decisions: { bad: "skip" } }));
+      writeFileSync(join(dir, "state.json"), JSON.stringify({ tasks: { T1: { status: "merged" } }, finished: 1, topic: "topic-a", task: "k1" }));
       writeFileSync(join(agentDir, "events.jsonl"), JSON.stringify({ ev: "codex", commands: 99, files: 99 }) + "\n");
       runs.push({ dir, calls: [{ key: `${dir}#T1`, agentDir }] });
     }
@@ -63,7 +63,7 @@ test("stats script: skips every incompatible repository before reading calls or 
     assert.deepEqual(Object.keys(output.calls), [`${run}#T1`]);
     assert.deepEqual(Object.keys(output.runs), [run]);
     assert.deepEqual(Object.keys(output.finished), [run]);
-    assert.deepEqual(Object.keys(output.pending), [run]);
+    assert.deepEqual(output.pending, {});
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -105,7 +105,7 @@ test("stats script: finds the helper's thread by its task file and totals its lo
   assert.deepEqual(out.runs[run].cards.T3, { status: "parked", parked_why: "superseded", by: "T2", note: "n" });
   assert.deepEqual(out.runs[run].cards.T4.depends_on, ["T2"]);
   assert.deepEqual(out.finished, { [run]: 1790000000 });
-  assert.deepEqual(out.pending, { [run]: { db: "which PG", obj: "{\"a\": 1}" } });
+  assert.deepEqual(out.pending, {});
 });
 
 test("stats script: reads only what was appended, and a half-written line waits", () => {
@@ -245,33 +245,4 @@ test("formatting", () => {
   assert.equal(fmtDur(35_000), "35s");
   assert.equal(callSpend({ tokens: { input: 13_000_000, cached: 0, cache_write: 0, output: 500_000 }, commands: 101, files: 1 }), "13.5M tok · 101 条命令 · 1 个文件");
   assert.equal(callSpend(null), "");
-});
-
-// pending_decisions in every shape an agent writes: the panel's two readers (model.js pendingMap for "等你",
-// stats.js for the list under 需要你处理) and hd_dispatch.py (ask --list / --resolve) must give the same keys,
-// or a Task shows 等你 with nothing to answer.
-test("pending_decisions: model.js, stats.js and hd_dispatch.py read every shape with the same keys", async () => {
-  const { pendingMap } = await import("../cc-dispatch/mods/cc-dispatch/model.js");
-  const shapes = [
-    { db: "which PG" },
-    ["选 A 还是 B？\n细节", "要不要扩大范围", "选 A 还是 B？\n另一个", "", null],
-    [{ id: "pick", question: "用哪个方案", options: [{ key: "a", label: "A" }] }, { title: "保留旧接口吗" }, { key: 7, text: "x" }, { options: [] }, { id: true, question: "布尔 id" }],
-    "等你确认：要不要上线",
-    "   ",
-    42,
-  ];
-  const hd = join(import.meta.dirname, "../../shared/scripts/hd_dispatch.py");
-  for (const v of shapes) {
-    const { home, run, r } = fixture();
-    writeFileSync(join(run, "state.json"), JSON.stringify({ pending_decisions: v }));
-    const fromStats = Object.keys(stats(home, statsRequest([r])).pending[run] ?? {});
-    const fromHd = JSON.parse(execFileSync("python3", ["-c",
-      "import importlib.util,json,sys;s=importlib.util.spec_from_file_location('hd',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);print(json.dumps(list(m.pending_decisions({'pending_decisions':json.loads(sys.argv[2])}))))",
-      hd, JSON.stringify(v)], { encoding: "utf8" }));
-    const fromModel = Object.keys(pendingMap(v)).sort();
-    assert.deepEqual(fromStats.sort(), fromModel, JSON.stringify(v));
-    assert.deepEqual(fromHd.sort(), fromModel, JSON.stringify(v));
-  }
-  assert.deepEqual(Object.keys(pendingMap(shapes[1])), ["选 A 还是 B？", "要不要扩大范围", "选 A 还是 B？·3"]);
-  assert.deepEqual(Object.keys(pendingMap(shapes[2])).sort(), ["4", "7", "pick", "保留旧接口吗", "布尔 id"]);
 });

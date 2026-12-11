@@ -10,6 +10,14 @@ import * as loader from "../cc-dispatch/mods/cc-dispatch/loader.js";
 import * as bg from "../cc-dispatch/mods/cc-dispatch/bg.js";
 import * as stats from "../cc-dispatch/mods/cc-dispatch/stats.js";
 
+const metaDefaults = {
+  card: null, mode: "", effort: "", round: 1, address: null, parent: null, session: null,
+  space: null, claude_cwd: null, dispatcher_agent: null, mains: [], title: "", dir: "",
+  workdir: "", report: "", schema: "", started_at: 0, hd: null, agent: "codex",
+  claude_sessions: [], tidied: null, acked: null, role: null, model: null, fallback: null,
+  open: true, failure: null, tidy_failed: null,
+};
+
 const section = (sep, path, value) => `\n${sep}${path}\n${JSON.stringify(value)}`;
 const record = (id, tasks = {}, extra = {}) => ({ topic: { id, title: id, tasks, ...extra }, backlog: { items: [] } });
 const empty = { unacked: 0, openIn: 0, answersUnacked: 0, openOut: 0 };
@@ -24,7 +32,7 @@ test("summary sections isolate marker text and aggregate counts from deleted rec
     + section(model.ANSWERS_SEP, `${run}/answers.jsonl`, { id: "q", text: "Yes" })
     + `\n${model.ARCHIVE_SEP}${run}/archived\n2`
     + section(model.CONTROL_SEP, `${run}/control.json`, { state: "paused" })
-    + section(model.SEP, `${run}/agents/a/meta.json`, { call: "a" })
+    + section(model.SEP, `${run}/agents/a/meta.json`, { ...metaDefaults, call: "a", name: "a" })
     + section(model.TOPIC_SEP, "/r/.cc-dispatch/topics/A/topic.json", { id: "A", tasks: {}, follows: ["B", "deleted"] })
     + section(model.BACKLOG_SEP, "/r/.cc-dispatch/topics/A/backlog.json", { items: [] })
     + section(model.TOPIC_SEP, "/r/.cc-dispatch/topics/B/topic.json", { id: "B", tasks: {} })
@@ -305,7 +313,6 @@ test("decision records load only explicit Topic files and count the contract's e
   assert.equal(model.decisionCount(text), 3);
   assert.equal(model.decisionCount(null), 0);
   assert.equal(await loader.loadDecisions({ readText: async () => null }, { id: "A", dir: "/r/.cc-dispatch/topics/A" }), "");
-  assert.equal(await loader.loadDecisions(files, { implicit: true, runs: [{ dir: "/r/.cc-dispatch/dev-one" }] }), "");
   assert.equal(paths.length, 1);
 });
 
@@ -551,8 +558,8 @@ test("marker text inside any dumped JSON value cannot cut or forge a list sectio
 
 test("the panel delivers in repositories with current or historical Topics, reloads changes and keeps unread answers in view", () => {
   const main = readFileSync(new URL("../cc-dispatch/mods/cc-dispatch/main.js", import.meta.url), "utf8");
-  assert.match(main, /new Set\(\[repo, \.\.\.this\.split\(\)\.mine\.filter\(\(topic\) => !topic\.implicit\)\.map\(topicRepo\)\]\.filter\(Boolean\)\)/, "main.js: the folder's repository and the repositories of this space's Topics each deliver");
-  assert.match(main, /const canDeliver = !checking\(\) && \(topics\.some\(\(topic\) => !topic\.implicit && topicRepo\(topic\) === place\)/, "main.js: delivery stays off during static checks");
+  assert.match(main, /new Set\(\[repo, \.\.\.this\.split\(\)\.mine\.map\(topicRepo\)\]\.filter\(Boolean\)\)/, "main.js: the folder's repository and the repositories of this space's Topics each deliver");
+  assert.match(main, /const canDeliver = !checking\(\) && \(topics\.some\(\(topic\) => topicRepo\(topic\) === place\)/, "main.js: delivery stays off during static checks");
   assert.match(main, /test -d "\$1\/\.cc-dispatch\/topics"/, "main.js: deleted Topics can retain terminal notices");
   assert.match(main, /\["DELIVERED", "MESSAGE_DELIVERED", "UPDATED"\]\.some/, "main.js: reload the list on UPDATED as well");
   assert.match(main, /topic\.messages\?\.answersUnacked \?\? 0\) > 0/, "main.js: unread answers keep an ended Topic out of the earlier list");

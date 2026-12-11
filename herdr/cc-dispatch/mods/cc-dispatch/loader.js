@@ -1,6 +1,6 @@
 // What the panel reads from disk. Takes its I/O as arguments ({ sh, py, readText }) so
 // herdr/tests/loader.test.mjs can run it under node; main.js passes Herdr's exec/readTextFile.
-import { LIST_SCRIPT, EXISTS_SCRIPT, DIFF_SCRIPT, CONTROL_SCRIPT, TOPIC_SCRIPT, QUOTA_SCRIPT, parseJSON, parseMetaDump, parseControls, parseArchived, parseAsks, parseTopics, parseStates, parseMessageSummaries, queuedByRun, ANSWER_SCRIPT, ARCHIVE_SCRIPT, buildRuns, buildTopics, topicDir, runRoots, prettyReport, taskPath, mainKey } from "./model.js";
+import { LIST_SCRIPT, EXISTS_SCRIPT, DIFF_SCRIPT, CONTROL_SCRIPT, TOPIC_SCRIPT, QUOTA_SCRIPT, parseJSON, parseMetaDump, parseControls, parseArchived, parseAsks, parseTopics, parseStates, parseMessageSummaries, queuedByRun, ANSWER_SCRIPT, buildRuns, buildTopics, topicDir, runRoots, prettyReport, taskPath, mainKey } from "./model.js";
 import { STATS_PY, statsRequest } from "./stats.js";
 import { BG_PY, bgRequest, LIVE_SCRIPT, parseLive } from "./bg.js";
 
@@ -52,12 +52,6 @@ export async function loadRuns({ sh }, repo, terminals, known = []) {
   return { runs, topics: buildTopics(runs, topics, states, parseMessageSummaries(r.stdout)), states, error: null };
 }
 
-/** Archive or unarchive a run (op "archive" | "unarchive"): { ok, error }. */
-export async function archiveRun({ sh }, r, op) {
-  const x = await sh(ARCHIVE_SCRIPT, [op, r.dir]);
-  return { ok: x.code === 0, error: x.code === 0 ? null : (x.stderr ?? "").trim() || `退出码 ${x.code}` };
-}
-
 /** Records the person's answer to one of a run's open items (model.js answerRecord) in <run>/answers.jsonl. */
 export async function saveAnswer({ sh }, dir, record) {
   const x = await sh(ANSWER_SCRIPT, [dir, JSON.stringify(record)]);
@@ -106,20 +100,15 @@ export async function loadOwnerDraft({ sh }, owner) {
   return draft ? draft[1] === "true" : null;
 }
 
-/** Explicit Topic summaries, or the first existing conclusion document for a historical run. */
+/** A Topic's summary document. */
 export async function loadSummary({ readText }, topic) {
   const dir = topicDir(topic);
-  if (!dir) return null;
-  for (const name of topic.implicit ? ["research.md", "result.md", "log.md"] : ["summary.md"]) {
-    const text = await readText(`${dir}/${name}`);
-    if (text != null) return text;
-  }
-  return null;
+  return dir ? readText(`${dir}/summary.md`) : null;
 }
 
 export async function loadDecisions({ readText }, topic) {
   const dir = topicDir(topic);
-  return dir && !topic.implicit ? (await readText(`${dir}/decisions.md`)) ?? "" : "";
+  return dir ? (await readText(`${dir}/decisions.md`)) ?? "" : "";
 }
 
 /**
