@@ -51,6 +51,8 @@ def load_steps() -> list[ModuleType]:
 def validate(root: Path) -> list[str]:
     problems = []
     paths: list[Path] = []
+    topic_gigs: dict[str, dict] = {}
+    gig_runs: list[tuple[Path, str, str]] = []
     sections = ("topics", "messages", "handoffs")
     for section in sections:
         for directory, _, files in os.walk(root / section, followlinks=False):
@@ -75,14 +77,30 @@ def validate(root: Path) -> list[str]:
                         problems.append(f"{relative}:{number}：{error}")
                 continue
             data = json.loads(text)
+            if path.name == "topic.json" and path.parent.parent == root / "topics":
+                if isinstance(data, dict) and isinstance(data.get("gigs"), dict):
+                    topic_gigs[path.parent.name] = data["gigs"]
             if path.name == "state.json" and path.parent.parent == root:
                 topic, task = data.get("topic"), data.get("task")
+                if "gig" in data:
+                    gig = data["gig"]
+                    if "task" in data or not isinstance(topic, str) or not isinstance(gig, str) or not gig:
+                        problems.append(f"{relative}：运行缺少有效的 topic/gig 归属")
+                    else:
+                        gig_runs.append((relative, topic, gig))
+                    continue
                 if (not isinstance(topic, str) or not topic or topic in (".", "..") or Path(topic).name != topic
                         or not isinstance(task, str) or not task
                         or not (root / "topics" / topic / "topic.json").is_file()):
                     problems.append(f"{relative}：运行缺少有效的 topic/task 归属")
         except (OSError, ValueError, AttributeError) as error:
             problems.append(f"{relative}：{error}")
+    for relative, topic, gig in gig_runs:
+        record = topic_gigs.get(topic, {}).get(gig)
+        if not isinstance(record, dict):
+            problems.append(f"{relative}：找不到临时任务记录 {topic}/{gig}")
+        elif record.get("run") != relative.parent.name:
+            problems.append(f"{relative}：临时任务 {topic}/{gig} 的 run 与运行目录名不匹配")
     try:
         version = json.loads((root / hd_format.FORMAT_FILE).read_text())
         if type(version.get("format")) is not int or version["format"] != hd_format.LATEST:

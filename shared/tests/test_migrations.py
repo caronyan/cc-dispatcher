@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_hd_dispatch import Env
+from test_hd_dispatch import Env, module
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 FIXTURES = Path(__file__).with_name("fixtures") / "format"
@@ -17,6 +17,7 @@ with mock.patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
     artifacts = importlib.import_module("migrations.m0001_artifacts")
     owners = importlib.import_module("migrations.m0002_owner_split")
     legacy = importlib.import_module("migrations.m0003_legacy_reads")
+    gigs = importlib.import_module("migrations.m0004_gigs")
 
 
 class MigrationCase(unittest.TestCase):
@@ -356,6 +357,62 @@ class M0003LegacyReads(MigrationCase):
             self.assertEqual(new[key], value)
         self.assertEqual(protected.read_text(), "必须原样保留\n")
         self.idempotent(legacy)
+
+
+class M0004Gigs(MigrationCase):
+    STEP = "m0004_gigs"
+
+    def test_v0_chain_adds_gigs_to_all_topics_and_validates(self):
+        (self.root / "format.json").unlink()
+        self.fixture()
+        migrate = module("hd_migrate")
+        steps = [artifacts, owners, legacy, gigs]
+        migrate._apply(self.root, steps, [{}, owners.context([self.world.repo]), {}, {}], 0)
+        self.assertEqual(self.read("format.json"), {"format": 4})
+        self.assertEqual(migrate.validate(self.root), [])
+        topics = common.paths(self.root, "topics/*/topic.json")
+        self.assertTrue(topics)
+        for path in topics:
+            topic = common.read_json(path)
+            self.assertEqual(topic["gigs"], {})
+            self.assertEqual(topic["next_gig"], 1)
+        self.idempotent(gigs)
+
+    def test_only_missing_fields_are_added(self):
+        records = {"g1": {"run": "gig-20261214-153000-a1b2", "title": "核对结果"}}
+        self.put("topics/A/topic.json", {"gigs": records})
+        self.put("topics/B/topic.json", {"next_gig": 7})
+        self.put("topics/C/topic.json", {"gigs": records, "next_gig": 2})
+        changes = gigs.apply(self.root, {})
+        self.assertEqual(len(changes), 2)
+        self.assertEqual(self.read("topics/A/topic.json"), {"gigs": records, "next_gig": 1})
+        self.assertEqual(self.read("topics/B/topic.json"), {"gigs": {}, "next_gig": 7})
+        self.assertEqual(self.read("topics/C/topic.json"), {"gigs": records, "next_gig": 2})
+        self.idempotent(gigs)
+
+    def test_external_topic_symlink_is_blocked(self):
+        external = self.world.root / "external.json"
+        external.write_text("{}")
+        folder = self.root / "topics" / "outside"
+        folder.mkdir(parents=True)
+        (folder / "topic.json").symlink_to(external)
+        with self.assertRaises(common.Blocked):
+            gigs.apply(self.root, {})
+        self.assertEqual(external.read_text(), "{}")
+
+    def test_gig_run_requires_matching_topic_record(self):
+        migrate = module("hd_migrate")
+        run = "gig-20261214-153000-a1b2"
+        self.put(f"{run}/state.json", {"topic": "A", "gig": "g1"})
+        self.put("topics/A/topic.json", {"gigs": {"g1": {"run": run}}, "next_gig": 2})
+        self.assertEqual(migrate.validate(self.root), [])
+        for records, reason in (({}, "找不到"), ({"g1": {"run": "other"}}, "不匹配")):
+            with self.subTest(records=records):
+                self.put("topics/A/topic.json", {"gigs": records})
+                problems = migrate.validate(self.root)
+                self.assertEqual(len(problems), 1)
+                self.assertIn(f"{run}/state.json", problems[0])
+                self.assertIn(reason, problems[0])
 
 
 if __name__ == "__main__":

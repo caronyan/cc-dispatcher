@@ -35,7 +35,6 @@ class Migration(unittest.TestCase):
         shutil.copyfile(HD.parents[2] / "config" / "dispatch.json", table)
         self.patch(mock.patch.object(self.fmt, "GLOBAL", self.world / "global"))
         self.patch(mock.patch.object(self.fmt, "MIGRATIONS", steps))
-        self.patch(mock.patch.object(self.fmt, "LATEST", 3))
         self.patch(mock.patch.dict(os.environ, CC_HD_HOME=str(self.world / "preview"),
                                    CC_HD_TABLE=str(table), CC_DISPATCH_REPOS=str(self.world / "global" / "repos")))
 
@@ -274,8 +273,8 @@ class Migration(unittest.TestCase):
         self.assertEqual(applied.call_count, 2)
         for call in applied.call_args_list:
             self.assertEqual(call.args[2], contexts)
-        self.assertEqual(self.fmt.state(self.repo), ("CURRENT", 3))
-        self.assertEqual(self.fmt.state(other), ("CURRENT", 3))
+        self.assertEqual(self.fmt.state(self.repo), ("CURRENT", self.fmt.LATEST))
+        self.assertEqual(self.fmt.state(other), ("CURRENT", self.fmt.LATEST))
 
     def test_lsof_allows_only_held_lock_descriptors(self):
         lock = self.repo / ".cc-dispatch" / "topics" / ".sample.lock"
@@ -500,7 +499,7 @@ class Migration(unittest.TestCase):
         before = self.fmt.fingerprint(self.repo / ".cc-dispatch")
         with self.clean_lsof():
             backup = self.migrate_ok()
-        self.assertEqual(self.fmt.state(self.repo), ("CURRENT", 3))
+        self.assertEqual(self.fmt.state(self.repo), ("CURRENT", self.fmt.LATEST))
         self.assertEqual(before, self.fmt.fingerprint(backup / ".cc-dispatch"))
         manifest = json.loads((backup / "manifest.json").read_text())
         self.assertEqual(manifest["before"], before)
@@ -541,7 +540,7 @@ class Migration(unittest.TestCase):
             with self.clean_lsof():
                 code, output = self.run_plan(plan, repo)
             self.assertEqual(code, 0, output)
-            self.assertEqual(self.fmt.state(repo), ("CURRENT", 3))
+            self.assertEqual(self.fmt.state(repo), ("CURRENT", self.fmt.LATEST))
 
     def test_crash_after_commit_or_partial_cleanup_keeps_manifest_and_can_restore(self):
         for phase in ("commit", "cleanup", "deleted"):
@@ -595,7 +594,7 @@ class Migration(unittest.TestCase):
         with self.clean_lsof():
             code, output = self.run_plan()
         self.assertEqual(code, 0, output)
-        self.assertEqual(self.fmt.state(self.repo), ("CURRENT", 3))
+        self.assertEqual(self.fmt.state(self.repo), ("CURRENT", self.fmt.LATEST))
 
     def test_regular_commands_reject_residue_without_recreating_root(self):
         (self.repo / ".cc-dispatch").rename(self.repo / ".cc-dispatch.old")
@@ -622,15 +621,15 @@ class Migration(unittest.TestCase):
         with mock.patch.object(self.migrate, "_apply", side_effect=fail_first), self.clean_lsof():
             code, output = self.invoke("run", *arguments, "--plan", plan["plan"])
         self.assertEqual(code, 3, output)
-        self.assertEqual(self.fmt.state(other), ("CURRENT", 3))
+        self.assertEqual(self.fmt.state(other), ("CURRENT", self.fmt.LATEST))
         self.assertEqual(self.fmt.state(self.repo), ("OUTDATED", 0))
         third = self.make_repo("third")
         code, output = self.invoke("plan", "--repo", self.repo, "--repo", third, "--json")
         with self.clean_lsof():
             code, output = self.invoke("run", "--repo", self.repo, "--repo", third, "--plan", json.loads(output)["plan"])
         self.assertEqual(code, 0, output)
-        self.assertEqual(self.fmt.state(self.repo), ("CURRENT", 3))
-        self.assertEqual(self.fmt.state(third), ("CURRENT", 3))
+        self.assertEqual(self.fmt.state(self.repo), ("CURRENT", self.fmt.LATEST))
+        self.assertEqual(self.fmt.state(third), ("CURRENT", self.fmt.LATEST))
 
     def test_ops_lock_prevents_two_runs_from_executing(self):
         plan, steps, _ = self.migrate._plan([self.repo])
@@ -741,7 +740,7 @@ class Migration(unittest.TestCase):
         with self.clean_lsof():
             code, output = self.run_plan(plan)
         self.assertEqual(code, 0, output)
-        self.assertEqual(self.fmt.state(self.repo), ("CURRENT", 3))
+        self.assertEqual(self.fmt.state(self.repo), ("CURRENT", self.fmt.LATEST))
         self.assertEqual(self.migrate.validate(root), [])
         backup = Path(next(line.split("=", 1)[1] for line in output.splitlines() if line.startswith("BACKUP=")))
         for relative in artifacts:

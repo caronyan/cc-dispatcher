@@ -198,9 +198,6 @@ class EntryGates(unittest.TestCase):
         self.addCleanup(patch.stop)
         self.hd = module()
         self.fmt = self.hd.hd_format
-        latest = mock.patch.object(self.fmt, "LATEST", 3)
-        latest.start()
-        self.addCleanup(latest.stop)
 
     def invoke(self, *args):
         with mock.patch.object(sys, "argv", [str(HD), *map(str, args)]), contextlib.redirect_stdout(io.StringIO()) as output:
@@ -220,7 +217,7 @@ class EntryGates(unittest.TestCase):
         elif kind == "BAD":
             version.write_text("broken")
         elif kind == "NEWER":
-            version.write_text('{"format":4}')
+            version.write_text(json.dumps({"format": self.fmt.LATEST + 1}))
         else:
             root.rename(self.w.repo / ".cc-dispatch.old")
 
