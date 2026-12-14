@@ -1245,12 +1245,13 @@ def start(run: Path, meta: dict, agent: str, msg: str) -> bool:
     return True
 
 
-def agy_models():
-    """The model names `agy models` lists (cached an hour in CC_HD_HOME), or None when it cannot tell."""
+def agy_models(labels: bool = False):
+    """The model names `agy models` lists (cached an hour in CC_HD_HOME), or None when it cannot tell;
+    labels=True gives "<name>\t<its display name>" rows instead, for the panel's model picker."""
     cache = HOME / "agy-models.json"
     c = read_json(cache, {})
-    if time.time() - c.get("at", 0) < 3600 and c.get("models"):
-        return c["models"]
+    if time.time() - c.get("at", 0) < 3600 and c.get("models") and "labels" in c:
+        return [f"{m}\t{c['labels'].get(m, m)}" for m in c["models"]] if labels else c["models"]
     try:
         r = subprocess.run(["agy", "models"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
@@ -1258,12 +1259,13 @@ def agy_models():
     models = sorted(set(re.findall(r"\b[a-z][a-z0-9]*(?:[-.][a-z0-9]+)+\b", r.stdout.lower())))
     if r.returncode != 0 or not models:
         return None
+    names = {m.lower(): n.strip() for m, _, n in (line.partition("\t") for line in r.stdout.splitlines()) if n.strip()}
     try:
         HOME.mkdir(parents=True, exist_ok=True)
-        write_json(cache, {"at": int(time.time()), "models": models})
+        write_json(cache, {"at": int(time.time()), "models": models, "labels": names})
     except OSError:
         pass
-    return models
+    return [f"{m}\t{names.get(m, m)}" for m in models] if labels else models
 
 
 def pick(run: Path, a):
@@ -6187,7 +6189,8 @@ def cmd_table(a):
     version = hashlib.sha256(text.encode()).hexdigest()[:16]
     if a.save is None:
         print(json.dumps({"path": str(path), "version": version, "table": current,
-                          "problems": cfg.problems(current)}, ensure_ascii=False))
+                          "problems": cfg.problems(current),
+                          "choices": _sibling("hd_models").choices(lambda: agy_models(labels=True))}, ensure_ascii=False))
         return
     if a.base != version:
         fail("the dispatch table changed since it was read; open it again", failure="TABLE_CHANGED", code=3)
