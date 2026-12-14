@@ -2439,3 +2439,87 @@ export function previousOwner(topic) {
   const olds = [topic?.owner, ...[...(topic?.ownerChanges ?? [])].reverse().map((change) => change?.from)];
   return olds.find((o) => o && typeof o.session === "string" && o.session && o.agent) ?? null;
 }
+
+export const STICKY_TOPIC_H = 32;
+export const STICKY_TASK_H = 28;
+export const STICKY_BOTTOM_PAD = 14;
+
+/**
+ * Computes each direct child slot's content rect and the active 2-level sticky header
+ * (Level 1: Topic, Level 2: expanded Task) for the given vertical scroll offset.
+ */
+export function stickyHeaders(slots, heights, scrollTop, viewportHeight = 0) {
+  let y = 0;
+  const rects = [];
+  const byKey = new Map();
+  for (const slot of slots ?? []) {
+    y += slot.mt ?? 0;
+    const height = heights?.get?.(slot.key) ?? 0;
+    const rect = { slot, top: y, height, bottom: y + height };
+    rects.push(rect);
+    byKey.set(slot.key, rect);
+    y += height;
+  }
+  const contentHeight = y + STICKY_BOTTOM_PAD;
+  const maxScroll = viewportHeight > 0 ? Math.max(0, contentHeight - viewportHeight) : Math.max(0, contentHeight);
+  const clampedScroll = Math.max(0, Math.min(Number.isFinite(scrollTop) ? scrollTop : 0, maxScroll));
+
+  const topicRanges = [];
+  let current = null;
+  for (const rect of rects) {
+    const { topic } = rect.slot;
+    if (!topic) { current = null; continue; }
+    if (!current || current.topic !== topic) {
+      current = { topic, top: rect.top, bottom: rect.bottom, folded: Boolean(rect.slot.topicFolded), rects: [rect] };
+      topicRanges.push(current);
+    } else {
+      current.bottom = rect.bottom;
+      current.rects.push(rect);
+    }
+  }
+
+  const hit = topicRanges.find((r) =>
+    (r.bottom - r.top) > STICKY_TOPIC_H + 24
+    && clampedScroll > r.top + 4
+    && r.bottom > clampedScroll + 4
+  );
+  if (!hit) {
+    return {
+      rects, byKey, contentHeight, maxScroll, scrollTop: clampedScroll,
+      topic: null, task: null, topicOffset: 0, taskOffset: 0,
+    };
+  }
+
+  const taskLine = clampedScroll + STICKY_TOPIC_H;
+  const taskRect = hit.rects.find((r) => {
+    if (!r.slot.isTask || r.slot.taskFolded) return false;
+    const boxTop = r.top + 6; // renderTask box has mt(6) inside its slot wrapper
+    return (r.bottom - boxTop) > STICKY_TASK_H + 24
+      && taskLine > boxTop + 4
+      && r.bottom > taskLine + 4;
+  }) ?? null;
+
+  const topicRem = hit.bottom - clampedScroll;
+  const topicOffset = topicRem < STICKY_TOPIC_H ? Math.round(topicRem - STICKY_TOPIC_H) : 0;
+  let taskOffset = 0;
+  if (taskRect) {
+    const taskRem = taskRect.bottom - taskLine;
+    if (taskRem < STICKY_TASK_H) taskOffset = Math.round(taskRem - STICKY_TASK_H);
+  }
+
+  return {
+    rects, byKey, contentHeight, maxScroll, scrollTop: clampedScroll,
+    topic: hit.topic,
+    task: taskRect?.slot.task ?? null,
+    topicOffset,
+    taskOffset,
+  };
+}
+
+/** Compact change-detection key so scrolling inside a Task does not trigger redundant re-renders. */
+export function stickySignature(sticky) {
+  if (!sticky?.topic) return "";
+  const tKey = topicKey(sticky.topic);
+  const kId = sticky.task ? sticky.task.id : "";
+  return `${tKey}|${kId}|${sticky.topicOffset}|${sticky.taskOffset}`;
+}

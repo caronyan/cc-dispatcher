@@ -3,7 +3,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, TextareaState, Textarea, InputState, Input, ScrollHandle, Popover } from "gpui-base";
 import { exec, hc, run, spaces, agents, terminals, panes, focused, theme, settings, layout, openOverlay, closeOverlay, readTextFile, knownAgents, checking, notify, props as blockProps } from "herdr";
-import { statsKey, callTags, callStage, groupCalls, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, runSpace, repoSpaces, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, mainLive, taskHandoff, canTakeOverTask, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicRepo, topicKey, findTopic, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, parsePurgePlan, parseTidyPlan, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, completionNotice, decisionCount, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice, mainKey, ownerPresence, previousOwner, topicExportName } from "./model.js";
+import { statsKey, callTags, callStage, groupCalls, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, runSpace, repoSpaces, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, mainLive, taskHandoff, canTakeOverTask, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicRepo, topicKey, findTopic, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, parsePurgePlan, parseTidyPlan, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, completionNotice, decisionCount, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice, mainKey, ownerPresence, previousOwner, topicExportName, STICKY_TOPIC_H, STICKY_TASK_H, stickyHeaders, stickySignature } from "./model.js";
 import { findRepo, knownRoots, loadPurgeRequest, loadRuns, loadReport, loadTasks, loadDiff, loadEvents, loadStopReport, loadHandoff, loadHandoffPrompt, controlRun, handOver, earlierReports, loadStats, loadBg, loadOutput, loadLive, loadQuota, saveAnswer, topicCmd, loadSummary, loadDecisions, loadOwnerDraft } from "./loader.js";
 import { assignTasks, bgView, bgSummary, liveMarkdown, BG_MORE } from "./bg.js";
 import { topicTotals, callSpend, fmtTok, fmtDur } from "./stats.js";
@@ -581,8 +581,11 @@ export default class Dispatch extends View {
     this.dependencyVersion = dependencyVersion; this.pendingVersion = pendingVersion;
     this.approvalVersion = approvalVersion;
     this.seenPurgeRequests = new Set();
-    // The topic list's position, so a Task row in a Topic's stats can bring its Task into view.
+    // The topic list's position, so a Task row in a Topic's stats can bring its Task into view,
+    // and so 2-level sticky headers (Topic + Task) can track the current scroll position.
     this.scroll = ScrollHandle.new(); this.jump = null; this.anchors = new Map();
+    this.slotHeights = new Map(); this.layoutSlots = []; this.scrollTop = 0;
+    this.viewportHeight = 0; this.stickySig = ""; this._lastWheel = null;
     cx.timer.every(POLL, (cx) => { if (this.shown()) this.refresh(cx); });
     // An operation, approval, decision or dependency change in a dialog shows on the panel right away, not at the next poll.
     cx.timer.every(300, (cx) => {
@@ -845,6 +848,7 @@ export default class Dispatch extends View {
     if (key !== this.ctxKey) {
       if ((ctx?.on ?? null) !== (this.ctx?.on ?? null)) this.formats = {};
       this.ctxKey = key; this.ctx = ctx; this.token++; this.loading = false; this.statsBusy = false;
+      this.scrollTop = 0; this.slotHeights.clear(); this.stickySig = "";
       later(cx, (cx) => this.refresh(cx));
     }
     if (this.dependencyVersion !== dependencyVersion) {
@@ -1211,15 +1215,119 @@ export default class Dispatch extends View {
     ], close);
   }
 
+  attachSlot(el, slot, setId = false) {
+    if (setId) el.id(slot.key);
+    el.on_size_change(({ height }, cx) => {
+      this.slotHeights ??= new Map();
+      if (this.slotHeights.get(slot.key) === height) return;
+      this.slotHeights.set(slot.key, height);
+      this.syncSticky(cx);
+    })
+      .on_scroll_wheel((event, cx) => this.applyScrollWheel(event, cx, true));
+    return el;
+  }
+
+  applyScrollWheel(event, cx, fromSlot) {
+    const dy = event?.delta?.y ?? 0;
+    if (!dy) return;
+    const sig = `${dy}|${event?.position?.x ?? ""}|${event?.position?.y ?? ""}|${event?.touch_phase ?? ""}`;
+    const now = Date.now();
+    // Deduplicate when a wheel event bubbles from a child slot up to the scroll body in the same frame.
+    if (!fromSlot && this._lastWheel && this._lastWheel.sig === sig && now - this._lastWheel.at < 8) return;
+    if (fromSlot) this._lastWheel = { sig, at: now };
+    const info = stickyHeaders(this.layoutSlots, this.slotHeights, this.scrollTop, this.viewportHeight);
+    this.scrollTop = Math.max(0, Math.min((this.scrollTop || 0) - dy, info.maxScroll));
+    this.syncSticky(cx);
+  }
+
+  syncSticky(cx) {
+    const sticky = stickyHeaders(this.layoutSlots, this.slotHeights, this.scrollTop, this.viewportHeight);
+    this.scrollTop = sticky.scrollTop;
+    const sig = stickySignature(sticky);
+    if (sig === this.stickySig) return;
+    this.stickySig = sig;
+    cx?.notify?.();
+  }
+
+  renderStickyHeaders(t, sticky) {
+    const topic = sticky?.topic;
+    if (!topic) return null;
+    const tKey = topicKey(topic);
+    const active = this.topicActive(topic);
+    const waiting = topic.approvals?.open.length > 0 || topic.tasks.some((task) => taskGroup(task, topic) === "you");
+    const paused = Boolean(topic.pausedAt);
+    const running = this.topicRunning(topic);
+    const pending = this.pendingOf(topic);
+    const accentEdge = paused ? t.ansi3 : waiting ? t.blocked : running ? t.working : active ? t.accent : null;
+    const frame = paused ? t.ansi3 : waiting ? t.blocked : active ? tint(t.accent, "99") : tint(t.muted, "77");
+    const topicRow = h_flex().id("sticky-topic").h(STICKY_TOPIC_H).flex_none().pl(10).pr(8).gap(7).items_center()
+      .bg(t.raised).cursor_pointer().hover((s) => s.bg(t.hover))
+      .when(Boolean(accentEdge), (el) => el.border_l(3).border_color(accentEdge))
+      .tooltip(`${topic.title} · 点击回到 Topic 顶部`)
+      .on_click((_e, cx) => { this.jump = { key: `topic:${tKey}`, steps: 1 }; cx.notify(); })
+      .child(dot(t, waiting ? "blocked" : running ? "working" : active ? "review" : "done", paused ? { state: "paused" } : topic.deleting ? { state: "stopping" } : null))
+      .child(div().flex_1().min_w(0).truncate().tooltip(`${topic.title} · 点击回到 Topic 顶部`).text_size(S().body).font_semibold()
+        .text_color(topic.archived || pending ? t.muted : t.foreground).child(topic.title))
+      .child(div().flex_none().text_size(S().label).text_color(t.muted).child("Topic"));
+
+    let taskSlot = null;
+    if (sticky.task) {
+      const task = sticky.task, kKey = taskKey(topic, task.id);
+      const r = task.run, group = taskGroup(task, topic), stage = this.taskStage(topic, task);
+      const taskRunning = Boolean(r) && group === "active" && stage === "working";
+      const handoff = taskHandoff(task);
+      const executor = handoff ? this.renderHandoffExecutor(t, `sticky-${kKey}`, handoff)
+        : this.renderExecutor(t, task.agent ?? task.request?.agent);
+      const taskBorder = group === "you" ? tint(t.ansi3, "88") : taskRunning ? tint(t.working, "66") : t.border;
+      const taskRow = h_flex().id("sticky-task").h(STICKY_TASK_H).w_full().pl(18).pr(8).gap(6).items_center()
+        .bg(t.surface).border_t(1).border_color(t.border).cursor_pointer().hover((s) => s.bg(t.hover))
+        .tooltip(`${task.title} · 点击回到 Task 顶部`)
+        .on_click((_e, cx) => { this.jump = { key: kKey, steps: 1 }; cx.notify(); })
+        .child(div().w(2).h(14).flex_none().rounded(1).bg(taskBorder))
+        .when(taskRunning, (el) => el.child(icon("ring", 10, t.working).spin(900)))
+        .when(Boolean(executor), (el) => el.child(executor))
+        .child(pill(t, task.kind))
+        .child(div().flex_1().min_w(0).truncate().tooltip(`${task.title} · 点击回到 Task 顶部`).text_size(S().small).font_semibold().child(task.title))
+        .children([statusMark(t, `sticky-mark-${kKey}`, stage)].filter(Boolean));
+      const taskVisH = Math.max(0, STICKY_TASK_H + sticky.taskOffset);
+      taskSlot = div().id("sticky-task-clip").h(taskVisH).w_full().flex_none().relative().overflow_hidden()
+        .child(taskRow.absolute().top(sticky.taskOffset).left(0).right(0));
+    }
+
+    return v_flex().id("sticky-headers").absolute().top(sticky.topicOffset).left(10).right(10)
+      .rounded_b(8).border_x(1.5).border_b(1).border_color(frame).bg(t.raised).shadow_md().overflow_hidden()
+      .child(topicRow)
+      .when(Boolean(taskSlot), (el) => el.child(taskSlot));
+  }
+
   renderTopics(t, cx) {
     // Each Topic is several direct children (its head, then each Task, …) drawn as one card, so the list
     // can scroll to one Task; every top-level item brings its own gap above it.
-    const body = v_flex().id("topics").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).px(10).pt(0).pb(14);
-    const items = [];
+    const body = v_flex().id("topics").size_full().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).px(10).pt(0).pb(14)
+      .on_scroll_wheel((event, cx) => this.applyScrollWheel(event, cx, false));
+    const items = [], slots = [];
+    const pushSlot = (el, slot, setId = false) => { items.push(this.attachSlot(el, slot, setId)); slots.push(slot); };
     this.anchors = new Map();
-    const done = () => { body.children(items); this.scrollToJump(cx); return this.renderOthers(t, body, others); };
+    const done = () => {
+      body.children(items);
+      this.renderOthers(t, body, others, slots);
+      this.layoutSlots = slots;
+      this.scrollToJump(cx);
+      const sticky = stickyHeaders(this.layoutSlots, this.slotHeights, this.scrollTop, this.viewportHeight);
+      this.scrollTop = sticky.scrollTop;
+      this.stickySig = stickySignature(sticky);
+      const overlay = this.renderStickyHeaders(t, sticky);
+      return v_flex().id("topics-wrap").relative().flex_1().min_h(0).overflow_hidden()
+        .on_size_change(({ height }, cx) => {
+          if (this.viewportHeight === height) return;
+          this.viewportHeight = height;
+          this.syncSticky(cx);
+        })
+        .child(body)
+        .when(Boolean(overlay), (el) => el.child(overlay));
+    };
     const { mine, others } = this.spaceSplit;
-    if (this.error) items.push(note(t, this.error, t.ansi1).mt(8));
+    if (this.error) pushSlot(note(t, this.error, t.ansi1).mt(8), { key: "slot-error", mt: 8 }, true);
     const space = (spaces() ?? []).find((space) => space.active), on = this.ctx?.on ?? null;
     for (const [root, format] of Object.entries(this.formats ?? {})) {
       if (!["OUTDATED", "BAD", "INTERRUPTED", "NEWER"].includes(format.state)) continue;
@@ -1227,15 +1335,20 @@ export default class Dispatch extends View {
       const text = newer ? "这台机器的 cc-dispatcher 比数据旧，请更新"
         : format.state === "OUTDATED" ? `${baseName(repo)} 的数据需要升级（第 ${format.format} 版 → 第 ${format.latest} 版）`
           : `${baseName(repo)} 的数据需要处理`;
-      items.push(div().id(`ops-${root}`).mt(8).text_color(t.ansi3).child(text)
+      pushSlot(div().id(`ops-${root}`).mt(8).text_color(t.ansi3).child(text)
         .when(!newer, (el) => el.cursor_pointer().hover((style) => style.opacity(0.82))
-          .on_click((_event, cx) => this.summonOps(cx, { on, space: space?.id, folder: repo, repo }))));
+          .on_click((_event, cx) => this.summonOps(cx, { on, space: space?.id, folder: repo, repo }))),
+        { key: `slot-ops:${root}`, mt: 8 });
     }
-    items.push(...this.addingRows(t, "topic").map((row) => row.mt(14).rounded(10).border_1().border_color(t.border).bg(t.surface)));
+    this.addingRows(t, "topic").forEach((row, idx) => pushSlot(
+      row.mt(14).rounded(10).border_1().border_color(t.border).bg(t.surface),
+      { key: `slot-add-topic:${idx}`, mt: 14 },
+    ));
     if (!mine.length && !this.addingRows(t, "topic").length) {
-      items.push(v_flex().mt(8).p(8).gap(6)
+      pushSlot(v_flex().mt(8).p(8).gap(6)
         .child(note(t, this.repo ? `${baseName(this.repo)} 里还没有 Topic。` : "打开一个空间，就能看到它的 Topic。", t.foreground))
-        .child(note(t, "新建 Topic 后添加 Task 草稿，或用 cc-herdr-dispatch 系列 skill 开始工作。历史运行也会显示在这里。")));
+        .child(note(t, "新建 Topic 后添加 Task 草稿，或用 cc-herdr-dispatch 系列 skill 开始工作。历史运行也会显示在这里。")),
+        { key: "slot-empty", mt: 8 }, true);
       return done();
     }
     const { running, paused, ended, archived } = this.topicOrder;
@@ -1243,22 +1356,23 @@ export default class Dispatch extends View {
     const unread = ended.filter(unacked);
     const history = ended.filter((topic) => !unacked(topic));
     const old = this.showOld ? history : history.slice(0, HISTORY);
-    for (const topic of [...running, ...paused, ...unread, ...old]) this.renderTopic(t, topic, items);
+    for (const topic of [...running, ...paused, ...unread, ...old]) this.renderTopic(t, topic, items, slots);
     const link = (id, text, onClick) => div().id(id).flex_none().mt(8).py(4).text_size(S().small).text_color(t.muted).cursor_pointer()
       .hover((s) => s.text_color(t.foreground)).on_click(onClick).child(text);
     if (history.length > HISTORY) {
-      items.push(link("older", this.showOld ? "收起" : `再显示 ${history.length - HISTORY} 个更早的`,
-        (_e, cx) => { this.showOld = !this.showOld; cx.notify(); }));
+      pushSlot(link("older", this.showOld ? "收起" : `再显示 ${history.length - HISTORY} 个更早的`,
+        (_e, cx) => { this.showOld = !this.showOld; cx.notify(); }), { key: "slot-older", mt: 8 });
     }
     if (archived.length) {
       const busy = archived.some((topic) => this.pendingOf(topic));
-      items.push(h_flex().gap(12).items_center()
+      pushSlot(h_flex().gap(12).items_center()
         .child(link("archived", this.showArchived ? "隐藏已归档" : `已归档 ${archived.length} 个 · 显示`,
           (_e, cx) => { this.showArchived = !this.showArchived; cx.notify(); }))
         .child(div().id("purge-archived").flex_none().mt(8).py(4).text_size(S().small).text_color(busy ? t.muted : t.ansi1)
           .when(!busy, (el) => el.cursor_pointer().hover((s) => s.opacity(0.82)).on_click(() => this.openPurge(archived, null, [], true)))
-          .child(busy ? "正在删除…" : "全部删除")));
-      if (this.showArchived) for (const topic of archived) this.renderTopic(t, topic, items);
+          .child(busy ? "正在删除…" : "全部删除")),
+        { key: "slot-archived", mt: 0 }, true);
+      if (this.showArchived) for (const topic of archived) this.renderTopic(t, topic, items, slots);
     }
     return done();
   }
@@ -1269,6 +1383,13 @@ export default class Dispatch extends View {
     const j = this.jump, index = j ? this.anchors.get(j.key) : null;
     if (index == null) { this.jump = null; return; }
     this.scroll.scroll_to_item(index);
+    const rect = stickyHeaders(this.layoutSlots, this.slotHeights, this.scrollTop, this.viewportHeight).rects[index];
+    if (rect) {
+      if (rect.top < this.scrollTop) this.scrollTop = rect.top;
+      else if (this.viewportHeight > 0 && rect.bottom > this.scrollTop + this.viewportHeight) {
+        this.scrollTop = Math.max(0, rect.bottom - this.viewportHeight);
+      }
+    }
     if (--j.steps <= 0) this.jump = null;
     else later(cx, (cx) => cx.notify());
   }
@@ -1331,12 +1452,14 @@ export default class Dispatch extends View {
   }
 
   // Other spaces with Topics going: one row each.
-  renderOthers(t, body, others) {
+  renderOthers(t, body, others, slots = null) {
     if (!others.length) return body;
-    body.child(div().flex_none().mt(14).pt(8).px(2).border_t(1).border_color(t.border).text_size(S().label).font_semibold().text_color(t.muted).child("其他空间"));
+    const head = div().flex_none().mt(14).pt(8).px(2).border_t(1).border_color(t.border).text_size(S().label).font_semibold().text_color(t.muted).child("其他空间");
+    if (slots) { const s = { key: "slot-others-head", mt: 14 }; this.attachSlot(head, s, true); slots.push(s); }
+    body.child(head);
     for (const g of others) {
       const waiting = g.topics.some((topic) => topic.approvals?.open.length > 0 || topic.tasks.some((task) => taskGroup(task, topic) === "you"));
-      body.child(h_flex().id(`space-${g.id ?? g.name}`).min_h(36).flex_none().mt(8).px(10).py(6).gap(8).items_center().rounded(8)
+      const row = h_flex().id(`space-${g.id ?? g.name}`).min_h(36).flex_none().mt(8).px(10).py(6).gap(8).items_center().rounded(8)
         .border_1().border_dashed().border_color(t.border).cursor_pointer().hover((s) => s.bg(t.hover))
         .when(Boolean(g.id), (el) => el.on_click(() => run("space.select", { id: g.id })))
         .child(dot(t, waiting ? "blocked" : g.topics.some((topic) => this.topicRunning(topic)) ? "working" : "review"))
@@ -1344,12 +1467,14 @@ export default class Dispatch extends View {
           .child(div().truncate().tooltip(String(g.name)).text_size(S().body).font_semibold().child(g.name))
           .child(div().text_size(S().label).text_color(t.muted)
             .child(`${g.topics.length} 个 Topic · ${g.topics.reduce((n, topic) => n + topic.tasks.length, 0)} 个 Task`)))
-        .when(Boolean(g.id), (el) => el.child(icon("chevron-right", 12, t.muted))));
+        .when(Boolean(g.id), (el) => el.child(icon("chevron-right", 12, t.muted)));
+      if (slots) { const s = { key: `slot-other:${g.id ?? g.name}`, mt: 8 }; this.attachSlot(row, s); slots.push(s); }
+      body.child(row);
     }
     return body;
   }
 
-  renderTopic(t, topic, items = []) {
+  renderTopic(t, topic, items = [], slots = null) {
     const active = this.topicActive(topic);
     // Open by default while something is running, waiting on you, or drafted and not yet dispatched.
     const folded = this.fold.get(topicKey(topic)) ?? !(active || (!topic.archived && topic.tasks.some((task) => taskGroup(task, topic) === "queued")));
@@ -1399,6 +1524,7 @@ export default class Dispatch extends View {
         }).child(icon("file", 13, t.muted)))
       .children(pending ? [this.pendingChip(t, `pending-${topicKey(topic)}`, pending)] : [...this.topicControlButtons(t, topic), ...this.archiveButton(t, topic)]);
     const card = v_flex().flex_none().child(head), parts = [card];
+    const partMeta = [{ key: `slot-topic-head:${topicKey(topic)}`, mt: 14, topic, task: null, isTopicHead: true, topicFolded: folded }];
     this.anchors.set(`topic:${topicKey(topic)}`, items.length);
     const quotaAgents = new Set();
     for (const r of topic.runs) {
@@ -1431,21 +1557,42 @@ export default class Dispatch extends View {
       // The main agents' background tasks, each under the Task whose run it belongs to.
       // In the order the work went, as the timeline in the stats; each Task's status is the mark after its title.
       for (const task of timelineTasks(topic)) {
-        this.anchors.set(taskKey(topic, task.id), items.length + parts.length);
+        const kKey = taskKey(topic, task.id), group = taskGroup(task, topic), steps = this.stepsFor(topic, task);
+        const taskFolded = this.fold.get(kKey) ?? !(group === "active" || group === "you" || steps.open);
+        this.anchors.set(kKey, items.length + parts.length);
         parts.push(this.renderTask(t, topic, task, this.assigned));
+        partMeta.push({ key: `slot-task:${kKey}`, mt: 0, topic, task, isTask: true, taskFolded });
       }
-      parts.push(...this.addingRows(t, "task", topic));
-      if (!topic.archived && !topic.deleting) parts.push(h_flex().px(8).pt(6).pb(2)
-        .child(action(`add-task-${topicKey(topic)}`, "+ Task", "task", t, () => this.openForm("task", topic), { color: t.accent })));
-      if (topic.gigs?.length) parts.push(this.renderGigs(t, topic));
+      for (const row of this.addingRows(t, "task", topic)) {
+        parts.push(row);
+        partMeta.push({ key: `slot-topic-part:${topicKey(topic)}:${parts.length - 1}`, mt: 0, topic, task: null });
+      }
+      if (!topic.archived && !topic.deleting) {
+        parts.push(h_flex().px(8).pt(6).pb(2)
+          .child(action(`add-task-${topicKey(topic)}`, "+ Task", "task", t, () => this.openForm("task", topic), { color: t.accent })));
+        partMeta.push({ key: `slot-topic-part:${topicKey(topic)}:${parts.length - 1}`, mt: 0, topic, task: null });
+      }
+      if (topic.gigs?.length) {
+        parts.push(this.renderGigs(t, topic));
+        partMeta.push({ key: `slot-topic-part:${topicKey(topic)}:${parts.length - 1}`, mt: 0, topic, task: null });
+      }
       parts.push(this.renderBacklog(t, topic));
+      partMeta.push({ key: `slot-topic-part:${topicKey(topic)}:${parts.length - 1}`, mt: 0, topic, task: null });
     }
     // One card: the first part takes the top edge and the gap above, the last the bottom edge.
     const frame = paused ? t.ansi3 : waiting ? t.blocked : active ? tint(t.accent, "99") : tint(t.muted, "77"), fill = t.surface;
-    items.push(...parts.map((el, i) => v_flex().flex_none().border_x(1.5).border_color(frame).bg(fill).overflow_hidden()
-      .when(i === 0, (w) => w.mt(14).border_t(1.5).rounded_t(10))
-      .when(i === parts.length - 1, (w) => w.border_b(1.5).rounded_b(10))
-      .child(el)));
+    items.push(...parts.map((el, i) => {
+      const wrapper = v_flex().flex_none().border_x(1.5).border_color(frame).bg(fill).overflow_hidden()
+        .when(i === 0, (w) => w.mt(14).border_t(1.5).rounded_t(10))
+        .when(i === parts.length - 1, (w) => w.border_b(1.5).rounded_b(10))
+        .child(el);
+      if (slots) {
+        const meta = partMeta[i];
+        this.attachSlot(wrapper, meta, true);
+        slots.push(meta);
+      }
+      return wrapper;
+    }));
     return items;
   }
 
@@ -2682,7 +2829,8 @@ export default class Dispatch extends View {
       s.known && cell(String(s.commands), "命令"),
       s.known && cell(String(s.files), "改动文件"),
     ].filter(Boolean);
-    const box = v_flex().flex_none().px(12).pt(8).pb(10).gap(10).border_t(1).border_color(t.border);
+    const box = v_flex().flex_none().px(12).pt(8).pb(10).gap(10)
+      .border_t(1).border_color(tint(t.ansi4, "44")).bg(tint(t.ansi4, "1a"));
     if (cells.length) box.child(h_flex().gap(8).children(cells));
     if (topic.tasks.length) {
       // One row per Task: its status, role and title, then one block per card it owns, coloured by the
