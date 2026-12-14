@@ -148,7 +148,7 @@ const discussionBusy = new Set();
 const DIALOG_WAIT = 600_000;
 // How long one panel read may take before a new one replaces it.
 const REFRESH_STUCK = 120_000;
-const PENDING_WORDS = { pause: "正在暂停…", resume: "正在继续…", stop: "正在终止…", retire: "正在收尾…", archive: "正在归档…",
+const PENDING_WORDS = { pause: "正在暂停…", resume: "正在继续…", stop: "正在终止…", retire: "正在收尾…", finish: "正在完成…", archive: "正在归档…",
   unarchive: "正在取消归档…", delete: "正在删除…", tidy: "正在整理…", save: "正在保存…", "task-rm": "正在删除…", "backlog-rm": "正在删除…", request: "正在提交…", abandon: "正在放弃…" };
 const beginOp = (on, topic, op, kind = "topic", id = null) => {
   const key = operationKey(on, topic, kind, id);
@@ -532,6 +532,28 @@ export default class Dispatch extends View {
       cx.timer.every(POLL, (cx) => { if (this.notesWaiting) this.refreshOwnerNotes(cx, p); });
       return;
     }
+    if (this.role === "owner-summon") {
+      const p = blockProps() ?? {};
+      this.sending = false; this.failed = null; this.pick = null;
+      this.programs = p.programs ?? []; this.programsAt = 0; this.programsBusy = false; this.programsRequest = null;
+      this.dispatchTable = null; this.tableBusy = true; this.tableError = null;
+      cx.spawn(async (cx) => {
+        try { this.dispatchTable = await dispatchTable(io(p.on ?? null), p.hd); }
+        catch (e) { this.tableError = String(e?.message ?? e); }
+        finally { this.tableBusy = false; cx.notify(); }
+      });
+      this.refreshPrograms(cx, p.on ?? null);
+      return;
+    }
+    if (this.role === "task-finish") {
+      const p = blockProps() ?? {};
+      this.sending = false; this.failed = null;
+      this.lineBox = TextareaState.new({ value: p.defaultLine ?? "", rows: 3, placeholder: "一句话总结这个 Task 的结论" });
+      this.lineBox.on("change", (_e, cx) => cx.notify());
+      this.openBox = TextareaState.new({ value: "", rows: 3, placeholder: "如果有遗留问题或待决事项可写在这里，没有可留空" });
+      this.openBox.on("change", (_e, cx) => cx.notify());
+      return;
+    }
     if (this.role === "abandon" || this.role === "control") {
       this.sending = false; this.failed = null; this.failureCode = null; this.mode = blockProps()?.mode ?? "stop";
       this.reasonBox = TextareaState.new({ rows: 4, placeholder: "填写放弃原因，例如：不再继续这个 Task，或运行记录已找不到" });
@@ -581,6 +603,7 @@ export default class Dispatch extends View {
     this.dependencyVersion = dependencyVersion; this.pendingVersion = pendingVersion;
     this.approvalVersion = approvalVersion;
     this.seenPurgeRequests = new Set();
+    this.seenDispatchRequests = new Set();
     // The topic list's position, so a Task row in a Topic's stats can bring its Task into view,
     // and so 2-level sticky headers (Topic + Task) can track the current scroll position.
     this.scroll = ScrollHandle.new(); this.jump = null; this.anchors = new Map();
@@ -733,6 +756,8 @@ export default class Dispatch extends View {
             this.seenPurgeRequests.add(key);
             this.openPurge([], purge.request, known);
           }
+        } else {
+          this.promptQueuedDispatches(ctx);
         }
       } catch (e) {
         if (token === this.token) this.error = String(e?.message ?? e);
@@ -947,10 +972,48 @@ export default class Dispatch extends View {
 
   openForm(role, topic, extra = {}) {
     const ownerLive = ownerPresence(topic?.owner, agents()) !== "absent";
-    openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 560, height: role === "dispatch" ? 760 : role === "task" ? 720 : role === "owner-takeover" ? 620 : role === "abandon" ? 500 : 430,
+    openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 560, height: role === "dispatch" ? 760 : role === "task" ? 720 : role === "owner-takeover" ? 620 : role === "abandon" ? 500 : role === "owner-summon" ? 380 : 430,
       props: { role, topic: this.topicProps(topic), repo: this.topicRepo(topic), hd: this.topicHD(topic),
         on: this.ctx?.on ?? null, space: topic ? this.topicSpace(topic)?.id ?? (spaces() ?? []).find((s) => s.active)?.id : (spaces() ?? []).find((s) => s.active)?.id,
         ownerLive, programs: this.programs, ...extra } });
+  }
+
+  // Auto-opens the dispatch agent picker when an agent/skill queues a new_tab Task dispatch.
+  promptQueuedDispatches(ctx) {
+    this.seenDispatchRequests ??= new Set();
+    for (const topic of this.spaceSplit?.mine ?? []) {
+      if (topic.archived || topic.deleting || topic.pausedAt) continue;
+      for (const task of topic.tasks ?? []) {
+        const req = task.request;
+        if (!req || req.type !== "dispatch" || req.target !== "new_tab" || req.approved?.by === "user") continue;
+        if (task.runDir || task.run || requestState(task, topic) !== "queued") continue;
+        const key = JSON.stringify([ctx?.on ?? null, topicKey(topic), task.id, req.id]);
+        if (this.seenDispatchRequests.has(key)) continue;
+        const view = this.taskViews?.get(task);
+        const blockers = view?.blockers ?? (task.dependsOn ?? []).map((ref) => dependsState(this.topics, topic, ref))
+          .filter((dep) => ["pending", "stopped", "cycle"].includes(dep.state));
+        if (blockers.length) continue;
+        this.seenDispatchRequests.add(key);
+        this.openForm("dispatch", topic, { task, dependencyHint: "" });
+        return;
+      }
+    }
+  }
+
+  openOwnerSummon(topic) {
+    if (ownerPresence(topic.owner, agents()) !== "absent" || topic.archived || topic.deleting
+      || topic.runs.some((r) => r.control?.state === "stopping")) return;
+    this.openForm("owner-summon", topic);
+  }
+
+  openTaskFinish(topic, task) {
+    const runDir = task?.run?.dir ?? task?.runDir;
+    if (!runDir || topic.archived || topic.deleting) return;
+    openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 520, height: 390,
+      props: { role: "task-finish", topic: this.topicProps(topic),
+        task: { id: task.id, title: task.title, kind: task.kind, runDir },
+        defaultLine: `已完成「${task.title}」`,
+        repo: this.topicRepo(topic), hd: this.topicHD(topic), on: this.ctx?.on ?? null } });
   }
 
   openOwnerTakeover(topic) {
@@ -1650,7 +1713,7 @@ export default class Dispatch extends View {
       { id: `jump-owner-${key}`, text: "跳到负责人对话", icon: "terminal", enabled: present,
         why: "现在没有负责人", run: () => goTo(topic.owner.terminal) },
       { id: `summon-owner-${key}`, text: "唤起新负责人", icon: "send", enabled: !present && enabled,
-        why: why ?? "负责人还在", run: (cx) => this.summonOwner(cx, topic) },
+        why: why ?? "负责人还在", run: () => this.openOwnerSummon(topic) },
       { id: `reopen-owner-${key}`, text: "唤回原负责人", icon: "history", enabled: !present && enabled && Boolean(previous) && !previousOpen,
         why: why ?? (present ? "负责人还在" : !previous ? "没有记下原负责人的 session" : "原负责人的 session 还开在别的终端里"),
         run: (cx) => this.reopenSession(cx, topic) },
@@ -1771,7 +1834,7 @@ export default class Dispatch extends View {
       .child(icon("handover", 11, t.accent))
       .child(div().flex_1().min_w(0).truncate().tooltip(text).text_size(S().label).text_color(t.accent).child(text))
       .child(action(`summon-waiting-${topicKey(topic)}`, "唤起新负责人", "send", t,
-        (_e, cx) => this.summonOwner(cx, topic), { color: t.accent }));
+        () => this.openOwnerSummon(topic), { color: t.accent }));
   }
 
   // A Task handed over: its first executor, an arrow, then the current one; the tooltip says who to whom.
@@ -1807,13 +1870,18 @@ export default class Dispatch extends View {
     const trigger = h_flex().id(`task-agent-${key}`).size(22).flex_none().justify_center().items_center().rounded(6)
       .tooltip("Task 的主 agent").cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => cx?.stop_propagation())
       .child(icon("bot", 13, t.muted));
-    return this.agentMenu(t, `task-menu-${key}`, trigger, [
+    const entries = [
       { id: `reopen-task-${key}`, text: "唤回原 session", icon: "history", enabled: !live && !closed && Boolean(task.session),
         why: live ? "主 agent 还在" : closed ? "Topic 已归档或删除中" : "没有记下这个 Task 的 session",
         run: (cx) => this.reopenSession(cx, topic, task) },
       { id: `takeover-${key}`, text: "交接给新的 agent", icon: "handover", enabled: canTakeOverTask(task, topic),
         why: "这个 Task 现在不能交接", run: () => this.openTaskTakeover(topic, task, group === "done") },
-    ]);
+    ];
+    if (!closed && this.taskStage(topic, task) === "finishing") {
+      entries.push({ id: `finish-task-${key}`, text: "标记完成", icon: "check", enabled: Boolean(r?.dir),
+        why: "找不到运行目录", run: () => this.openTaskFinish(topic, task) });
+    }
+    return this.agentMenu(t, `task-menu-${key}`, trigger, entries);
   }
 
   renderTask(t, topic, task, assigned = {}) {
@@ -1876,15 +1944,23 @@ export default class Dispatch extends View {
           .tooltip("编辑依赖与阻挡").hover((s) => s.text_color(t.accent)).on_mouse_down("left", stop)
           .on_click((_e, cx) => { cx.stop_propagation(); this.openDependencies(topic, task); })));
     }
+    const blockers = view?.blockers ?? dependencies.filter((dep) => ["pending", "stopped", "cycle"].includes(dep.state));
+    const dependencyHint = view?.dependencyHint ?? blockers.map((dep) => dependencyText(this.topics, topic, dep)).join("；");
     if (queued && request === "queued" && task.request?.type === "dispatch" && task.request?.target === "new_tab"
       && !task.runDir && !r && !topic.archived && !topic.deleting && !pending) {
       box.child(h_flex().pl(inset).pr(10).pb(5).child(action(`open-tab-${key}`, "打开标签页", "send", t,
-        (_e, cx) => this.reopenDispatch(cx, topic, task), { enabled: !topic.pausedAt && !warnings.some(({ dep }) => ["pending", "stopped", "cycle"].includes(dep.state)),
+        () => this.openForm("dispatch", topic, { task, dependencyHint }), { enabled: !topic.pausedAt && !blockers.length,
           color: t.accent })));
     }
     if (folded) return box;
-    const blockers = view?.blockers ?? dependencies.filter((dep) => ["pending", "stopped", "cycle"].includes(dep.state));
-    const dependencyHint = view?.dependencyHint ?? blockers.map((dep) => dependencyText(this.topics, topic, dep)).join("；");
+    if (stage === "finishing" && Boolean(r?.dir || task.runDir) && !topic.archived && !topic.deleting && !pending) {
+      box.child(h_flex().id(`finishing-${key}`).flex_none().min_h(34).pl(inset).pr(10).py(5).gap(8).items_center()
+        .bg(tint(t.accent, "10")).border_b(1).border_color(tint(t.accent, "33"))
+        .child(icon("archive", 12, t.accent))
+        .child(div().flex_1().min_w(0).truncate().tooltip("所有子任务已结束，尚未标记完成").text_size(S().label).text_color(t.accent).child("子任务已全部结束，待收尾"))
+        .when(Boolean(taskTerm), (el) => el.child(action(`finishing-term-${key}`, "去终端", "terminal", t, () => goTo(taskTerm))))
+        .child(action(`finishing-done-${key}`, "标记完成", "check", t, () => this.openTaskFinish(topic, task), { color: t.accent })));
+    }
     if (group === "done" && task.abandonedAt == null) box.child(this.renderHandoff(t, topic, task, steps, inset));
     if (queued && !topic.archived && !topic.deleting && !pending) {
       box.child(h_flex().pl(inset).pr(10).py(6).gap(6).flex_wrap()
@@ -2814,28 +2890,35 @@ export default class Dispatch extends View {
   // cached / new input / output, and for dev runs how many cards are merged.
   renderStats(t, topic, s) {
     const z = S();
-    const cell = (value, label) => v_flex().flex_1().min_w(0)
-      .child(div().truncate().text_size(z.body).font_semibold().child(value))
-      .child(div().truncate().text_size(z.label).text_color(t.muted).child(label));
-    const bar = (parts, total) => h_flex().h(6).w_full().rounded(3).overflow_hidden().bg(t.selected)
+    const cell = (value, label) => v_flex().flex_1().min_w(0).px(8).py(6).gap(2).rounded(6)
+      .bg(t.background).border_1().border_color(tint(t.border, "99"))
+      .child(div().truncate().tooltip(String(label)).text_size(z.label).text_color(t.muted).child(label))
+      .child(div().truncate().tooltip(String(value)).font_family(mono()).text_size(z.body).font_semibold().text_color(t.foreground).child(value));
+    const bar = (parts, total) => h_flex().h(5).w_full().rounded_full().overflow_hidden().bg(t.selected)
       .children(parts.filter(([n]) => n > 0).map(([n, color]) => div().h_full().w(`${Math.min(100, (n / Math.max(1, total)) * 100).toFixed(2)}%`).bg(color)));
-    const key = (color, label) => h_flex().gap(4).items_center().child(div().size(7).rounded(2).bg(color)).child(label);
+    const key = (color, label) => h_flex().gap(4).items_center().child(div().size(6).rounded_full().bg(color)).child(label);
     const line = (label, value) => h_flex().items_center().gap(6)
       .child(div().text_size(z.label).text_color(t.muted).child(label)).child(div().flex_1())
-      .child(div().text_size(z.small).font_semibold().child(value));
+      .child(div().font_family(mono()).text_size(z.small).font_semibold().text_color(t.foreground).child(value));
 
     const cells = [
       s.elapsed != null && cell(fmtDur(s.elapsed), this.topicActive(topic) ? "已用时" : "用时"),
       s.known && cell(String(s.commands), "命令"),
       s.known && cell(String(s.files), "改动文件"),
     ].filter(Boolean);
-    const box = v_flex().flex_none().px(12).pt(8).pb(10).gap(10)
-      .border_t(1).border_color(tint(t.ansi4, "44")).bg(tint(t.ansi4, "1a"));
-    if (cells.length) box.child(h_flex().gap(8).children(cells));
+    const doneCount = topic.tasks.filter((task) => taskGroup(task, topic) === "done").length;
+    const header = h_flex().h(26).px(10).gap(6).flex_none().items_center()
+      .bg(tint(t.accent, "10")).border_b(1).border_color(t.border)
+      .child(icon("gauge", 11, t.accent))
+      .child(div().text_size(z.label).font_semibold().text_color(t.muted).child("统计概览"))
+      .child(div().flex_1())
+      .when(topic.tasks.length > 0, (el) => el.child(pill(t, `${doneCount}/${topic.tasks.length} Tasks`, t.muted)));
+    const inner = v_flex().flex_none().px(10).pt(9).pb(10).gap(10);
+    if (cells.length) inner.child(h_flex().gap(6).children(cells));
     if (topic.tasks.length) {
       // One row per Task: its status, role and title, then one block per card it owns, coloured by the
       // card's status (or helper call's, for a run without task cards). Merged counts leave parked cards out (they show in the key).
-      const colors = CARD_COLORS(t), done = topic.tasks.filter((task) => taskGroup(task, topic) === "done").length;
+      const colors = CARD_COLORS(t), done = doneCount;
       const v = s.cards ? cardView(s.cards, topic.runs.flatMap((r) => r.calls.map((c) => `${r.dir}#${c.call}`))) : null;
       const order = timelineTasks(topic);
       const when = (ms) => { const d = new Date(ms), p2 = (n) => String(n).padStart(2, "0"); return `${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`; };
@@ -2849,36 +2932,38 @@ export default class Dispatch extends View {
         const took = task.startedAt ? fmtDur((task.abandonedAt ?? task.finishedAt ?? Date.now()) - task.startedAt) : null;
         const meta = [draft ? (task.request ? "已排队" : "草稿") : task.startedAt ? when(task.startedAt) : null, task.kind,
           draft ? null : took, source ? `接 ${source.kind}` : null, task.workRepo ? `仓库 ${baseName(task.workRepo)}` : null, task.artifacts.length ? `产出 ${task.artifacts.map(baseName).join("、")}` : null].filter(Boolean).join(" · ");
-        return h_flex().id(`goto-${taskKey(topic, task.id)}`).gap(6).items_stretch().rounded(4).cursor_pointer().hover((s) => s.bg(t.hover))
+        return h_flex().id(`goto-${taskKey(topic, task.id)}`).px(4).pt(2).gap(6).items_stretch().rounded(5).cursor_pointer().hover((s) => s.bg(t.hover))
           .tooltip("跳到这个 Task").on_click((_e, cx) => this.jumpTo(topic, task, cx))
           .child(v_flex().w(16).flex_none().items_center()
             .child(h_flex().h(18).items_center().child(statusMark(t, `stat-${taskKey(topic, task.id)}`, stage === "working" ? "running" : stage) ?? div().size(8).rounded_full().border_1().border_color(t.muted)))
             .when(Boolean(next), (el) => el.child(div().w(1).flex_1().min_h(6).bg(t.border)
               .when(taskGroup(next, topic) === "queued", (line) => line.opacity(0.5)))))
-          .child(v_flex().flex_1().min_w(0).pb(6)
+          .child(v_flex().flex_1().min_w(0).pb(5)
             .child(h_flex().h(18).gap(6).items_center()
               .child(div().min_w(0).flex_1().truncate().tooltip(String(task.title)).text_size(z.small).text_color(draft ? t.muted : t.foreground).child(task.title))
               .when(taskGroup(task, topic) === "you", (el) => el.child(pill(t, "等你", t.ansi3)))
               .when(ids.length > 0, (el) => el
                 .child(div().w(84).flex_none().child(bar(cardCounts({ status }).map(([st, n]) => [n, colors[st] ?? t.muted]), ids.length)))
-                .child(div().min_w(30).flex_none().whitespace_nowrap().text_size(z.label).text_color(t.muted).text_right().child(`${own.merged}/${own.goal}`))))
+                .child(div().min_w(30).flex_none().whitespace_nowrap().font_family(mono()).text_size(z.label).text_color(t.muted).text_right().child(`${own.merged}/${own.goal}`))))
             .child(div().truncate().tooltip(meta).text_size(z.label).text_color(t.muted).child(meta)));
       });
       const counts = s.cards ? cardCounts(s.cards) : [];
-      box.child(v_flex().gap(0)
+      inner.child(v_flex().gap(0)
+        .when(cells.length > 0, (el) => el.pt(8).border_t(1).border_color(tint(t.border, "99")))
         .child(h_flex().pb(5).gap(6).items_center().text_size(z.label).text_color(t.muted)
-          .child("时间线").child(div().font_semibold().text_color(t.foreground).child(`${done}/${topic.tasks.length}`)))
+          .child("时间线").child(div().font_family(mono()).font_semibold().text_color(t.foreground).child(`${done}/${topic.tasks.length}`)))
         .children(rows)
         // All cards of the Topic: one bar by status, then the key with counts.
-        .when(counts.length > 0, (el) => el.child(h_flex().pt(3).gap(6).items_center()
+        .when(counts.length > 0, (el) => el.child(h_flex().pt(4).gap(6).items_center()
           .child(div().flex_1().min_w(0).child(bar(counts.map(([st, n]) => [n, colors[st] ?? t.muted]), v.total)))
-          .child(div().min_w(30).flex_none().whitespace_nowrap().text_size(z.label).text_color(t.muted).text_right().child(`${v.merged}/${v.goal}`))))
-        .when(counts.length > 0, (el) => el.child(h_flex().gap(8).overflow_hidden().text_size(z.label).text_color(t.muted)
+          .child(div().min_w(30).flex_none().whitespace_nowrap().font_family(mono()).text_size(z.label).text_color(t.muted).text_right().child(`${v.merged}/${v.goal}`))))
+        .when(counts.length > 0, (el) => el.child(h_flex().pt(4).gap(8).overflow_hidden().text_size(z.label).text_color(t.muted)
           .children(counts.map(([st, n]) => key(colors[st] ?? t.muted, `${CARD_WORDS[st] ?? st} ${n}`).flex_none())))));
     }
     if (s.tokens) {
       const k = s.tokens;
-      box.child(v_flex().gap(5)
+      inner.child(v_flex().gap(5)
+        .when(cells.length > 0 || topic.tasks.length > 0, (el) => el.pt(8).border_t(1).border_color(tint(t.border, "99")))
         .child(line("token", fmtTok(k.total)))
         .child(bar([[k.cached, t.ansi4], [k.fresh, t.ansi6], [k.output, t.ansi3]], k.total))
         .child(h_flex().flex_wrap().gap(10).text_size(z.label).text_color(t.muted)
@@ -2886,7 +2971,8 @@ export default class Dispatch extends View {
           .child(key(t.ansi6, `新输入 ${fmtTok(k.fresh)}`))
           .child(key(t.ansi3, `输出 ${fmtTok(k.output)}`))));
     }
-    return box;
+    return v_flex().flex_none().mx(8).mt(8).mb(4).rounded(8).border_1().border_color(t.border)
+      .bg(t.chrome).overflow_hidden().child(header).child(inner);
   }
 
   // `tagged`: show the status mark (rows inside a stage group leave it to the group's header).
@@ -3512,13 +3598,39 @@ export default class Dispatch extends View {
     ], close);
   }
 
+  configuredAgentChoices(installed, table) {
+    const configuredEntries = Object.entries(table?.agents ?? {});
+    const seen = new Set();
+    const candidates = [];
+    if (configuredEntries.length) {
+      for (const [agentName, cfg] of configuredEntries) {
+        const program = installed.find((item) => mainKey(item.key) === mainKey(agentName));
+        if (!program || seen.has(program.key)) continue;
+        seen.add(program.key);
+        candidates.push({ agentName, cfg, program });
+      }
+    }
+    if (!candidates.length) {
+      for (const program of installed) {
+        if (seen.has(program.key)) continue;
+        seen.add(program.key);
+        candidates.push({ agentName: mainKey(program.key), cfg: null, program });
+      }
+    }
+    return candidates;
+  }
+
   renderForm(t, p, close) {
     const role = p.role, topic = p.topic, task = p.task;
     const title = this.titleBox.value(), detail = this.detailBox.value(), text = this.backlogBox.value();
     const installed = this.programs.filter((program) => program.installed && program.run?.length);
-    const fallback = installed.find((program) => mainKey(program.key) === mainKey(this.dispatchTable?.tasks?.[this.kind]?.owner));
-    const picked = installed.some((program) => program.key === this.pick) ? this.pick : fallback?.key ?? null;
-    const program = installed.find((program) => program.key === picked);
+    const candidates = this.configuredAgentChoices(installed, this.dispatchTable);
+    const defaultOwner = this.dispatchTable?.tasks?.[this.kind]?.owner;
+    const fallback = (task?.request?.agent ? candidates.find((c) => mainKey(c.program.key) === mainKey(task.request.agent)) : null)
+      ?? (defaultOwner ? candidates.find((c) => mainKey(c.program.key) === mainKey(defaultOwner)) : null)
+      ?? candidates[0] ?? null;
+    const picked = candidates.some((c) => c.program.key === this.pick) ? this.pick : fallback?.program.key ?? null;
+    const program = candidates.find((c) => c.program.key === picked)?.program ?? null;
     const editor = (label, id, box, height) => v_flex().flex_none().gap(5)
       .child(note(t, label, t.foreground))
       .child(div().id(id).on_mouse_down("left", stop).child(Textarea.new(box).w_full().h(height).px(10).py(8).rounded(8)
@@ -3558,12 +3670,17 @@ export default class Dispatch extends View {
       if (role === "task" && task?.request) body.child(note(t, "修改职责、说明或附带的讨论会撤销当前派发请求。", t.ansi3));
       if (role === "dispatch") {
         if (p.dependencyHint) body.child(note(t, p.dependencyHint, t.ansi3));
-        body.child(note(t, "执行者", t.foreground));
-        body.children(installed.map((program) => choice(program.key, `${program.name} · 新标签页`, "在 Topic 所在空间启动，并带上这个 Task 的派发消息")));
+        body.child(note(t, "主控 agent（模型配置中的默认 agent）", t.foreground));
+        body.children(candidates.map(({ cfg, program: item }) => {
+          const isDefault = Boolean(defaultOwner && mainKey(item.key) === mainKey(defaultOwner));
+          const modelInfo = cfg?.model ? [cfg.model, cfg.effort].filter(Boolean).join(" · ") : null;
+          const subtitle = modelInfo ? `${modelInfo} · 在 Topic 所在空间新开标签页` : "在 Topic 所在空间启动，并带上这个 Task 的派发消息";
+          return choice(item.key, `${item.name} · 新标签页${isDefault ? "（默认）" : ""}`, subtitle);
+        }));
         if (this.tableBusy) body.child(note(t, "正在读取派发表…"));
         if (this.tableError) body.child(note(t, this.tableError, t.ansi3));
         if (this.programsBusy) body.child(note(t, "正在查找已安装的 agent…"));
-        if (!this.programsBusy && !installed.length) body.child(note(t, "没有找到可在新标签页启动的 agent。"));
+        if (!this.programsBusy && !candidates.length) body.child(note(t, "没有找到可在新标签页启动的 agent。"));
         if (this.programsError) body.child(note(t, this.programsError, t.ansi3));
       }
     }
@@ -3814,6 +3931,99 @@ export default class Dispatch extends View {
         }
       } finally { this.notesReading = false; cx.notify(); }
     });
+  }
+
+  launchOwnerSummon(cx, p, program, close) {
+    if (this.sending || !program) return;
+    if (!this.requireSource(cx, p)) return;
+    this.sending = true; this.failed = null; cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const args = `--topic ${p.topic.id} --repo ${sourceRepo(p)}`;
+        const task = mainKey(program.key) === "claude" ? `/cc-herdr-dispatch-topic ${args}`
+          : `按 cc-herdr-dispatch-topic skill 执行，参数：${args}`;
+        await run("tab.new", { space: p.space, folder: sourceRepo(p), argv: await mainArgv(program, p.on), task });
+        close();
+      } catch (e) { this.failed = String(e?.message ?? e); }
+      finally { this.sending = false; cx.notify(); }
+    });
+  }
+
+  renderTaskFinish(t, p, close) {
+    const line = this.lineBox.value().trim(), openText = this.openBox.value().trim();
+    const editor = (label, id, box, height) => v_flex().flex_none().gap(5)
+      .child(note(t, label, t.foreground))
+      .child(div().id(id).on_mouse_down("left", stop).child(Textarea.new(box).w_full().h(height).px(10).py(8).rounded(8)
+        .border_1().border_color(t.input).bg(t.background).text_size(S().body).text_color(t.foreground)));
+    const submit = (_e, cx) => {
+      if (this.sending || !line) return;
+      if (!this.requireSource(cx, p)) return;
+      const source = operationTopic(p), op = beginOp(p.on ?? null, source, "finish", "task", p.task.id);
+      if (!op) return;
+      this.sending = true; this.failed = null; cx.notify();
+      cx.spawn(async (cx) => {
+        let ok = false;
+        try {
+          const args = ["topic", "finish", "--run", p.task.runDir, `--line=${line}`,
+            ...(openText ? [`--open=${openText}`] : [])];
+          const res = await topicCmd(io(p.on ?? null), p.hd, args);
+          if (!res.ok) throw new Error(commandError(res.out));
+          ok = true;
+          close();
+        } catch (e) {
+          this.failed = String(e?.message ?? e); this.sending = false;
+        } finally {
+          endOp(op, ok); cx.notify();
+        }
+      });
+    };
+    return dialogFrame(t, "task-finish", `完成 Task · ${p.task?.title ?? ""}`, [
+      v_flex().id("task-finish-fields").flex_1().min_h(0).overflow_y_scrollbar().gap(10)
+        .child(note(t, "所有子任务已结束，但主控 agent 尚未执行收尾。确认后会将这个 Task 记为完成并写入 Topic 摘要。", t.foreground))
+        .child(editor("一句话结论", "finish-line", this.lineBox, 64))
+        .child(editor("遗留待决（可选）", "finish-open", this.openBox, 64)),
+      this.failed && note(t, this.failed, t.ansi1),
+    ], [
+      dialogButton("cancel", "取消", t, close),
+      dialogButton("go", this.sending ? "正在完成…" : "确认完成", t, submit, "primary", Boolean(line) && !this.sending),
+    ], close);
+  }
+
+  renderOwnerSummon(t, p, close) {
+    const installed = this.programs.filter((program) => program.installed && program.run?.length);
+    const candidates = this.configuredAgentChoices(installed, this.dispatchTable);
+    const defaultOwner = this.dispatchTable?.topic?.owner;
+    const picked = candidates.find((c) => c.program.key === this.pick)
+      ?? (defaultOwner ? candidates.find((c) => mainKey(c.program.key) === mainKey(defaultOwner)) : null)
+      ?? candidates[0] ?? null;
+    const choice = ({ cfg, program }) => {
+      const selected = picked?.program === program;
+      const isDefault = Boolean(defaultOwner && mainKey(program.key) === mainKey(defaultOwner));
+      const detail = cfg?.model ? [cfg.model, cfg.effort].filter(Boolean).join(" · ") : null;
+      return h_flex().id(`summon-agent-${program.key}`).flex_none().px(10).py(7).gap(8).items_center().rounded(6).border_1()
+        .border_color(selected ? t.accent : t.border).bg(selected ? t.selected : t.background).cursor_pointer().hover((s) => s.bg(t.hover))
+        .when(!this.sending, (el) => el.on_click((_e, cx) => { this.pick = program.key; this.failed = null; cx.notify(); }))
+        .child(div().size(10).flex_none().rounded_full().border(selected ? 3 : 1).border_color(selected ? t.accent : t.muted))
+        .child(this.renderExecutor(t, mainKey(program.key)))
+        .child(div().flex_none().text_size(S().small).font_semibold().child(program.name))
+        .when(isDefault, (el) => el.child(pill(t, "默认", t.accent)))
+        .child(div().flex_1())
+        .when(Boolean(detail), (el) => el.child(div().min_w(0).flex_shrink(1).truncate().tooltip(detail).text_size(S().label).text_color(t.muted).child(detail)));
+    };
+    return dialogFrame(t, "owner-summon", "唤起新负责人", [
+      v_flex().id("summon-fields").flex_1().min_h(0).overflow_y_scrollbar().gap(10)
+        .child(note(t, `选择模型配置中的默认 agent，在新标签页唤起「${p.topic?.title ?? ""}」的新负责人。`, t.foreground))
+        .children(candidates.map(choice))
+        .when((this.tableBusy || this.programsBusy) && !candidates.length, (el) => el.child(note(t, "正在读取模型配置与已安装的 agent…")))
+        .when(!this.tableBusy && !this.programsBusy && !candidates.length, (el) => el.child(note(t, "找不到模型配置中可用的默认 agent 程序，请先安装后重试。", t.ansi3)))
+        .when(Boolean(this.tableError), (el) => el.child(note(t, this.tableError, t.ansi3)))
+        .when(Boolean(this.programsError), (el) => el.child(note(t, this.programsError, t.ansi3))),
+      this.failed && note(t, this.failed, t.ansi1),
+    ], [
+      dialogButton("cancel", "取消", t, close),
+      dialogButton("go", this.sending ? "正在唤起…" : "唤起新负责人", t,
+        (_e, cx) => this.launchOwnerSummon(cx, p, picked?.program ?? null, close), "primary", Boolean(picked) && !this.sending && !this.tableBusy),
+    ], close);
   }
 
   renderOwnerTakeover(t, p, close) {
@@ -4147,6 +4357,8 @@ export default class Dispatch extends View {
     };
     if (["dispatch", "task", "backlog", "newtopic"].includes(p.role)) return this.renderForm(t, p, close);
     if (p.role === "takeover") return this.renderTaskTakeover(t, p, close);
+    if (p.role === "task-finish") return this.renderTaskFinish(t, p, close);
+    if (p.role === "owner-summon") return this.renderOwnerSummon(t, p, close);
     if (p.role === "owner-takeover") return this.renderOwnerTakeover(t, p, close);
     if (p.role === "topicimport") return this.renderTopicImport(t, p, close);
     if (p.role === "dependencies") return this.renderDependencies(t, p, close);

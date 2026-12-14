@@ -800,7 +800,7 @@ test("Topic wording uses 负责人 and retains 主 agent for run-level handover"
   assert.match(texts(view.renderDialog()).join(""), /主 agent/);
 });
 
-test("summoning absent or empty owners uses the dispatch table program and the Topic's space", async () => {
+test("summoning absent or empty owners opens the agent picker dialog and launches the chosen default agent", async () => {
   for (const recorded of [null, {}, { agent: null, terminal: null }, owner]) {
     for (const agent of ["claude", "codex"]) {
       const h = harness(), panel = h.panel();
@@ -810,15 +810,39 @@ test("summoning absent or empty owners uses the dispatch table program and the T
       const button = byId(panel.renderOwner(colors, topic), `summon-owner-${model.topicKey(topic)}`);
       await h.click(button);
       assert.equal(panel.error, undefined);
+      assert.equal(h.overlays.length, 1);
+      assert.equal(h.overlays[0].props.role, "owner-summon");
+      assert.equal(h.overlays[0].props.space, "space-a");
+      assert.equal(h.overlays[0].props.on, "remote");
+      const view = await h.dialog(h.overlays[0].props);
+      assert.deepEqual(h.calls[0].args, ["table"]);
+      assert.equal(h.scripts[0].options.on, "remote");
+      assert.equal(h.programQueries[0].on, "remote");
+      // Default selection follows table.topic.owner
+      await h.click(byId(view.renderDialog(), "go"));
+      assert.equal(view.failed, null);
+      assert.equal(h.closed, 1);
       assert.deepEqual(h.actions, [{ name: "tab.new", args: { space: "space-a", folder: "/r",
         argv: agent === "claude" ? [agent, "--settings", mainSettings] : [agent],
         task: agent === "claude" ? "/cc-herdr-dispatch-topic --topic A --repo /r"
           : "按 cc-herdr-dispatch-topic skill 执行，参数：--topic A --repo /r" } }]);
-      assert.deepEqual(h.calls[0].args, ["table"]);
-      assert.equal(h.scripts[0].options.on, "remote");
-      assert.equal(h.programQueries[0].on, "remote");
     }
   }
+  // Explicitly picking another configured default agent (codex) when table.topic.owner is claude
+  const h = harness(), panel = h.panel();
+  h.setTable({ ...dispatchConfig, topic: { owner: "claude" } });
+  const topic = { ...topicOf(), owner: null, repo: "/r", dir: "/r/.cc-dispatch/topics/A" };
+  await h.click(byId(panel.renderOwner(colors, topic), `summon-owner-${model.topicKey(topic)}`));
+  const view = await h.dialog(h.overlays[0].props);
+  const dialogRoot = view.renderDialog();
+  assert.ok(byId(dialogRoot, "summon-agent-claude-code"));
+  assert.ok(byId(dialogRoot, "summon-agent-codex"));
+  await h.click(byId(dialogRoot, "summon-agent-codex"));
+  await h.click(byId(view.renderDialog(), "go"));
+  assert.equal(h.closed, 1);
+  assert.deepEqual(h.actions, [{ name: "tab.new", args: { space: "space-a", folder: "/r",
+    argv: ["codex"],
+    task: "按 cc-herdr-dispatch-topic skill 执行，参数：--topic A --repo /r" } }]);
 });
 
 test("Claude launch arguments refresh settings on the source machine and preserve program arguments", async () => {
@@ -880,8 +904,11 @@ test("summoning an owner and dispatching a Task show settings errors without ope
   const summoned = harness(), panel = summoned.panel(), topic = { ...topicOf(), repo: "/r" };
   summoned.setSettingsReply(() => ({ ok: true, out: "" }));
   await summoned.click(byId(panel.renderOwner(colors, topic), `summon-owner-${model.topicKey(topic)}`));
-  assert.match(panel.error, /读不到 Claude Code 启动配置/);
+  const summonView = await summoned.dialog(summoned.overlays[0].props);
+  await summoned.click(byId(summonView.renderDialog(), "go"));
+  assert.match(summonView.failed, /读不到 Claude Code 启动配置/);
   assert.deepEqual(summoned.actions, []);
+  assert.equal(summoned.closed, 0);
   const dispatched = harness();
   dispatched.setSettingsReply(() => ({ ok: false, out: "生成失败" }));
   dispatched.setReply(() => ({ ok: true, out: 'REQUEST=r1\nAGENT=claude\nMESSAGE="执行"' }));
@@ -932,7 +959,10 @@ test("summon errors remain visible and do not launch an unavailable program", as
   const h = harness(), panel = h.panel(), topic = { ...topicOf(), repo: "/r" };
   h.setPrograms(programs.map((program) => ({ ...program, installed: false })));
   await h.click(byId(panel.renderOwner(colors, topic), `summon-owner-${model.topicKey(topic)}`));
-  assert.match(panel.error, /找不到派发表指定的负责人程序/);
+  const view = await h.dialog(h.overlays[0].props);
+  const dialogRoot = view.renderDialog();
+  assert.match(texts(dialogRoot).join("\n"), /找不到模型配置中可用的默认 agent 程序/);
+  assert.equal(byId(dialogRoot, "go").attrs.on_click, undefined);
   assert.equal(h.actions.length, 0);
 });
 
@@ -997,20 +1027,63 @@ test("invalid MESSAGE and failed launches keep dispatch open with the saved requ
   }
 });
 
-test("opening a queued Task reuses topic dispatch and the returned AGENT without creating a draft", async () => {
+test("opening a queued Task opens the dispatch agent picker dialog and launches the chosen agent", async () => {
   const h = harness(), panel = h.panel();
   const topic = { ...topicOf({ k1: { request: { id: "same", type: "dispatch", target: "new_tab", agent: "codex", delivered_at: null } } }), repo: "/r" };
   const task = topic.tasks[0];
   h.setReply(() => ({ ok: true, out: 'REQUEST=same\nAGENT=codex\nMESSAGE="重开原请求"' }));
   panel.fold.set(`${model.topicKey(topic)}|k1`, true);
   await h.click(byId(panel.renderTask(colors, topic, task), `open-tab-${model.topicKey(topic)}|k1`));
-  assert.equal(panel.error, null);
-  assert.deepEqual(h.calls[0].args, ["topic", "dispatch", "--repo", "/r", "--topic", "A", "--task", "k1", "--as-user", "--no-launch"]);
+  assert.equal(h.overlays.length, 1);
+  assert.equal(h.overlays[0].props.role, "dispatch");
+  assert.equal(h.actions.length, 0);
+  const view = await h.dialog(h.overlays[0].props);
+  await h.click(byId(view.renderDialog(), "go"));
+  assert.equal(h.closed, 1);
+  assert.deepEqual(h.calls.at(-1).args, ["topic", "dispatch", "--repo", "/r", "--topic", "A", "--task", "k1", "--as-user", "--no-launch", "--agent", "codex"]);
   assert.deepEqual(h.actions[0], { name: "tab.new", args: { space: "space-a", folder: "/r", argv: ["codex"], task: "重开原请求" } });
-  assert.equal(h.calls.length, 1);
   for (const extra of [{ runDir: "/r/.cc-dispatch/dev-one" }, { run: { calls: [] } }]) {
     assert.equal(byId(panel.renderTask(colors, topic, { ...task, ...extra }), `open-tab-${model.topicKey(topic)}|k1`), undefined);
   }
+});
+
+test("queued new_tab Task dispatch from an agent auto-opens the dispatch agent picker dialog once", async () => {
+  const h = harness(), panel = h.panel();
+  const topic = { ...topicOf({ k1: { kind: "test", request: { id: "r-skill", type: "dispatch", target: "new_tab", agent: "claude",
+    delivered_at: null, approved: { by: "owner", words: "去跑测试" } } } }), repo: "/r" };
+  panel.topics = [topic];
+  panel.rebuildDerived();
+  panel.promptQueuedDispatches({ on: null });
+  assert.equal(h.overlays.length, 1);
+  assert.equal(h.overlays[0].props.role, "dispatch");
+  assert.equal(h.overlays[0].props.task.id, "k1");
+  // Polling again with the same request id does not re-open the dialog
+  panel.promptQueuedDispatches({ on: null });
+  assert.equal(h.overlays.length, 1);
+});
+
+test("finishing Tasks expose a body wrap-up bar and menu action without crowding the title bar", async () => {
+  const h = harness(), panel = h.panel();
+  const run = { dir: "/r/.cc-dispatch/dev-one", kind: "dev",
+    calls: [{ call: "t1", state: "finished", status: "merged", title: "T1" }] };
+  const topic = { ...topicOf({ k1: { kind: "dev", title: "模型弹窗", run: "dev-one" } }, {}, [run]), repo: "/r" };
+  const task = topic.tasks[0], k = `${model.topicKey(topic)}|k1`;
+  panel.fold.set(k, false);
+  const card = panel.renderTask(colors, topic, task);
+  // Title bar stays clean; finishing bar sits inside the expanded body
+  assert.equal(byId(byId(card, `task-${k}`), `finishing-done-${k}`), undefined);
+  assert.ok(byId(card, `finishing-${k}`), "finishing bar should appear in expanded body");
+  assert.ok(byId(byId(card, `task-menu-${k}-list`), `finish-task-${k}`), "agent menu should also offer 标记完成");
+  await h.click(byId(card, `finishing-done-${k}`));
+  assert.equal(h.overlays.length, 1);
+  assert.equal(h.overlays[0].props.role, "task-finish");
+  const view = await h.dialog(h.overlays[0].props);
+  view.lineBox.text = "完成模型弹窗改造";
+  view.openBox.text = "后续观察缓存命中率";
+  await h.click(byId(view.renderDialog(), "go"));
+  assert.equal(h.closed, 1);
+  assert.deepEqual(h.calls.at(-1).args, ["topic", "finish", "--run", "/r/.cc-dispatch/dev-one",
+    "--line=完成模型弹窗改造", "--open=后续观察缓存命中率"]);
 });
 
 test("Topic summaries read decisions on their source machine and display them above the timeline", async () => {

@@ -4420,6 +4420,13 @@ def topic_dispatch_request(repo, data, task_id, identity, agent=None, approved=N
              failure="GATE_ASK", code=3)
     request = task.get("request") or {}
     if reuse and request.get("type") == "dispatch" and request.get("target") == "new_tab":
+        if agent is not None and identity["user"]:
+            chosen = main_key(agent)
+            if chosen is None:
+                fail("--agent must name a main agent", failure="AGENT_UNAVAILABLE", code=3)
+            if chosen != request.get("agent"):
+                request["agent"] = chosen
+                return request, True
         return request, False
     cfg = config_lib()
     if agent is None:
@@ -4438,32 +4445,8 @@ def topic_dispatch_request(repo, data, task_id, identity, agent=None, approved=N
 
 
 def launch_topic_dispatch(repo, space, request, message):
-    if request["agent"] != "claude":
-        out(launch="panel")
-        return
-    try:
-        space = space or dispatcher()["space"]
-        result = herdr_app("ls")
-        layout = json.loads(result.stdout) if result.returncode == 0 else None
-    except (OSError, ValueError, subprocess.SubprocessError):
-        layout = None
-    spaces = layout.get("spaces") if isinstance(layout, dict) else None
-    selected = next((item for item in spaces if isinstance(item, dict) and item.get("id") == space), None) \
-        if space and isinstance(spaces, list) else None
-    if not selected or selected.get("machine"):
-        out(launch="panel")
-        return
-    params = {"space": space, "folder": str(repo), "argv": config_lib().claude_argv(), "task": message}
-    try:
-        result = herdr_app("do", "tab.new", json.dumps(params, ensure_ascii=False))
-        reply = json.loads(result.stdout) if result.returncode == 0 else None
-    except (OSError, ValueError, subprocess.SubprocessError):
-        reply = None
-    terminal = reply.get("terminal") if isinstance(reply, dict) and not reply.get("error") else None
-    if isinstance(terminal, str) and terminal:
-        out(launch="opened", terminal=terminal)
-    else:
-        out(launch="unknown")
+    # Always hand tab launch to the panel so the user can choose which main agent controls the Task.
+    out(launch="panel")
 
 
 def cmd_topic_dispatch(args):

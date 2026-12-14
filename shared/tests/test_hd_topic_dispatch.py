@@ -118,7 +118,8 @@ class TopicDispatch(unittest.TestCase):
         path = self.hd.topic_dir(self.w.repo, self.topic) / "topic.json"
         version = path.stat().st_mtime_ns, path.read_bytes()
         with mock.patch.object(self.hd, "save_topic") as save:
-            self.assertEqual(self.dispatch("--agent", "codex"), first)
+            self.assertEqual(self.dispatch(), first)
+            self.assertEqual(self.dispatch("--agent", "claude"), first)
         save.assert_not_called()
         self.assertEqual((path.stat().st_mtime_ns, path.read_bytes()), version)
 
@@ -162,78 +163,24 @@ class TopicDispatch(unittest.TestCase):
                     "--target", "new_tab", code=2)
         self.assertIsNone(self.request())
 
-    def test_launch_opens_once_with_explicit_space_and_unquoted_message(self):
-        with self.app(space="chosen") as app:
-            result = self.dispatch("--space", "chosen", "--as-user", launch=True)
-        self.assertEqual((result["LAUNCH"], result["TERMINAL"]), ("opened", "t-new"))
-        self.assertEqual(app.call_count, 2)
-        self.assertEqual(json.loads(app.call_args.args[2]), {
-            "space": "chosen", "folder": str(self.w.repo),
-            "argv": ["claude", "--settings", str(self.w.main_settings)],
-            "task": json.loads(result["MESSAGE"])})
-        self.assertIsNone(self.request()["delivered_at"])
-
-    def test_launch_uses_calling_terminal_space(self):
-        with self.app() as app:
-            result = self.dispatch(terminal="t1", launch=True)
-        self.assertEqual(result["LAUNCH"], "opened")
-        self.assertEqual(json.loads(app.call_args.args[2])["space"], "s1")
-
-    def test_launch_runs_after_releasing_the_topic_lock(self):
-        lock = self.hd.topic_lock
-        held = []
-
-        @contextlib.contextmanager
-        def tracked(*args):
-            with lock(*args):
-                held.append(True)
-                try:
-                    yield
-                finally:
-                    held.pop()
-
-        def app_call(*args):
-            self.assertFalse(held)
-            if args == ("ls",):
-                return subprocess.CompletedProcess(args, 0, '{"spaces":[{"id":"s1"}]}', "")
-            self.assertIsNotNone(self.request())
-            return subprocess.CompletedProcess(args, 0, '{"terminal":"t-new"}', "")
-
-        with mock.patch.object(self.hd, "topic_lock", side_effect=tracked), \
-                mock.patch.object(self.hd, "herdr_app", side_effect=app_call):
-            self.assertEqual(self.dispatch("--space", "s1", launch=True)["LAUNCH"], "opened")
-
-    def test_missing_app_or_space_and_remote_space_leave_launch_to_the_panel(self):
-        with mock.patch.object(self.hd, "herdr_app", side_effect=FileNotFoundError) as app:
-            self.assertEqual(self.dispatch("--space", "s1", launch=True)["LAUNCH"], "panel")
-        app.assert_called_once_with("ls")
-        with self.app(machine="remote") as app:
-            self.assertEqual(self.dispatch("--space", "s1", launch=True)["LAUNCH"], "panel")
-        app.assert_called_once_with("ls")
-        with self.app() as app:
-            self.assertEqual(self.dispatch(launch=True)["LAUNCH"], "panel")
-            self.assertEqual(self.dispatch("--space", "missing", launch=True)["LAUNCH"], "panel")
-        self.assertTrue(all(call.args == ("ls",) for call in app.call_args_list))
-
-    def test_unsupported_main_agent_launch_is_left_to_the_panel(self):
-        with mock.patch.object(self.hd, "herdr_app") as app:
-            result = self.dispatch("--agent", "codex", launch=True)
-        self.assertEqual(result["LAUNCH"], "panel")
-        app.assert_not_called()
-
-    def test_launch_failure_or_timeout_is_unknown_and_never_retried(self):
-        for reply in (subprocess.CompletedProcess([], 1, "", "failed"),
-                      subprocess.CompletedProcess([], 0, '{"error":"failed"}', ""),
-                      subprocess.CompletedProcess([], 0, "not json", ""),
-                      subprocess.CompletedProcess([], 0, "{}", ""),
-                      subprocess.TimeoutExpired("herdr-app", 30), OSError("lost connection")):
-            with self.subTest(reply=reply), self.app(reply) as app:
-                result = self.dispatch("--space", "s1", launch=True)
-                self.assertEqual(result["LAUNCH"], "unknown")
-                self.assertNotIn("TERMINAL", result)
-                self.assertEqual(sum(call.args[:2] == ("do", "tab.new") for call in app.call_args_list), 1)
-                self.assertEqual(self.request()["id"], result["REQUEST"])
+    def test_launch_always_delegates_to_panel_without_auto_opening_claude(self):
+        for agent_args in ((), ("--agent", "claude"), ("--agent", "codex")):
+            with self.subTest(agent_args=agent_args):
+                self.alter_task(request=None)
+                with mock.patch.object(self.hd, "herdr_app") as app:
+                    result = self.dispatch("--space", "s1", "--as-user", *agent_args, launch=True)
+                self.assertEqual(result["LAUNCH"], "panel")
+                app.assert_not_called()
                 self.assertIsNone(self.request()["delivered_at"])
+
+    def test_reuse_dispatch_updates_agent_when_user_picks_another_main_agent(self):
+        first = self.dispatch("--as-user")
+        self.assertEqual(first["AGENT"], "claude")
+        second = self.dispatch("--as-user", "--agent", "codex")
+        self.assertEqual(second["REQUEST"], first["REQUEST"])
+        self.assertEqual(second["AGENT"], "codex")
+        self.assertEqual(self.request()["agent"], "codex")
+        self.assertTrue(json.loads(second["MESSAGE"]).startswith("按 cc-herdr-dispatch-dev skill 执行"))
 
     def test_legacy_owner_dispatch_does_not_get_delivered_or_reserve_owner(self):
         self.dispatch()
