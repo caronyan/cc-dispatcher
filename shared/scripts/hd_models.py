@@ -13,6 +13,7 @@ from typing import Any
 from hd_config import EFFORTS
 
 AGENT_LABELS = {"codex": "Codex", "claude": "Claude Code", "agy": "Antigravity CLI"}
+SOURCE_NAMES = {"Routing groups": "路由组"}
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 AGY_MODEL = re.compile(r"^(.+)-(" + "|".join(EFFORTS) + r")$")
 
@@ -30,18 +31,55 @@ def run_magpie(args: list[str]) -> str | None:
     return ANSI.sub("", result.stdout) if result.returncode == 0 else None
 
 
+def _codex_config() -> Path:
+    """The config the `codex` command reads: $CODEX_HOME, else the one a wrapper script on PATH exports, else ~/.codex."""
+    home = os.environ.get("CODEX_HOME")
+    command = None if home else shutil.which("codex")
+    if command:
+        try:
+            head = Path(command).read_bytes()[:65536]
+            script = head.decode("utf-8") if head.startswith(b"#!") else ""
+        except (OSError, UnicodeError):
+            script = ""
+        match = re.search(r"""^\s*(?:export\s+)?CODEX_HOME=["']?([^"'\s;]+)""", script, re.M)
+        home = match and os.path.expanduser(match.group(1).replace("${HOME}", "~").replace("$HOME", "~"))
+    return Path(home or Path.home() / ".codex") / "config.toml"
+
+
+def _magpie_url() -> str | None:
+    status = json.loads(run_magpie(["status", "--json"]) or "null")
+    url = status.get("url") if isinstance(status, dict) else None
+    return url.rstrip("/") if isinstance(url, str) and url else None
+
+
 def _codex_via() -> str:
-    directory = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    """magpie when Codex's top-level provider is magpie's, or any provider whose base_url is magpie's gateway."""
     try:
-        text = (directory / "config.toml").read_text(encoding="utf-8")
+        text = _codex_config().read_text(encoding="utf-8")
     except (OSError, UnicodeError):
         return "own"
+    value = r"""\s*=\s*(?:"([^"]*)"|'([^']*)')\s*(?:#.*)?"""
+    provider, section, base = None, None, None
     for line in text.splitlines():
-        if line.lstrip().startswith("["):
-            break
-        if re.fullmatch(r'''\s*(?:model_provider|"model_provider"|'model_provider')\s*=\s*(?:"magpie"|'magpie')\s*(?:#.*)?''', line):
-            return "magpie"
-    return "own"
+        header = re.fullmatch(r"\s*\[([^\[\]]+)\]\s*(?:#.*)?", line)
+        if header:
+            section = header.group(1).strip()
+            continue
+        found = re.fullmatch(r"""\s*(?:model_provider|"model_provider"|'model_provider')""" + value, line)
+        if found and section is None:
+            provider = found.group(1) if found.group(1) is not None else found.group(2)
+        found = re.fullmatch(r"""\s*(?:base_url|"base_url"|'base_url')""" + value, line)
+        if found and provider and section == f"model_providers.{provider}":
+            base = found.group(1) if found.group(1) is not None else found.group(2)
+    if provider == "magpie":
+        return "magpie"
+    if not provider or not base:
+        return "own"
+    try:
+        url = _magpie_url()
+    except ValueError:
+        return "own"
+    return "magpie" if url and re.sub(r"/v1$", "", base.rstrip("/")) == url else "own"
 
 
 def _claude_via() -> str:
@@ -52,9 +90,7 @@ def _claude_via() -> str:
         base = env.get("ANTHROPIC_BASE_URL") if isinstance(env, dict) else None
         if not isinstance(base, str) or not base.rstrip("/"):
             return "own"
-        status = json.loads(run_magpie(["status", "--json"]) or "null")
-        url = status.get("url") if isinstance(status, dict) else None
-        return "magpie" if base.rstrip("/") == url else "own"
+        return "magpie" if base.rstrip("/") == _magpie_url() else "own"
     except (OSError, ValueError, UnicodeError):
         return "own"
 
@@ -78,7 +114,7 @@ def _magpie_groups(agent: str, via: str) -> list[dict[str, Any]]:
                                         "label": label, "efforts": efforts})
         elif (len(columns) == 1 and re.fullmatch(r"[^\W\d_][\w .()+-]*", text)
               and not re.search(r"\bis shown\b|\bmore models\b", text)):
-            group = {"source": text, "models": []}
+            group = {"source": SOURCE_NAMES.get(text, text), "models": []}
             groups.append(group)
     return [group for group in groups if group["models"]]
 

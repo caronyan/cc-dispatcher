@@ -192,6 +192,28 @@ class Models(unittest.TestCase):
                 self.config("codex", text)
                 self.assertEqual(hd_models.choices(self.agy_models)["agents"]["codex"]["via"], via)
 
+    def test_codex_follows_the_home_its_wrapper_exports_and_a_provider_on_the_gateway(self):
+        del os.environ["CODEX_HOME"]
+        wrapped = self.root / "home" / ".codex-api"
+        (self.bin / "codex").write_text(f'#!/bin/sh\nexport CODEX_HOME="{wrapped}"\nexec real-codex "$@"\n')
+        (self.bin / "codex").chmod(0o755)
+        self.config("codex", 'model_provider = "magpie"\n', self.root / "home" / ".codex")
+        self.response("models codex", "  Routing groups\n  group/api-first  API First  high/max\n"
+                      "  ChatGPT\n  codex/gpt-fixture  GPT Fixture  medium\n")
+        for base, via in [("http://127.0.0.1:3425/v1", "magpie"), ("http://127.0.0.1:3425/", "magpie"),
+                          ("https://other.test/v1", "own")]:
+            with self.subTest(base=base):
+                self.config("codex", f'model_provider = "api"\nmodel = "group/api-first"\n'
+                            f'[model_providers.api]\nbase_url = "{base}"\n', wrapped)
+                codex = hd_models.choices(self.agy_models)["agents"]["codex"]
+                self.assertEqual(codex["via"], via)
+                if via == "magpie":
+                    self.assertEqual(codex["groups"][0], {"source": "路由组", "models": [
+                        {"id": "group/api-first", "label": "API First", "efforts": ["high", "max"]}]})
+        self.config("codex", 'model_provider = "api"\n[model_providers.other]\nbase_url = "http://127.0.0.1:3425/v1"\n',
+                    wrapped)
+        self.assertEqual(hd_models.choices(self.agy_models)["agents"]["codex"]["via"], "own")
+
     def test_unreadable_or_malformed_settings_use_own_accounts(self):
         for text in ("not json", "[]", "null", '{"env":[]}', '{"env":{"ANTHROPIC_BASE_URL":42}}'):
             with self.subTest(text=text):
