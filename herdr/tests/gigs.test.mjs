@@ -62,7 +62,7 @@ const texts = (root) => typeof root === "string" ? [root] : root?.nodes.flatMap(
 const elements = (root) => root && typeof root === "object" ? [root, ...root.nodes.flatMap(elements)] : [];
 const byId = (root, id) => elements(root).find((el) => el.attrs.id === id);
 
-test("临时 precedes backlog and folds independently, with call details and no creation controls", async () => {
+test("Gigs precedes backlog and folds independently, with call details and no creation controls", async () => {
   const source = readFileSync(new URL("../cc-dispatch/mods/cc-dispatch/main.js", import.meta.url), "utf8")
     .replace(/^import .*;\n/gm, "").replace("export default class Dispatch", "class Dispatch");
   const { Dispatch, TASK_KINDS, KIND_GUIDE } = vm.runInNewContext(`${source}\n({ Dispatch, TASK_KINDS, KIND_GUIDE })`, {
@@ -78,9 +78,9 @@ test("临时 precedes backlog and folds independently, with call details and no 
   const render = (item) => node().children(panel.renderTopic({}, item));
   assert.ok(!byId(render(topic), key));
   for (const item of panel.topics) panel.fold.set(model.topicKey(item), false);
-  assert.ok(!texts(render(old)).some((text) => text.startsWith("临时")));
+  assert.ok(!texts(render(old)).some((text) => text.startsWith("Gigs")));
   const closed = render(topic);
-  assert.match(texts(closed).join(" "), /临时 2 条 Backlog 0 条/);
+  assert.match(texts(closed).join(" "), /Gigs 2 条 Backlog 0 条/);
   assert.ok(!texts(closed).includes("核对清单"));
   byId(closed, key).attrs.on_click({}, cx);
   const open = render(topic), row = byId(open, `${key}|g1`);

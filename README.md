@@ -22,7 +22,7 @@
 | `cc-herdr-dispatch-report` | 手动、面板请求，或上一步之后 | 把 Topic 里的结论改写给特定读者，出本地 HTML 或飞书文档，分享前先问你 |
 | `cc-herdr-dispatch-retro` | 手动或面板请求 | 复盘已结束的运行和用户的纠正，每条建议标明写进 skill、项目规则还是记忆，经确认后做最小改动，记进 `retro-log.md` |
 
-gig 从对话发起，直接归属 Topic，不算 Task，面板「临时」分组只展示状态、结果和子 agent 调用。
+gig 从对话发起，直接归属 Topic，不算 Task，面板「Gigs」分组只展示状态、结果和子 agent 调用。
 
 Task 完成后把结论、产物和 `--open` 中的下一步建议写回 Topic 摘要与信箱，由协调负责人或面板派到新的标签页；Task 主 agent 在本终端收尾。负责人用 cc-herdr-dispatch-topic 处理派发确认与决定记录。design 选定方案前（`pick`）和 dev 合并回主分支前（`merge`）是否先问，由派发表定，默认都问。
 

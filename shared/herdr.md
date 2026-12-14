@@ -63,7 +63,7 @@ Task 收尾只按 Topic 目的和完成标准，在 `topic finish --open` 写遗
 
 Topic 是围绕一个目标的工作区，Task 是一次 skill 工作（`research`、`design`、`review`、`dev`、`fix`、`test`、`report`、`retro`）；cc-herdr-dispatch-topic 只协调，不是 Task 种类。Task 从草稿启动后绑定运行目录；dev 的 `T1`、`T2` 等卡片仍在该运行的 `state.json.tasks`。Topic 记录结构、负责人派发与面板操作见 shared/herdr-topic.md「Topic 记录」「面板派发与负责人派发」。
 
-gig 是直接归属 Topic 的临时工作，不是 Task。普通对话、Topic 负责人或 Task 终端都可发起，由发起对话的 agent 主持。按 cc-herdr-dispatch-gig 用 `gig start` 定归属，`gig finish` 收尾，跳过下列 Task 步骤。面板「临时」分组只展示 gig 和子 agent 调用。
+gig 是直接归属 Topic 的临时工作，不是 Task。普通对话、Topic 负责人或 Task 终端都可发起，由发起对话的 agent 主持。按 cc-herdr-dispatch-gig 用 `gig start` 定归属，`gig finish` 收尾，跳过下列 Task 步骤。面板「Gigs」分组只展示 gig 和子 agent 调用。
 
 ### 准备时绑定
 

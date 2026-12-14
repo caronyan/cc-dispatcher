@@ -1955,7 +1955,7 @@ export default class Dispatch extends View {
         .on_click((_e, cx) => { this.groupFold.set(key, !folded); cx.notify(); })
         .child(icon(folded ? "chevron-right" : "chevron-down", 11, t.muted))
         .child(icon("bot", 13, t.muted))
-        .child(div().text_size(S().small).font_semibold().text_color(t.muted).child("临时"))
+        .child(div().text_size(S().small).font_semibold().text_color(t.muted).child("Gigs"))
         .child(pill(t, `${topic.gigs.length} 条`, t.muted))
         .child(div().flex_1()));
     if (folded) return box;
