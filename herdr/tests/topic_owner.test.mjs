@@ -1131,6 +1131,10 @@ test("cleanup dialog supports one-click global migration backup removal, batch a
   await h.click(byId(view.renderDialog(), "go"));
   const archiveCalls = h.calls.filter((c) => c.args[0] === "topic" && c.args[1] === "archive");
   assert.equal(archiveCalls.length, 2);
+  // Dialog refreshes its own state immediately even when blockProps returns fresh props
+  const afterArchive = view.renderDialog();
+  assert.equal(byId(afterArchive, `archive-pick-${model.topicKey(ended1)}`), undefined);
+  assert.equal(byId(afterArchive, `archive-pick-${model.topicKey(ended2)}`), undefined);
 
   // 3. Batch delete tab: ended/archived selectable, active blocked; opens purge overlay with includeEnded
   const h2 = harness(), panel2 = h2.panel();

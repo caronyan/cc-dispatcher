@@ -563,6 +563,7 @@ export default class Dispatch extends View {
     if (this.role === "cleanup") {
       const p = blockProps() ?? {};
       this.cleanupTab = p.tab ?? "backups";
+      this.cleanupTopics = (p.topics ?? []).map((topic) => ({ ...topic }));
       this.cleanupSelected = new Set();
       this.cleanupBackups = null; this.cleanupBackupsLoading = false; this.cleanupBackupsError = null;
       this.cleanupBusy = false; this.cleanupResult = null; this.cleanupConfirmBackups = false; this.failed = null;
@@ -2536,10 +2537,14 @@ export default class Dispatch extends View {
         const res = await topicCmd(io(null), p.hd ?? null, args);
         if (!res.ok) throw new Error(commandError(res.out));
         const removed = Number(outputValue(res.out, "REMOVED")) || ids.length;
+        const removedSet = new Set(ids);
+        if (this.cleanupBackups?.items) {
+          this.cleanupBackups = { ...this.cleanupBackups, items: this.cleanupBackups.items.filter((item) => !removedSet.has(item.id)) };
+        }
         this.cleanupResult = `已清除 ${removed} 份备份。`;
         this.cleanupConfirmBackups = false;
         this.cleanupSelected.clear();
-        this.cleanupBackups = null;
+        cx.notify();
         this.loadCleanupBackups(cx, p);
       } catch (e) { this.failed = String(e?.message ?? e); }
       finally { this.cleanupBusy = false; cx.notify(); }
@@ -2576,7 +2581,7 @@ export default class Dispatch extends View {
   }
 
   renderCleanup(t, p, close) {
-    const z = S(), tab = this.cleanupTab, topics = p.topics ?? [];
+    const z = S(), tab = this.cleanupTab, topics = this.cleanupTopics ?? (p.topics ?? []);
     const tabBtn = (id, label, count) => h_flex().id(`cleanup-tab-${id}`).h(28).px(10).gap(5).items_center().rounded(6)
       .border_1().border_color(tab === id ? t.accent : t.border)
       .bg(tab === id ? t.selected : t.background).cursor_pointer().hover((s) => s.bg(t.hover))

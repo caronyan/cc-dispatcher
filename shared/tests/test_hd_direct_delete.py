@@ -64,6 +64,19 @@ class DirectDeleteAndBackupsTest(unittest.TestCase):
         self.assertFalse(hd.topic_dir(self.repo, self.tid).exists())
         self.assertFalse(self.run_dir.exists())
 
+    def test_stub_bound_run_folder_without_agents_or_state_can_still_be_deleted(self):
+        stub_run = self.repo / ".cc-dispatch" / "fix-20261209-stub"
+        stub_run.mkdir(parents=True)
+        (stub_run / "control.json").write_text(json.dumps({"state": "stopped"}))
+        data = json.loads(self.tpath.read_text())
+        data["tasks"]["k2"] = {"id": "k2", "title": "Stub Run Task", "kind": "fix", "run": "fix-20261209-stub", "finished_at": 1001}
+        self.tpath.write_text(json.dumps(data, ensure_ascii=False))
+        plan = json.loads(run_cli(self.env, "clean", "plan", "--kind=archived", "--include-ended", "--repo", str(self.repo), "--topic", self.tid, "--json").stdout)
+        self.assertEqual(plan["kinds"]["archived"]["blocked"], [])
+        run_cli(self.env, "clean", "run", "--kind=archived", "--include-ended", "--repo", str(self.repo), "--topic", self.tid, "--plan", plan["plan"])
+        self.assertFalse(stub_run.exists())
+        self.assertFalse(hd.topic_dir(self.repo, self.tid).exists())
+
     def test_include_ended_blocks_in_progress_task_and_card_and_gig_and_approvals(self):
         # 1. Task in progress
         data = json.loads(self.tpath.read_text())

@@ -8549,7 +8549,7 @@ def _build_purge_plan(a, native_env, native_paths):
                     bindings[(repo, task["run"])] = tid
             if tid in tids or not tids and not explicit_runs and data.get("archived") is not None:
                 found_topics.add(tid)
-                if path.parent.resolve() != repo / ".cc-dispatch" / "topics" / tid:
+                if path.parent.is_symlink() or path.parent.resolve() != (repo / ".cc-dispatch" / "topics" / tid).resolve():
                     plan["blocked"].append(f"{tid}: invalid Topic folder")
                     continue
                 source = ("topic", str(repo), tid)
@@ -8614,10 +8614,12 @@ def _build_purge_plan(a, native_env, native_paths):
     for (repo, name), path in sorted(selected_runs.items()):
         source = ("run", str(repo), name)
         plan["runs"].append({"repo": str(repo), "run": name, "topic": bindings.get((repo, name))})
-        if not path.exists() and (repo, bindings.get((repo, name))) in selected_topics:
+        bound_to_selected = (repo, bindings.get((repo, name))) in selected_topics
+        if not path.exists() and bound_to_selected:
             continue  # A previous partial delete may already have removed this bound run.
-        if (path.resolve() != repo / ".cc-dispatch" / name or not path.is_dir()
-                or not ((path / "agents").is_dir() or (path / "state.json").is_file())):
+        expected_run = (repo / ".cc-dispatch" / name).resolve()
+        has_run_marker = (path / "agents").is_dir() or (path / "state.json").is_file()
+        if path.is_symlink() or path.resolve() != expected_run or not path.is_dir() or (not has_run_marker and not bound_to_selected):
             plan["blocked"].append(f"{path}: invalid run folder")
             continue
         if not (path / "archived").exists() and not (include_ended and (repo, bindings.get((repo, name))) in selected_topics):
