@@ -8487,10 +8487,50 @@ def build_purge_plan(a):
         return _build_purge_plan(a, native_env, native_paths)
 
 
+def purge_topic_live_blockers(repo, tid, data):
+    """3-level guard for deleting an unarchived Topic directly: Topic, Task/Gig/Backlog, and owner/run state."""
+    blockers = []
+    if data.get("deleting_at") is not None:
+        blockers.append(f"{tid}: deleting_at")
+    if (data.get("owner_notes") or {}).get("state") == "requested":
+        blockers.append(f"{tid}: OWNER_NOTES_PENDING")
+    owner = data.get("owner") or {}
+    if owner.get("terminal"):
+        seen = purge_terminal(owner["terminal"])
+        if seen and seen.get("state") == "live" and (seen.get("status") or {}).get("state") == "working":
+            blockers.append(f"{tid}: OWNER_BUSY")
+    approvals = read_json_strict(topic_dir(repo, tid) / "approvals.json", {})
+    if any(isinstance(item, dict) and item.get("state") == "open" for item in approvals.get("items", [])):
+        blockers.append(f"{tid}: OPEN_APPROVALS")
+    backlog = read_json_strict(topic_dir(repo, tid) / "backlog.json", {})
+    if any(isinstance(item, dict) and item.get("request") for item in backlog.get("items", [])):
+        blockers.append(f"{tid}: BACKLOG_REQUEST_PENDING")
+    for task_id, task in (data.get("tasks") or {}).items():
+        if not isinstance(task, dict):
+            continue
+        if task.get("finished_at") is not None or task.get("abandoned_at") is not None:
+            continue
+        if task.get("request"):
+            blockers.append(f"{tid}/{task_id}: TASK_REQUEST_PENDING")
+        run_name = task.get("run")
+        if run_name:
+            run_path = repo / ".cc-dispatch" / run_name
+            ctl = read_json_strict(run_path / "control.json", {}) if run_path.is_dir() else {}
+            st = read_json_strict(run_path / "state.json", {}) if run_path.is_dir() else {}
+            ended = ctl.get("state") == "stopped" or bool(ctl.get("retired")) or st.get("finished") is not None
+            if not ended:
+                blockers.append(f"{tid}/{task_id}: TASK_IN_PROGRESS")
+    for gig_id, gig in (data.get("gigs") or {}).items():
+        if isinstance(gig, dict) and gig.get("finished_at") is None:
+            blockers.append(f"{tid}/{gig_id}: GIG_IN_PROGRESS")
+    return blockers
+
+
 def _build_purge_plan(a, native_env, native_paths):
     lib = purge_lib()
     repos, explicit_runs = purge_scope(a)
     tids = set(getattr(a, "topic", []) or [])
+    include_ended = bool(getattr(a, "include_ended", False))
     plan = {"repos": list(map(str, repos)), "topics": [], "runs": [], "worktrees": [], "folders": [], "branches": [],
             "tabs": [], "spaces": [], "kept_windows": [], "sessions": {"delete": [], "keep": []}, "temp": [], "batches": {"delete": [], "trim": []},
             "blocked": []}
@@ -8515,7 +8555,10 @@ def _build_purge_plan(a, native_env, native_paths):
                 selected_topics.add((repo, tid))
                 plan["topics"].append({"repo": str(repo), "id": tid, "title": data.get("title", tid)})
                 if data.get("archived") is None:
-                    plan["blocked"].append(f"{tid}: NOT_ARCHIVED")
+                    if not include_ended:
+                        plan["blocked"].append(f"{tid}: NOT_ARCHIVED")
+                    else:
+                        plan["blocked"].extend(purge_topic_live_blockers(repo, tid, data))
                 for field in ("paused_at", "stopping_at"):
                     if data.get(field) is not None:
                         plan["blocked"].append(f"{tid}: {field}")
@@ -8575,13 +8618,17 @@ def _build_purge_plan(a, native_env, native_paths):
                 or not ((path / "agents").is_dir() or (path / "state.json").is_file())):
             plan["blocked"].append(f"{path}: invalid run folder")
             continue
-        if not (path / "archived").exists():
+        if not (path / "archived").exists() and not (include_ended and (repo, bindings.get((repo, name))) in selected_topics):
             plan["blocked"].append(f"{name}: not archived")
         try:
             state = read_json_strict(path / "state.json", {})
             ctl = read_json_strict(path / "control.json", {})
             if ctl.get("state") in ("paused", "stopping", "handoff"):
                 plan["blocked"].append(f"{name}: {ctl['state']}")
+            if include_ended:
+                for card_id, card in (state.get("tasks") or {}).items():
+                    if isinstance(card, dict) and card.get("status") in ("running", "accepting"):
+                        plan["blocked"].append(f"{name}/{card_id}: CARD_IN_PROGRESS")
             metas = purge_metas(path)
             inventory["runs"][source] = {"path": path, "state": state, "metas": metas}
             for meta in metas:
@@ -9233,7 +9280,8 @@ def clean_scope(args):
             "repo": sorted({str(purge_current_repo(Path(path).expanduser()))
                             for path in getattr(args, "repo", []) or []}),
             "run": sorted({str(Path(path).expanduser().resolve()) for path in getattr(args, "run", []) or []}),
-            "topic": sorted(set(getattr(args, "topic", []) or []))}
+            "topic": sorted(set(getattr(args, "topic", []) or [])),
+            "include_ended": bool(getattr(args, "include_ended", False))}
 
 
 def clean_repos(scope):
@@ -9428,7 +9476,8 @@ def build_clean_plan(args):
                                  "batches": {"delete": [], "trim": []}, "blocked": blocked}
         else:
             kinds["archived"] = build_purge_plan(argparse.Namespace(
-                repo=list(map(str, repos)), run=scope["run"], topic=scope["topic"]))[0]
+                repo=list(map(str, repos)), run=scope["run"], topic=scope["topic"],
+                include_ended=scope["include_ended"]))[0]
         if "tidy" in kinds and not blocked:
             deleted = {str(Path(row["repo"]) / ".cc-dispatch" / row["run"])
                        for row in kinds["archived"]["runs"]}
@@ -9590,7 +9639,8 @@ def cmd_clean(args):
             if archived is not None and not archived["blocked"] and (
                     archived["topics"] or archived["runs"] or archived["batches"]["delete"] or archived["batches"]["trim"]):
                 counts = execute_purge(argparse.Namespace(repo=list(map(str, clean_repos(plan["scope"]))),
-                    run=plan["scope"]["run"], topic=plan["scope"]["topic"], plan=archived["plan"]))
+                    run=plan["scope"]["run"], topic=plan["scope"]["topic"],
+                    include_ended=plan["scope"]["include_ended"], plan=archived["plan"]))
                 out(runs=counts["runs"], helpers=counts["helpers"], closed=counts["closed"],
                     reports=counts["reports"], snapshots=counts["snapshots"])
                 for item in archived["runs"]:
@@ -10309,6 +10359,8 @@ def main():
         command.add_argument("--topic", action="append", default=[])
         command.add_argument("--run", action="append", default=[])
         if name in ("plan", "run"):
+            command.add_argument("--include-ended", action="store_true",
+                                 help="allow deleting unarchived ended Topics directly after 3-level active checks")
             if name == "plan":
                 command.add_argument("--json", action="store_true")
             else:

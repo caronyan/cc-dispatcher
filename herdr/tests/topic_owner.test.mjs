@@ -747,10 +747,13 @@ test("the title bar Topic list opens a Topic and deletes archived, ended and onl
   assert.equal(h.overlays.at(-1).props.role, "purge");
   assert.equal(h.calls.length, 0);
   await h.click(byId(list, `list-delete-${model.topicKey(ended)}`));
-  assert.equal(panel.error, null);
-  assert.deepEqual(h.calls.at(-1).args.slice(0, 2), ["topic", "archive"]);
+  assert.equal(panel.error, undefined);
   assert.equal(h.overlays.at(-1).props.role, "purge");
+  assert.equal(h.overlays.at(-1).props.groups[0].includeEnded, true);
   assert.equal(h.overlays.at(-1).props.groups[0].items[0].id, ended.id);
+  // Quick archive button in Topic list archives directly without opening a dialog
+  await h.click(byId(list, `list-archive-${model.topicKey(ended)}`));
+  assert.deepEqual(h.calls.at(-1).args.slice(0, 2), ["topic", "archive"]);
   await h.click(byId(list, `list-${model.topicKey(ended)}`));
   assert.equal(panel.fold.get(model.topicKey(ended)), false);
   assert.equal(panel.jump.key, `topic:${model.topicKey(ended)}`);
@@ -1084,6 +1087,70 @@ test("finishing Tasks expose a body wrap-up bar and menu action without crowding
   assert.equal(h.closed, 1);
   assert.deepEqual(h.calls.at(-1).args, ["topic", "finish", "--run", "/r/.cc-dispatch/dev-one",
     "--line=完成模型弹窗改造", "--open=后续观察缓存命中率"]);
+});
+
+test("cleanup dialog supports one-click global migration backup removal, batch archive, and guarded direct batch delete", async () => {
+  const h = harness(), panel = h.panel();
+  const ended1 = { ...topicOf({ k1: { kind: "dev", title: "已完成1", finished_at: 10 } }, { title: "已结束 1" }), id: "A", repo: "/r" };
+  const ended2 = { ...topicOf({ k1: { kind: "fix", title: "已完成2", finished_at: 10 } }, { title: "已结束 2" }), id: "B", repo: "/r" };
+  const activeRun = { dir: "/r/.cc-dispatch/dev-live", kind: "dev",
+    calls: [{ call: "t1", state: "live", status: "working", title: "T1" }] };
+  const active = { ...topicOf({ k1: { kind: "dev", title: "进行中", run: "dev-live" } }, { title: "进行中 Topic" }, [activeRun]), id: "C", repo: "/r" };
+  panel.topics = [ended1, ended2, active];
+  panel.spaceSplit = { mine: panel.topics, others: [] };
+  panel.topicOrder = model.orderTopics(panel.topics);
+
+  // Open cleanup dialog from more menu
+  const more = panel.renderMore(colors);
+  await h.click(byId(more, "cleanup"));
+  assert.equal(h.overlays.at(-1).props.role, "cleanup");
+
+  // 1. Global migration backups tab: two-step one-click clear all migration backups
+  const backupPlan = { plan: "p-bak", kinds: { backups: { items: [
+    { id: "b1", kind: "migrate", target: "/home/.cc-dispatch/backups/migrate-1", why: "迁移备份", safe: false },
+    { id: "b2", kind: "migrate", target: "/home/.cc-dispatch/backups/migrate-2", why: "迁移备份", safe: false },
+  ] } } };
+  h.setReply((args) => args[0] === "clean" && args[1] === "plan"
+    ? { ok: true, out: JSON.stringify(backupPlan) }
+    : { ok: true, out: "REMOVED=2\nFAILED=0" });
+  const view = await h.dialog(h.overlays.at(-1).props);
+  let root = view.renderDialog();
+  assert.ok(byId(root, "cleanup-run-all-migrate"));
+  await h.click(byId(root, "cleanup-run-all-migrate")); // first click arms confirmation
+  await h.click(byId(view.renderDialog(), "cleanup-run-all-migrate")); // second click runs clean run
+  const runCall = h.calls.find((c) => c.args[0] === "clean" && c.args[1] === "run");
+  assert.deepEqual(runCall.args, ["clean", "run", "--kind=backups", "--plan", "p-bak", "--select", "b1", "--select", "b2"]);
+
+  // 2. Batch archive tab: active Topic is blocked, ended Topics can be selected & archived together
+  await h.click(byId(view.renderDialog(), "cleanup-tab-archive"));
+  root = view.renderDialog();
+  assert.ok(byId(root, `archive-blocked-${model.topicKey(active)}`));
+  assert.equal(byId(root, `archive-blocked-${model.topicKey(active)}`).attrs.on_click, undefined);
+  await h.click(byId(root, "cleanup-select-archivable"));
+  h.setReply(() => ({ ok: true, out: "ARCHIVED=1" }));
+  await h.click(byId(view.renderDialog(), "go"));
+  const archiveCalls = h.calls.filter((c) => c.args[0] === "topic" && c.args[1] === "archive");
+  assert.equal(archiveCalls.length, 2);
+
+  // 3. Batch delete tab: ended/archived selectable, active blocked; opens purge overlay with includeEnded
+  const h2 = harness(), panel2 = h2.panel();
+  const d1 = { ...topicOf({ k1: { kind: "dev", title: "已完成1", finished_at: 10 } }, { title: "已结束 1" }), id: "A", repo: "/r" };
+  const d2 = { ...topicOf({ k1: { kind: "fix", title: "已完成2", finished_at: 10 } }, { title: "已结束 2" }), id: "B", repo: "/r" };
+  const dActive = { ...topicOf({ k1: { kind: "dev", title: "进行中", run: "dev-live" } }, { title: "进行中 Topic" }, [activeRun]), id: "C", repo: "/r" };
+  panel2.topics = [d1, d2, dActive];
+  panel2.spaceSplit = { mine: panel2.topics, others: [] };
+  panel2.topicOrder = model.orderTopics(panel2.topics);
+  panel2.openCleanup("delete");
+  const delView = await h2.dialog(h2.overlays.at(-1).props);
+  root = delView.renderDialog();
+  assert.ok(byId(root, `delete-blocked-${model.topicKey(dActive)}`));
+  assert.equal(byId(root, `delete-blocked-${model.topicKey(dActive)}`).attrs.on_click, undefined);
+  await h2.click(byId(root, "cleanup-select-ended"));
+  await h2.click(byId(delView.renderDialog(), "go"));
+  const purgeProps = h2.overlays.at(-1).props;
+  assert.equal(purgeProps.role, "purge");
+  assert.equal(purgeProps.groups[0].includeEnded, true);
+  assert.deepEqual(purgeProps.groups[0].items.map((t) => t.id), ["A", "B"]);
 });
 
 test("Topic summaries read decisions on their source machine and display them above the timeline", async () => {

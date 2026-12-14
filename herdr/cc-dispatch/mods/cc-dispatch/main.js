@@ -93,7 +93,8 @@ const tidyResult = (r) => {
     : skipped?.[0] === "skipped" ? `未通知主 agent：${skipped.slice(1).join(" · ") || "未提供原因"}` : null };
 };
 const purgeArgs = (group) => [
-  "--kind", "archived",
+  "--kind", group.kinds?.join(",") ?? "archived",
+  ...(group.includeEnded ? ["--include-ended"] : []),
   ...group.repos.flatMap((repo) => ["--repo", repo]),
   ...[...new Set(group.topics ?? (group.items ?? []).map((topic) => topic.id))].flatMap((id) => ["--topic", id]),
   ...(group.runs ?? []).flatMap((dir) => ["--run", dir]),
@@ -103,19 +104,33 @@ const purgeSources = (entry) => [
   ...(entry.group.items ?? []),
   ...entry.plan.topics.map((topic) => ({ repo: topic.repo, id: topic.id })),
   ...entry.plan.runs.map((run) => runScope({ repo: run.repo, dir: purgeRunDir(run) })),
+  ...(entry.plan.tidyRuns ?? []).map((run) => runScope({ dir: run.run })),
 ];
+const requestAction = ({ kind, run, topic }) => {
+  const actions = [];
+  if (kind.includes("tidy")) actions.push("整理子 agent");
+  if (kind.includes("archived")) actions.push(run.length || topic.length ? "删除指定归档内容" : "删除全部已归档 Topic");
+  return actions.join("并");
+};
 const MODEL_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const KIND_NAMES = { research: "调研", design: "方案", review: "审查", dev: "开发", fix: "修复", test: "测试", report: "汇报", retro: "复盘" };
 const PURGE_COUNTS = { DELETED_TOPICS: "Topic", DELETED_RUNS: "运行", WORKTREES: "worktree", BRANCHES: "分支", SESSIONS: "session", SPACES: "空间", TABS: "标签页" };
-const purgeResult = (r) => {
+const purgeResult = (r, plan) => {
   const counts = Object.fromEntries(Object.keys(PURGE_COUNTS).map((key) => [key, Number(outputValue(r.out, key)) || 0]));
+  const tidied = (r.out ?? "").split("\n").filter((line) => /^TIDIED=\d+$/.test(line));
+  if (plan.tidyRuns) counts.TIDIED = tidied.reduce((sum, line) => sum + Number(line.slice(7)), 0);
   const failures = (r.out ?? "").split("\n").filter((line) => line.startsWith("FAILED=")).map((line) => line.slice(7).replace(/\t/g, " · "));
   const skipped = (r.out ?? "").split("\n").filter((line) => line.startsWith("SKIPPED=")).map((line) => line.slice(8).replace(/\t/g, " · "));
   const code = outputValue(r.out, "FAILURE");
   if (!r.ok || code) {
     if (code === "USER_ONLY") failures.push("USER_ONLY：脚本拒绝了执行身份，请刷新面板后重试。");
     else if (!failures.length) failures.push([code, commandError(r.out)].filter(Boolean).join("：") || "删除失败");
-  } else if (!Object.keys(PURGE_COUNTS).some((key) => outputValue(r.out, key) != null)) failures.push("删除结果缺少成功计数，请刷新后检查。");
+  } else {
+    if (plan.tidyRuns && tidied.length !== plan.tidyRuns.length) failures.push("整理结果缺少成功计数，请刷新后检查。");
+    if ((plan.topics.length || plan.runs.length) && !Object.keys(PURGE_COUNTS).some((key) => outputValue(r.out, key) != null)) {
+      failures.push("删除结果缺少成功计数，请刷新后检查。");
+    }
+  }
   return { counts, failures, skipped };
 };
 const dependencyError = (out) => {
@@ -545,6 +560,15 @@ export default class Dispatch extends View {
       this.refreshPrograms(cx, p.on ?? null);
       return;
     }
+    if (this.role === "cleanup") {
+      const p = blockProps() ?? {};
+      this.cleanupTab = p.tab ?? "backups";
+      this.cleanupSelected = new Set();
+      this.cleanupBackups = null; this.cleanupBackupsLoading = false; this.cleanupBackupsError = null;
+      this.cleanupBusy = false; this.cleanupResult = null; this.cleanupConfirmBackups = false; this.failed = null;
+      this.loadCleanupBackups(cx, p);
+      return;
+    }
     if (this.role === "task-finish") {
       const p = blockProps() ?? {};
       this.sending = false; this.failed = null;
@@ -748,7 +772,7 @@ export default class Dispatch extends View {
         }
         const purge = await loadPurgeRequest(files);
         if (token !== this.token) return;
-        if (purge.error) this.error = `读取删除申请失败：${purge.error}`;
+        if (purge.error) this.error = `读取清理申请失败：${purge.error}`;
         if (purge.request) {
           const key = JSON.stringify([ctx?.on ?? null, purge.request.id]);
           this.seenPurgeRequests ??= new Set();
@@ -1069,6 +1093,46 @@ export default class Dispatch extends View {
   // The title bar's Topic list: every Topic this panel knows, grouped by space (this space first, then the
   // space with the latest activity), newest activity first in each group. A row opens its Topic (or its
   // space); delete goes through the purge confirmation, archiving an ended Topic first.
+  topicDeleteBlockers(topic) {
+    const reasons = [];
+    if (this.pendingOf(topic) || topic.deleting) reasons.push("正在处理中");
+    if (topic.pausedAt) reasons.push("Topic 已暂停");
+    if (topic.approvals?.open?.length > 0) reasons.push(`有 ${topic.approvals.open.length} 条待审批`);
+    if (ownerPresence(topic.owner, agents()) === "busy") reasons.push("负责人正在忙");
+    if (topic.ownerNotes?.state === "requested") reasons.push("负责人正在整理讨论");
+    const activeTasks = (topic.tasks ?? []).filter((task) => ["active", "you"].includes(taskGroup(task, topic)));
+    if (activeTasks.length) reasons.push(`有 ${activeTasks.length} 个进行中或待处理 Task`);
+    const queuedReq = (topic.tasks ?? []).filter((task) => taskGroup(task, topic) === "queued" && Boolean(requestState(task, topic)));
+    if (queuedReq.length) reasons.push(`有 ${queuedReq.length} 个待派发请求`);
+    const activeGigs = (topic.gigs ?? []).filter((g) => g.finishedAt == null);
+    if (activeGigs.length) reasons.push(`有 ${activeGigs.length} 个进行中临时任务`);
+    const liveHelpers = (topic.runs ?? []).flatMap((r) => r.calls ?? []).filter((c) => c.state === "live" && c.status === "working");
+    if (liveHelpers.length) reasons.push(`有 ${liveHelpers.length} 个运行中子 agent`);
+    return reasons;
+  }
+
+  openCleanup(tab = "backups") {
+    const { mine } = this.spaceSplit;
+    const topics = [...mine, ...this.topics.filter((x) => !mine.includes(x))].map((topic) => {
+      const blockers = this.topicDeleteBlockers(topic);
+      return {
+        ...this.topicProps(topic),
+        key: topicKey(topic),
+        repo: topicRepo(topic),
+        on: sourceOn(topic, this.ctx?.on),
+        hd: this.topicHD(topic),
+        here: mine.includes(topic),
+        updatedAt: topic.updatedAt ?? 0,
+        taskCount: topic.tasks?.length ?? 0,
+        blockers,
+        canArchive: !topic.archived && !blockers.length,
+        canDelete: !this.pendingOf(topic) && !topic.deleting && (Boolean(topic.archived) || !blockers.length),
+      };
+    });
+    openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 680, height: 620,
+      props: { role: "cleanup", tab, topics, hd: this.topicHD(null), repo: this.repo, on: this.ctx?.on ?? null } });
+  }
+
   renderTopicList(t) {
     const { mine } = this.spaceSplit, shown = (spaces() ?? []).find((s) => s.active) ?? null;
     const newest = (list) => [...list].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || String(b.id).localeCompare(String(a.id)));
@@ -1086,10 +1150,12 @@ export default class Dispatch extends View {
       const key = topicKey(topic), pending = this.pendingOf(topic) || topic.deleting;
       const waiting = topic.approvals?.open.length > 0 || topic.tasks.some((task) => taskGroup(task, topic) === "you");
       const state = waiting ? "blocked" : this.topicRunning(topic) ? "working" : this.topicActive(topic) ? "review" : "done";
-      const canDelete = !pending && (topic.archived || this.topicStable(topic));
-      const tip = pending ? "正在处理…" : topic.archived ? "删除 Topic、运行、代码与相关 session"
-        : canDelete ? "归档后删除 Topic、运行、代码与相关 session" : "还有在跑或待处理的 Task，先停止或处理完才能删除";
-      return h_flex().id(`list-${key}`).h(32).flex_none().pl(8).pr(4).gap(7).items_center().rounded(6).cursor_pointer()
+      const blockers = this.topicDeleteBlockers(topic);
+      const canArchive = !pending && !topic.archived && !blockers.length;
+      const canDelete = !pending && (topic.archived || !blockers.length);
+      const tip = pending ? "正在处理…" : canDelete ? "直接删除 Topic、运行、代码与相关 session"
+        : `禁止删除：${blockers.join("、")}`;
+      return h_flex().id(`list-${key}`).h(32).flex_none().pl(8).pr(4).gap(6).items_center().rounded(6).cursor_pointer()
         .hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => { close(cx); this.openListed(topic, here, cx); })
         .child(dot(t, state, topic.pausedAt ? { state: "paused" } : null))
@@ -1097,6 +1163,10 @@ export default class Dispatch extends View {
           .text_color(topic.archived ? t.muted : t.foreground).child(topic.title))
         .when(Boolean(topic.archived), (el) => el.child(div().flex_none().text_size(S().label).text_color(t.muted).child("已归档")))
         .when(Boolean(topic.updatedAt), (el) => el.child(div().flex_none().text_size(S().label).text_color(t.muted).child(ago(topic.updatedAt))))
+        .when(canArchive, (el) => el.child(h_flex().id(`list-archive-${key}`).size(24).flex_none().justify_center().items_center().rounded(6)
+          .tooltip("快速归档").cursor_pointer().hover((s) => s.bg(t.hover)).on_mouse_down("left", stop)
+          .on_click((_e, cx) => { cx.stop_propagation(); close(cx); this.command(cx, topic, "archive"); })
+          .child(icon("archive", 12, t.muted))))
         .child(h_flex().id(`list-delete-${key}`).size(24).flex_none().justify_center().items_center().rounded(6).tooltip(tip)
           .on_mouse_down("left", stop)
           .when(canDelete, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => {
@@ -1104,14 +1174,22 @@ export default class Dispatch extends View {
           }))
           .child(pending ? icon("ring", 12, t.muted).spin(900) : icon("trash", 12, canDelete ? t.ansi1 : t.muted)));
     };
-    const list = v_flex().id("topic-list").w(360).max_h(460).overflow_y_scroll().p(4).gap(1)
-      .bg(t.background).border_1().border_color(t.border).rounded(8).shadow_lg();
+    const list = v_flex().id("topic-list").flex_1().min_h(0).overflow_y_scroll().p(4).gap(1);
     if (!all.length) list.child(div().px(8).py(8).text_size(S().small).text_color(t.muted).child("还没有 Topic"));
     all.forEach((g, i) => {
       list.child(div().flex_none().px(8).pt(i ? 8 : 4).pb(2).truncate().tooltip(String(g.name)).text_size(S().label).text_color(t.muted)
         .child(g.here ? `${g.name} · 当前空间` : g.name));
       list.children(g.topics.map((topic) => row(topic, Boolean(g.here))));
     });
+    const popoverContent = v_flex().id("topic-list-wrap").w(370).max_h(480)
+      .bg(t.background).border_1().border_color(t.border).rounded(8).shadow_lg().overflow_hidden()
+      .child(list)
+      .when(this.ctx?.on == null, (el) => el.child(
+        h_flex().id("list-cleanup").h(32).flex_none().px(10).gap(6).items_center()
+          .border_t(1).border_color(t.border).bg(t.chrome).cursor_pointer().hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => { close(cx); this.openCleanup("delete"); })
+          .child(icon("trash", 12, t.muted))
+          .child(div().text_size(S().small).text_color(t.muted).child("批量归档 / 删除 / 清理备份…"))));
     const count = mine.filter((topic) => !topic.archived).length;
     return Popover.new("topics-popover").anchor("top_right")
       .open(this.headerMenu === "topics").on_open_change((open, cx) => { this.headerMenu = open ? "topics" : null; cx.notify(); })
@@ -1119,7 +1197,7 @@ export default class Dispatch extends View {
         .border_1().border_color(t.border).hover((s) => s.bg(t.hover)).tooltip("全部 Topic")
         .text_size(S().small).text_color(t.foreground)
         .child(icon("inbox", 12, t.muted)).child(`Topic ${count}`).child(icon("chevron-down", 11, t.muted)))
-      .content(list);
+      .content(popoverContent);
   }
 
   openListed(topic, here, cx) {
@@ -1134,9 +1212,8 @@ export default class Dispatch extends View {
     this.jump = { key: `topic:${topicKey(topic)}`, steps: 1 }; cx.notify();
   }
 
-  deleteListed(topic, cx) {
-    if (topic.archived) { this.openPurge([topic]); return; }
-    this.command(cx, topic, "archive", [], () => this.openPurge([{ ...topic, archived: true }]));
+  deleteListed(topic) {
+    this.openPurge([topic], null, [], false, !topic.archived);
   }
 
   // The title bar's "⋯" menu: actions on the whole panel, one row each.
@@ -1149,6 +1226,7 @@ export default class Dispatch extends View {
           props: { role: "topicimport", repo: this.repo, hd: this.topicHD(null), on: null } });
       }],
       this.ctx?.on == null && ["models", "子 agent 模型", "bot", (cx) => this.openModels(cx)],
+      this.ctx?.on == null && ["cleanup", "清理数据…", "trash", () => this.openCleanup("backups")],
     ].filter(Boolean);
     const menu = v_flex().id("more-menu").w(180).p(4).gap(1).bg(t.background).border_1().border_color(t.border).rounded(8).shadow_lg();
     if (!entries.length) menu.child(div().px(8).py(8).text_size(S().small).text_color(t.muted).child("先打开一个仓库的空间"));
@@ -2410,11 +2488,11 @@ export default class Dispatch extends View {
     ], cancel);
   }
 
-  openPurge(topics, request = null, known = [], all = false) {
+  openPurge(topics, request = null, known = [], all = false, includeEnded = false) {
     const groups = new Map();
     for (const topic of topics) {
       const on = sourceOn(topic, this.ctx?.on), repo = topicRepo(topic);
-      if (!groups.has(on)) groups.set(on, { on, hd: this.topicHD(topic), repos: [], items: [] });
+      if (!groups.has(on)) groups.set(on, { on, hd: this.topicHD(topic), repos: [], items: [], includeEnded: Boolean(includeEnded) });
       const group = groups.get(on);
       if (!group.repos.includes(repo)) group.repos.push(repo);
       group.items.push({ ...this.topicProps(topic), on });
@@ -2424,12 +2502,228 @@ export default class Dispatch extends View {
       const repos = scope.repo.length ? scope.repo : scope.run.length ? scope.run.map((dir) => topicRepo(runScope({ dir })))
         : [this.repo, ...known.map((root) => topicRepo(runScope({ dir: `${root}/_` })))].filter(Boolean);
       const on = this.ctx?.on ?? null;
-      groups.set(on, { on, hd: this.topicHD(null), repos: [...new Set(repos)], items: null, topics: scope.topic, runs: scope.run });
+      groups.set(on, { on, hd: this.topicHD(null), repos: [...new Set(repos)], items: null, kinds: scope.kind, topics: scope.topic, runs: scope.run });
     }
     openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 660, height: 640,
       props: { role: "purge", groups: [...groups.values()], request, on: this.ctx?.on ?? null, hd: this.topicHD(null),
-        title: request ? `${agentLabel((terminals() ?? []).find((terminal) => terminal.address === request.terminal)?.program?.key) || "agent"} 申请删除全部已归档 Topic`
-          : all || topics.length !== 1 ? "删除全部已归档 Topic？" : `删除 ${topics[0].title}？` } });
+        title: request ? `${agentLabel((terminals() ?? []).find((terminal) => terminal.address === request.terminal)?.program?.key) || "agent"} 申请${requestAction(request.scope)}`
+          : all ? "删除全部已归档 Topic？" : topics.length !== 1 ? `批量删除 ${topics.length} 个 Topic？` : `删除 ${topics[0].title}？` } });
+  }
+
+  loadCleanupBackups(cx, p) {
+    if (this.cleanupBackupsLoading) return;
+    this.cleanupBackupsLoading = true; this.cleanupBackupsError = null; cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const res = await topicCmd(io(null), p.hd ?? null, ["clean", "plan", "--kind=backups", "--json"]);
+        if (!res.ok) throw new Error(commandError(res.out));
+        const parsed = parseJSON(res.out);
+        if (!parsed?.plan || !parsed?.kinds?.backups) throw new Error("读取备份清理清单失败。");
+        this.cleanupBackups = { plan: parsed.plan, items: parsed.kinds.backups.items ?? [] };
+      } catch (e) { this.cleanupBackupsError = String(e?.message ?? e); }
+      finally { this.cleanupBackupsLoading = false; cx.notify(); }
+    });
+  }
+
+  runCleanupBackups(cx, p, ids) {
+    if (this.cleanupBusy || !this.cleanupBackups?.plan || !ids.length) return;
+    this.cleanupBusy = true; this.failed = null; this.cleanupResult = null; cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const args = ["clean", "run", "--kind=backups", "--plan", this.cleanupBackups.plan, ...ids.flatMap((id) => ["--select", id])];
+        const res = await topicCmd(io(null), p.hd ?? null, args);
+        if (!res.ok) throw new Error(commandError(res.out));
+        const removed = Number(outputValue(res.out, "REMOVED")) || ids.length;
+        this.cleanupResult = `已清除 ${removed} 份备份。`;
+        this.cleanupConfirmBackups = false;
+        this.cleanupSelected.clear();
+        this.cleanupBackups = null;
+        this.loadCleanupBackups(cx, p);
+      } catch (e) { this.failed = String(e?.message ?? e); }
+      finally { this.cleanupBusy = false; cx.notify(); }
+    });
+  }
+
+  runBatchArchive(cx, p, topics) {
+    if (this.cleanupBusy || !topics.length) return;
+    this.cleanupBusy = true; this.failed = null; this.cleanupResult = null; cx.notify();
+    cx.spawn(async (cx) => {
+      const done = [], failures = [];
+      for (const topic of topics) {
+        const op = beginOp(topic.on ?? null, topic, "archive");
+        let ok = false;
+        try {
+          const res = await topicCmd(io(topic.on ?? null), topic.hd ?? p.hd, ["topic", "archive", "--repo", topic.repo, "--topic", topic.id]);
+          if (!res.ok) throw new Error(commandError(res.out));
+          ok = true;
+          topic.archived = true;
+          topic.canArchive = false;
+          this.cleanupSelected.delete(topic.key);
+          done.push(topic.title);
+        } catch (e) {
+          failures.push(`${topic.title}：${String(e?.message ?? e)}`);
+        } finally {
+          if (op) endOp(op, ok);
+        }
+      }
+      this.cleanupBusy = false;
+      if (done.length) this.cleanupResult = `已归档 ${done.length} 个 Topic。`;
+      if (failures.length) this.failed = failures.join("\n");
+      cx.notify();
+    });
+  }
+
+  renderCleanup(t, p, close) {
+    const z = S(), tab = this.cleanupTab, topics = p.topics ?? [];
+    const tabBtn = (id, label, count) => h_flex().id(`cleanup-tab-${id}`).h(28).px(10).gap(5).items_center().rounded(6)
+      .border_1().border_color(tab === id ? t.accent : t.border)
+      .bg(tab === id ? t.selected : t.background).cursor_pointer().hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => { this.cleanupTab = id; this.cleanupSelected.clear(); this.failed = null; this.cleanupResult = null; this.cleanupConfirmBackups = false; cx.notify(); })
+      .child(div().text_size(z.small).font_semibold().text_color(tab === id ? t.accent : t.foreground).child(label))
+      .when(count != null, (el) => el.child(pill(t, String(count), tab === id ? t.accent : t.muted)));
+
+    const backupItems = this.cleanupBackups?.items ?? [];
+    const migrateItems = backupItems.filter((item) => item.kind === "migrate");
+    const archivable = topics.filter((topic) => topic.canArchive);
+    const blockedArchive = topics.filter((topic) => !topic.archived && !topic.canArchive);
+    const deletable = topics.filter((topic) => topic.canDelete);
+    const blockedDelete = topics.filter((topic) => !topic.canDelete);
+
+    const tabs = h_flex().flex_none().gap(8)
+      .child(tabBtn("backups", "迁移备份", migrateItems.length))
+      .child(tabBtn("archive", "批量归档", archivable.length))
+      .child(tabBtn("delete", "批量删除", deletable.length));
+
+    const checkRow = (id, checked, enabled, title, subtitle, badge, onToggle) => h_flex().id(id).flex_none()
+      .px(10).py(7).gap(8).items_center().rounded(6).border_1()
+      .border_color(checked ? t.accent : t.border).bg(checked ? t.selected : t.background).opacity(enabled ? 1 : 0.55)
+      .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(onToggle))
+      .child(div().size(14).flex_none().rounded(3).border_1().border_color(checked ? t.accent : t.border)
+        .when(checked, (box) => box.bg(t.accent).child(icon("check", 12, t.background))))
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .child(div().truncate().tooltip(String(title)).text_size(z.small).font_semibold().text_color(enabled ? t.foreground : t.muted).child(title))
+        .when(Boolean(subtitle), (el) => el.child(div().truncate().tooltip(String(subtitle)).text_size(z.label).text_color(t.muted).child(subtitle))))
+      .when(Boolean(badge), (el) => el.child(pill(t, badge, enabled ? t.muted : t.ansi3)));
+
+    const body = v_flex().id("cleanup-body").flex_1().min_h(0).overflow_y_scrollbar().gap(8).pr(4);
+    let footerButtons = [dialogButton("cancel", "关闭", t, close, "secondary", !this.cleanupBusy)];
+
+    if (tab === "backups") {
+      body.child(note(t, "全局清理本机 ~/.cc-dispatch/backups/ 下的迁移恢复备份（不限单个 Topic）。迁移验证无误后可一键清除释放磁盘空间。", t.foreground));
+      if (this.cleanupBackupsLoading) body.child(note(t, "正在扫描本机备份…"));
+      else if (this.cleanupBackupsError) body.child(note(t, this.cleanupBackupsError, t.ansi1));
+      else if (!backupItems.length) body.child(note(t, "当前没有待清理的备份文件。"));
+      else {
+        body.child(h_flex().flex_none().gap(8).items_center()
+          .child(note(t, `共 ${migrateItems.length} 份迁移备份（全部备份 ${backupItems.length} 份）`, t.muted))
+          .child(div().flex_1())
+          .child(action("cleanup-select-migrate", "全选迁移备份", "check", t, (_e, cx) => {
+            for (const item of migrateItems) this.cleanupSelected.add(item.id);
+            cx.notify();
+          }))
+          .child(action("cleanup-clear-backups", "清空选择", "close", t, (_e, cx) => { this.cleanupSelected.clear(); cx.notify(); })));
+        body.children(backupItems.map((item) => checkRow(
+          `backup-${item.id}`, this.cleanupSelected.has(item.id), !this.cleanupBusy,
+          baseName(item.target), `${item.target} · ${item.why ?? ""}`, item.kind === "migrate" ? "迁移备份" : item.kind,
+          (_e, cx) => { if (this.cleanupSelected.has(item.id)) this.cleanupSelected.delete(item.id); else this.cleanupSelected.add(item.id); cx.notify(); },
+        )));
+      }
+      const pickedIds = [...this.cleanupSelected];
+      footerButtons.push(
+        dialogButton("cleanup-refresh", "重新扫描", t, (_e, cx) => this.loadCleanupBackups(cx, p), "secondary", !this.cleanupBusy && !this.cleanupBackupsLoading),
+      );
+      if (pickedIds.length) {
+        footerButtons.push(dialogButton("cleanup-run-selected", this.cleanupBusy ? "正在清除…" : `清除已选（${pickedIds.length}）`, t,
+          (_e, cx) => this.runCleanupBackups(cx, p, pickedIds), "danger", !this.cleanupBusy));
+      } else if (migrateItems.length) {
+        footerButtons.push(dialogButton("cleanup-run-all-migrate",
+          this.cleanupBusy ? "正在清除…" : this.cleanupConfirmBackups ? `再次点击确认清除 ${migrateItems.length} 份` : `一键清除全部迁移备份（${migrateItems.length}）`,
+          t, (_e, cx) => {
+            if (!this.cleanupConfirmBackups) { this.cleanupConfirmBackups = true; cx.notify(); return; }
+            this.runCleanupBackups(cx, p, migrateItems.map((i) => i.id));
+          }, "danger", !this.cleanupBusy));
+      }
+    } else if (tab === "archive") {
+      body.child(h_flex().flex_none().gap(8).items_center()
+        .child(note(t, `可归档 ${archivable.length} 个 · 进行中 ${blockedArchive.length} 个`, t.muted))
+        .child(div().flex_1())
+        .when(archivable.length > 0, (el) => el
+          .child(action("cleanup-select-archivable", "全选已结束", "check", t, (_e, cx) => {
+            for (const topic of archivable) this.cleanupSelected.add(topic.key);
+            cx.notify();
+          }))
+          .child(action("cleanup-clear-archive", "清空", "close", t, (_e, cx) => { this.cleanupSelected.clear(); cx.notify(); }))));
+      if (!archivable.length && !blockedArchive.length) body.child(note(t, "没有未归档的 Topic。"));
+      body.children(archivable.map((topic) => checkRow(
+        `archive-pick-${topic.key}`, this.cleanupSelected.has(topic.key), !this.cleanupBusy,
+        topic.title, `${baseName(topic.repo)} · ${topic.taskCount} 个 Task${topic.here ? " · 当前空间" : ""}`, "已结束",
+        (_e, cx) => { if (this.cleanupSelected.has(topic.key)) this.cleanupSelected.delete(topic.key); else this.cleanupSelected.add(topic.key); cx.notify(); },
+      )));
+      if (blockedArchive.length) {
+        body.child(note(t, "进行中或待处理（不可归档）").pt(4));
+        body.children(blockedArchive.map((topic) => checkRow(
+          `archive-blocked-${topic.key}`, false, false,
+          topic.title, topic.blockers.join("；"), "进行中", () => {},
+        )));
+      }
+      const selected = archivable.filter((topic) => this.cleanupSelected.has(topic.key));
+      footerButtons.push(dialogButton("go", this.cleanupBusy ? "正在归档…" : `批量归档（${selected.length}）`, t,
+        (_e, cx) => this.runBatchArchive(cx, p, selected), "primary", selected.length > 0 && !this.cleanupBusy));
+    } else {
+      const endedDeletable = deletable.filter((topic) => !topic.archived);
+      const archivedDeletable = deletable.filter((topic) => topic.archived);
+      body.child(h_flex().flex_none().gap(8).items_center().flex_wrap()
+        .child(note(t, `可直删 ${deletable.length} 个（未归档 ${endedDeletable.length} · 已归档 ${archivedDeletable.length}）`, t.muted))
+        .child(div().flex_1())
+        .when(endedDeletable.length > 0, (el) => el.child(action("cleanup-select-ended", "全选已结束", "check", t, (_e, cx) => {
+          for (const topic of endedDeletable) this.cleanupSelected.add(topic.key);
+          cx.notify();
+        })))
+        .when(archivedDeletable.length > 0, (el) => el.child(action("cleanup-select-archived", "全选已归档", "archive", t, (_e, cx) => {
+          for (const topic of archivedDeletable) this.cleanupSelected.add(topic.key);
+          cx.notify();
+        })))
+        .when(this.cleanupSelected.size > 0, (el) => el.child(action("cleanup-clear-delete", "清空", "close", t, (_e, cx) => {
+          this.cleanupSelected.clear(); cx.notify();
+        }))));
+      if (!deletable.length && !blockedDelete.length) body.child(note(t, "没有 Topic。"));
+      body.children(deletable.map((topic) => checkRow(
+        `delete-pick-${topic.key}`, this.cleanupSelected.has(topic.key), !this.cleanupBusy,
+        topic.title, `${baseName(topic.repo)} · ${topic.taskCount} 个 Task${topic.here ? " · 当前空间" : ""}`,
+        topic.archived ? "已归档" : "可直删",
+        (_e, cx) => { if (this.cleanupSelected.has(topic.key)) this.cleanupSelected.delete(topic.key); else this.cleanupSelected.add(topic.key); cx.notify(); },
+      )));
+      if (blockedDelete.length) {
+        body.child(note(t, "进行中，禁止删除（后端也会再次做三级校验）").pt(4));
+        body.children(blockedDelete.map((topic) => checkRow(
+          `delete-blocked-${topic.key}`, false, false,
+          topic.title, topic.blockers.join("；"), "禁止删除", () => {},
+        )));
+      }
+      const selected = deletable.filter((topic) => this.cleanupSelected.has(topic.key));
+      footerButtons.push(dialogButton("go", `预览并删除（${selected.length}）`, t, () => {
+        const includeEnded = selected.some((topic) => !topic.archived);
+        const groups = new Map();
+        for (const topic of selected) {
+          const on = topic.on ?? p.on ?? null, repo = topic.repo;
+          if (!groups.has(on)) groups.set(on, { on, hd: topic.hd ?? p.hd ?? null, repos: [], items: [], includeEnded });
+          const group = groups.get(on);
+          if (!group.repos.includes(repo)) group.repos.push(repo);
+          group.items.push(topic);
+        }
+        close();
+        openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 660, height: 640,
+          props: { role: "purge", groups: [...groups.values()], request: null, on: p.on ?? null, hd: p.hd ?? null,
+            title: selected.length === 1 ? `删除 ${selected[0].title}？` : `批量删除 ${selected.length} 个 Topic？` } });
+      }, "danger", selected.length > 0 && !this.cleanupBusy));
+    }
+
+    return dialogFrame(t, "cleanup", "清理数据", [
+      tabs,
+      body,
+      this.cleanupResult && note(t, this.cleanupResult, t.done),
+      this.failed && note(t, this.failed, t.ansi1),
+    ], footerButtons, close);
   }
 
   refreshPurge(cx, p) {
@@ -2448,7 +2742,7 @@ export default class Dispatch extends View {
         try {
           const res = await topicCmd(io(group.on), group.hd, ["clean", "plan", ...purgeArgs(group), "--json"]);
           if (!res.ok) return `读取删除预览失败：${outputValue(res.out, "FAILURE") ?? ""} ${commandError(res.out)}`.trim();
-          const plan = parsePurgePlan(res.out);
+          const plan = parsePurgePlan(res.out, group);
           if (!plan || plan.repos.some((repo) => !group.repos.includes(repo))) return "删除预览格式或来源不正确，请刷新后重试。";
           // Repeated Topic IDs across repositories must not expand the selected space's list.
           const extra = group.items && (plan.topics.some((topic) => !group.items.some((item) =>
@@ -2477,10 +2771,12 @@ export default class Dispatch extends View {
 
   purgeSummary() {
     const results = this.purgeEntries.map((entry) => entry.result).filter(Boolean);
-    const counts = Object.fromEntries(Object.keys(PURGE_COUNTS).map((key) => [key, results.reduce((n, r) => n + r.counts[key], 0)]));
+    const labels = { ...PURGE_COUNTS };
+    if (results.some((r) => r.counts.TIDIED != null)) labels.TIDIED = "整理子 agent";
+    const counts = Object.fromEntries(Object.keys(labels).map((key) => [key, results.reduce((n, r) => n + (r.counts[key] ?? 0), 0)]));
     const failures = results.flatMap((r) => r.failures), skipped = results.flatMap((r) => r.skipped ?? []);
     const total = Object.values(counts).reduce((n, value) => n + value, 0);
-    return { counts, failures, skipped, text: `成功 ${total} 项（${Object.entries(PURGE_COUNTS).map(([key, word]) => `${word} ${counts[key]}`).join("、")}）${skipped.length ? `；跳过 ${skipped.length} 项` : ""}；失败 ${failures.length} 项${failures.length ? `：${failures.join("；")}` : ""}` };
+    return { counts, failures, skipped, text: `成功 ${total} 项（${Object.entries(labels).map(([key, word]) => `${word} ${counts[key]}`).join("、")}）${skipped.length ? `；跳过 ${skipped.length} 项` : ""}；失败 ${failures.length} 项${failures.length ? `：${failures.join("；")}` : ""}` };
   }
 
   async closePurgeRequest(p, state, result = null) {
@@ -2528,7 +2824,7 @@ export default class Dispatch extends View {
             changed = true; this.purgeNotice = "内容有变化，请再确认";
             break;
           }
-          entry.result = purgeResult(res);
+          entry.result = purgeResult(res, entry.plan);
         }
         if (!changed) {
           this.purgeResult = this.purgeSummary();
@@ -2543,44 +2839,66 @@ export default class Dispatch extends View {
     });
   }
 
+  renderArchivedPreview(t, plan, index) {
+    const unmerged = plan.branches.filter((branch) => !branch.merged);
+    return v_flex().flex_none().gap(6)
+      .child(note(t, `将删除 ${plan.topics.length} 个 Topic、${plan.runs.length} 个运行、${plan.worktrees.length} 个 worktree`, t.foreground))
+      .children(plan.topics.map((topic) => note(t, `${topic.title || topic.id}（${topic.id} · ${topic.repo}）`, t.foreground)))
+      .children(plan.runs.map((run) => note(t, `运行：${purgeRunDir(run)}`)))
+      .children(plan.worktrees.map((path) => note(t, `worktree：${path}`)))
+      .children((plan.folders ?? []).map((path) => note(t, `运行的工作文件夹（整个删除）：${path}`)))
+      .children((plan.spaces ?? []).map((space) => note(t, `关闭空间：${space.name}（${space.tabs.length} 个标签页）`)))
+      .children((plan.tabs ?? []).map((tab) => note(t, `关闭标签页：${tab.where}`)))
+      .when((plan.kept_windows ?? []).length > 0, (el) => el
+        .child(note(t, `保留的空间和标签页（${plan.kept_windows.length} 个）`, t.foreground))
+        .children(plan.kept_windows.map((item) => note(t, `${item.where}：${item.reason}`, t.ansi3))))
+      .child(note(t, `分支 ${plan.branches.length} 个`, t.foreground))
+      .when(unmerged.length > 0, (el) => el.child(v_flex().id(`purge-unmerged-${index}`).flex_none().p(8).gap(5).rounded(6)
+        .border_1().border_color(t.ansi1).bg(tint(t.ansi1, "14"))
+        .child(note(t, `未合入主分支（${unmerged.length} 个）`, t.ansi1).font_semibold())
+        .children(unmerged.map((branch) => note(t, `${branch.branch} · ${branch.repo}`, t.ansi1)))))
+      .children(plan.branches.filter((branch) => branch.merged).map((branch) => note(t, `已合入：${branch.branch} · ${branch.repo}`)))
+      .child(note(t, `将删除 session：子 agent ${plan.sessions.delete.filter((s) => s.role === "helper").length} 个、主 agent ${plan.sessions.delete.filter((s) => s.role === "main").length} 个`, t.foreground))
+      .children(plan.sessions.delete.map((s) => note(t, `${s.role === "helper" ? "子" : "主"} agent · ${agentLabel(s.agent)} · ${s.id}`)))
+      .child(note(t, `保留的主 agent session（${plan.sessions.keep.length} 个）`, t.foreground))
+      .children(plan.sessions.keep.map((s) => note(t, `${agentLabel(s.agent)} · ${s.id}：${s.reason}`, t.ansi3)));
+  }
+
+  renderTidyRuns(t, runs) {
+    const count = runs.reduce((n, run) => n + run.tidy.length, 0);
+    const kept = runs.reduce((n, run) => n + run.keep.length, 0);
+    return v_flex().flex_none().gap(6)
+      .child(note(t, `将整理 ${count} 个子 agent，保留 ${kept} 个`, t.foreground))
+      .children(runs.filter((run) => run.tidy.length || run.keep.length).map((run) => v_flex().flex_none().gap(4)
+        .child(note(t, run.run, t.foreground))
+        .children(run.tidy.map((c) => note(t, `整理 ${c.call} · ${c.title || c.name}`
+          + [c.worktree, c.branch].filter(Boolean).map((value) => ` · ${value}`).join(""))))
+        .children(run.keep.map((c) => note(t, `保留 ${c.call} · ${c.title || c.name}（${c.text}）`, t.ansi3)))))
+      .when(runs.some((run) => run.unmerged.length), (el) => el.child(note(t, "确认后会请主 agent 验收未合并的改动。", t.ansi3)));
+  }
+
   renderPurge(t, p, close) {
+    const kinds = p.request?.scope.kind ?? ["archived"];
+    const archived = kinds.includes("archived"), tidy = kinds.includes("tidy");
+    const action = tidy ? (archived ? "清理" : "整理") : "删除";
     const cancel = (_e, cx) => this.cancelPurge(cx, p, close);
     const previews = this.purgeEntries.map((entry, index) => {
       const plan = entry.plan, group = entry.group;
       if (entry.result) return note(t, `${group.on ?? "本机"}：${entry.result.failures.length ? "部分删除失败" : "已删除"}`, entry.result.failures.length ? t.ansi1 : t.ansi2);
       if (!plan) return null;
-      const unmerged = plan.branches.filter((branch) => !branch.merged);
       return v_flex().id(`purge-preview-${index}`).flex_none().gap(6)
         .child(note(t, `${group.on ?? "本机"} · ${plan.repos.join("、")}`, t.foreground))
-        .child(note(t, `将删除 ${plan.topics.length} 个 Topic、${plan.runs.length} 个运行、${plan.worktrees.length} 个 worktree`, t.foreground))
-        .children(plan.topics.map((topic) => note(t, `${topic.title || topic.id}（${topic.id} · ${topic.repo}）`, t.foreground)))
-        .children(plan.runs.map((run) => note(t, `运行：${purgeRunDir(run)}`)))
-        .children(plan.worktrees.map((path) => note(t, `worktree：${path}`)))
-        .children((plan.folders ?? []).map((path) => note(t, `运行的工作文件夹（整个删除）：${path}`)))
-        .children((plan.spaces ?? []).map((space) => note(t, `关闭空间：${space.name}（${space.tabs.length} 个标签页）`)))
-        .children((plan.tabs ?? []).map((tab) => note(t, `关闭标签页：${tab.where}`)))
-        .when((plan.kept_windows ?? []).length > 0, (el) => el
-          .child(note(t, `保留的空间和标签页（${plan.kept_windows.length} 个）`, t.foreground))
-          .children(plan.kept_windows.map((item) => note(t, `${item.where}：${item.reason}`, t.ansi3))))
-        .child(note(t, `分支 ${plan.branches.length} 个`, t.foreground))
-        .when(unmerged.length > 0, (el) => el.child(v_flex().id(`purge-unmerged-${index}`).flex_none().p(8).gap(5).rounded(6)
-          .border_1().border_color(t.ansi1).bg(tint(t.ansi1, "14"))
-          .child(note(t, `未合入主分支（${unmerged.length} 个）`, t.ansi1).font_semibold())
-          .children(unmerged.map((branch) => note(t, `${branch.branch} · ${branch.repo}`, t.ansi1)))))
-        .children(plan.branches.filter((branch) => branch.merged).map((branch) => note(t, `已合入：${branch.branch} · ${branch.repo}`)))
-        .child(note(t, `将删除 session：子 agent ${plan.sessions.delete.filter((s) => s.role === "helper").length} 个、主 agent ${plan.sessions.delete.filter((s) => s.role === "main").length} 个`, t.foreground))
-        .children(plan.sessions.delete.map((s) => note(t, `${s.role === "helper" ? "子" : "主"} agent · ${agentLabel(s.agent)} · ${s.id}`)))
-        .child(note(t, `保留的主 agent session（${plan.sessions.keep.length} 个）`, t.foreground))
-        .children(plan.sessions.keep.map((s) => note(t, `${agentLabel(s.agent)} · ${s.id}：${s.reason}`, t.ansi3)))
+        .when(Boolean(plan.tidyRuns), (el) => el.child(this.renderTidyRuns(t, plan.tidyRuns)))
+        .when(archived, (el) => el.child(this.renderArchivedPreview(t, plan, index)))
         .when(plan.blocked.length > 0, (el) => el.child(v_flex().flex_none().gap(4)
-          .child(note(t, "无法删除", t.ansi1).font_semibold()).children(plan.blocked.map((reason) => note(t, reason, t.ansi1)))));
+          .child(note(t, `无法${action}`, t.ansi1).font_semibold()).children(plan.blocked.map((reason) => note(t, reason, t.ansi1)))));
     });
     const canRun = !this.sending && !this.purgeLoading && !this.failed && !this.purgeResult && this.purgeEntries.length > 0
       && this.purgeEntries.every((entry) => entry.result || (entry.plan && !entry.plan.blocked.length));
     return dialogFrame(t, "purge", p.title ?? `删除 ${p.topic?.title ?? p.run?.id ?? "已归档内容"}？`, [
       p.request && note(t, `申请理由：${p.request.why || "未填写理由"}`, t.foreground),
       this.purgeNotice && note(t, this.purgeNotice, t.ansi3).font_semibold(),
-      this.purgeLoading && note(t, "正在读取删除预览…"),
+      this.purgeLoading && note(t, `正在读取${action}预览…`),
       this.purgeResult
         ? v_flex().id("purge-result").flex_1().min_h(0).gap(6).overflow_y_scrollbar()
           .child(note(t, this.purgeResult.text.split("；")[0], t.foreground))
@@ -2589,12 +2907,13 @@ export default class Dispatch extends View {
           .child(note(t, `失败 ${this.purgeResult.failures.length} 项`, this.purgeResult.failures.length ? t.ansi1 : t.foreground))
           .children(this.purgeResult.failures.map((failure) => note(t, failure, t.ansi1)))
         : v_flex().id("purge-previews").flex_1().min_h(0).overflow_y_scrollbar().gap(14).children(previews.filter(Boolean)),
-      !this.purgeResult && note(t, "将删除运行记录、临时文件、缓存、快照、worktree、分支及列出的 session，删除后无法恢复。", t.ansi1),
+      !this.purgeResult && tidy && note(t, "整理会关闭子 agent 终端，删除专用 worktree、分支、快照引用和临时文件，保留回报和 session。"),
+      !this.purgeResult && archived && note(t, "将删除运行记录、临时文件、缓存、快照、worktree、分支及列出的 session，删除后无法恢复。", t.ansi1),
       this.failed && note(t, this.failed, t.ansi1),
     ], [
       dialogButton("cancel", this.purgeResult ? "关闭" : "取消", t, cancel, "secondary", !this.sending),
       !this.purgeResult && !this.sending && !this.purgeLoading && dialogButton("purge-refresh", "重新预览", t, (_e, cx) => this.refreshPurge(cx, p)),
-      !this.purgeResult && dialogButton("go", this.sending ? "正在删除…" : "确认删除", t, (_e, cx) => this.runPurge(cx, p), "danger", canRun),
+      !this.purgeResult && dialogButton("go", this.sending ? `正在${action}…` : `确认${action}`, t, (_e, cx) => this.runPurge(cx, p), "danger", canRun),
     ], cancel);
   }
 
@@ -4357,6 +4676,7 @@ export default class Dispatch extends View {
     };
     if (["dispatch", "task", "backlog", "newtopic"].includes(p.role)) return this.renderForm(t, p, close);
     if (p.role === "takeover") return this.renderTaskTakeover(t, p, close);
+    if (p.role === "cleanup") return this.renderCleanup(t, p, close);
     if (p.role === "task-finish") return this.renderTaskFinish(t, p, close);
     if (p.role === "owner-summon") return this.renderOwnerSummon(t, p, close);
     if (p.role === "owner-takeover") return this.renderOwnerTakeover(t, p, close);
