@@ -19,7 +19,7 @@ cfg = importlib.util.module_from_spec(spec)
 sys.modules["hd_config"] = cfg
 spec.loader.exec_module(cfg)
 
-NON_TASK_SKILLS = {"cc-herdr-dispatch-topic", "cc-herdr-dispatch-ops"}
+NON_TASK_SKILLS = {"cc-herdr-dispatch-topic", "cc-herdr-dispatch-ops", "cc-herdr-dispatch-gig"}
 SKILLS = sorted((ROOT / "skills").glob("cc-herdr-dispatch-*"))
 SHARED_TEXTS = sorted((ROOT / "shared").glob("*.md"))
 # shared texts used by these kinds' skills: the roles they dispatch must exist for each
@@ -275,9 +275,11 @@ class Skills(unittest.TestCase):
         bare = []
         for p in [*(t for s in SKILLS for t in texts(s)), *SHARED_TEXTS]:
             for m in re.finditer(r"\$HD run\b[^`]*?(?=\n\S|\n\n|```)", p.read_text(), re.S):
+                if p.is_relative_to(ROOT / "skills/cc-herdr-dispatch-gig") and "--agent" in m.group(0):
+                    continue
                 if "--role" not in m.group(0) and "<角色>" not in m.group(0):
                     bare.append(f"{p.relative_to(ROOT)}: {m.group(0)[:60]}")
-        self.assertEqual(bare, [], "every `$HD run` in a skill gives --role (the table picks agent, model, effort)")
+        self.assertEqual(bare, [], "every `$HD run` gives --role or, in the gig skill only, --agent")
 
     def test_no_model_or_effort_is_written_into_skill_texts(self):
         found = []

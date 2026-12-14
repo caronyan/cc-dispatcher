@@ -1,0 +1,19 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "summary", "evidence", "open_questions"],
+  "properties": {
+    "status": { "type": "string", "enum": ["done", "partial", "blocked"] },
+    "summary": { "type": "string", "description": "查到的结论或完成的改动，未完成时说明原因" },
+    "evidence": {
+      "type": "array",
+      "description": "支持结论的文件位置、改动及验证命令与结果",
+      "items": { "type": "string" }
+    },
+    "open_questions": {
+      "type": "array",
+      "description": "仍需解决的问题，没有时填 []",
+      "items": { "type": "string" }
+    }
+  }
+}

@@ -12,6 +12,7 @@
 |---|---|---|
 | `cc-herdr-dispatch-topic` | 面板唤起负责人 | 整理工作区通知、待决与待细化条目，建草稿、派发 Task 并记录决定 |
 | `cc-herdr-dispatch-ops` | 用户要求体检、迁移、清理或面板提示唤起 | 在当前终端检查安装与仓库数据，确认清单后迁移或清理；不建 Topic 或 Task |
+| `cc-herdr-dispatch-gig` | 在对话里临时委派一件事或点名使用 | 当前对话直接派一个子 agent 并审核结果，代码改动应用到你的工作区，不提交 |
 | `cc-herdr-dispatch-research` | 手动、面板请求，或上一步之后 | 立题、拆线程并行调研代码/资料/可行性，核实证据，只出调研结论 |
 | `cc-herdr-dispatch-design` | 手动、面板请求，或上一步之后 | 两个不同模型的方案员和 Claude 背对背出备选，对比推荐，你选定后写成可拆卡的方案 |
 | `cc-herdr-dispatch-review` | 手动、面板请求，或上一步之后 | 方案或代码的交叉审查 + 反例测试，分诊并补强 |
@@ -20,6 +21,8 @@
 | `cc-herdr-dispatch-test` | 手动、面板请求，或由上面几个调用 | 分片跑测试、分诊失败，可补测试 |
 | `cc-herdr-dispatch-report` | 手动、面板请求，或上一步之后 | 把 Topic 里的结论改写给特定读者，出本地 HTML 或飞书文档，分享前先问你 |
 | `cc-herdr-dispatch-retro` | 手动或面板请求 | 复盘已结束的运行和用户的纠正，每条建议标明写进 skill、项目规则还是记忆，经确认后做最小改动，记进 `retro-log.md` |
+
+gig 从对话发起，直接归属 Topic，不算 Task，面板「临时」分组只展示状态、结果和子 agent 调用。
 
 Task 完成后把结论、产物和 `--open` 中的下一步建议写回 Topic 摘要与信箱，由协调负责人或面板派到新的标签页；Task 主 agent 在本终端收尾。负责人用 cc-herdr-dispatch-topic 处理派发确认与决定记录。design 选定方案前（`pick`）和 dev 合并回主分支前（`merge`）是否先问，由派发表定，默认都问。
 

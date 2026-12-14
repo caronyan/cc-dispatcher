@@ -6,7 +6,9 @@ Topic 记录在 `$ROOT/.cc-dispatch/topics/<id>/`：
 
 | 文件或字段 | 内容 |
 |---|---|
-| `topic.json` | 负责人、Task 和请求。 |
+| `topic.json` | 负责人、Task、请求和临时工作。 |
+| `gigs` | 按 `g<n>` 记录对话发起的临时工作（非 Task），含标题、运行目录名、发起对话的主 agent 和终端、模式、起止时间及一句结果。面板「临时」分组只展示这些工作和子 agent 调用。 |
+| `next_gig` | 下一个 gig 的编号，从 1 开始，每次创建后加 1。 |
 | `backlog.json` | 待细化条目。 |
 | `summary.md` | 各 Task 的结论。 |
 | `decisions.md` | 只追加的决定记录。 |
