@@ -29,6 +29,13 @@ _spec.loader.exec_module(hd_format)
 # Run folder prefixes that name their own skill; any other run is a dev run.
 SKILL_KINDS = ("research", "design", "review", "fix", "test", "report", "retro")
 
+
+def run_skill(kind):
+    if kind == "gig":
+        return "cc-herdr-dispatch-gig"
+    return f"cc-herdr-dispatch-{kind if kind in SKILL_KINDS else 'dev'}"
+
+
 FORMAT = "cc-dispatch-handoff/1"
 DIFF_LINES = 400        # of the diff shown in handoff.md; changes.diff has all of it
 COMMANDS = 15
@@ -112,7 +119,7 @@ def batch_prompt(batch: Path, data: dict, hd: str) -> str:
     for entry in data["runs"]:
         run = repo / ".cc-dispatch" / entry["run"]
         kind = run.name.split("-", 1)[0]
-        skill = f"cc-herdr-dispatch-{kind if kind in SKILL_KINDS else 'dev'}"
+        skill = run_skill(kind)
         skills.append(f"{shlex.quote(str(run))} 加载 {skill}")
     if data["topics"]:
         skills.append("cc-herdr-dispatch-topic")
@@ -468,7 +475,7 @@ def dispatcher_package(run: Path, pkg: Path, why: str, frm: dict, calls: list, n
     `calls`: one dict per call (call name agent round mode state status report failure frozen task
     report_path open); `frm`: {terminal, agent, session, space}; `control`: the run's state before the handoff."""
     kind = run.name.split("-", 1)[0]
-    skill = f"cc-herdr-dispatch-{kind if kind in SKILL_KINDS else 'dev'}"
+    skill = run_skill(kind)
     root = run.parent.parent
     state_path = run / "state.json"
     state = state_path.read_text() if state_path.exists() else None

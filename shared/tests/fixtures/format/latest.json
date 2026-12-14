@@ -135,6 +135,18 @@
   "format.json": {
     "format": "number"
   },
+  "gig-x/control.json": {
+    "at": "number",
+    "owner": "string",
+    "state": "string"
+  },
+  "gig-x/state.json": {
+    "gig": "string",
+    "mode": "string",
+    "snapshot": "null",
+    "target": "string",
+    "topic": "string"
+  },
   "handoffs/batch/batch.json": {
     "at": "number",
     "cancelled_at": "null",
@@ -217,7 +229,9 @@
     "created_at": "number",
     "deleting": "null",
     "done_when": "null",
+    "gigs": {},
     "id": "string",
+    "next_gig": "number",
     "next_task": "number",
     "owner": {
       "agent": "null",
@@ -245,7 +259,20 @@
     "created_at": "number",
     "deleting": "null",
     "done_when": "null",
+    "gigs": {
+      "g1": {
+        "agent": "string",
+        "created_at": "number",
+        "finished_at": "null",
+        "mode": "string",
+        "run": "string",
+        "summary_line": "null",
+        "terminal": "string",
+        "title": "string"
+      }
+    },
     "id": "string",
+    "next_gig": "number",
     "next_task": "number",
     "owner": {
       "agent": "null",

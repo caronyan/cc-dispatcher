@@ -4,6 +4,8 @@
 usage:
   hd_dispatch.py probe
   hd_dispatch.py main-settings
+  hd_dispatch.py gig start --title TITLE [--topic ID] [--mode read|write] [--dir DIR]
+  hd_dispatch.py gig finish --run DIR --line TEXT
   hd_dispatch.py run      --run DIR --call ID --mode read|write|net --role ROLE
                           --dir DIR --prompt FILE --schema FILE [--title WORDS] [--card ID]
                           [--agent codex|claude|agy] [--model NAME] [--effort E] [--fallback AGENT|skip|ask]
@@ -332,8 +334,8 @@ def hc_json(*args, observation=False):
         return None
 
 
-def need_env():
-    for prog, tag in (("hc", "HC_NOT_FOUND"), ("codex", "CODEX_NOT_FOUND")):
+def need_env(agent="codex"):
+    for prog, tag in (("hc", "HC_NOT_FOUND"), (agent, f"{agent.upper()}_NOT_FOUND")):
         if subprocess.run(["sh", "-c", f"command -v {prog}"], capture_output=True).returncode:
             fail(tag)
     if not os.environ.get("HC_TERMINAL_ID"):
@@ -364,9 +366,30 @@ def unarchive(run: Path):
             write_json(run / "state.json", st)
 
 
+def check_run_binding(run, topic, data, state):
+    if data.get("deleting") is not None:
+        fail(f"topic is being deleted: {topic}", failure="TOPIC_DELETING", code=3)
+    if data.get("stopping_at") is not None:
+        fail(f"topic is being stopped: {topic}", failure="TOPIC_STOPPING", code=3)
+    if data.get("paused_at") is not None:
+        fail(f"topic is paused: {topic}", failure="TOPIC_PAUSED", code=3)
+    if run_kind(run) == "gig":
+        gig = bound_gig(run, topic, data, state)
+        if gig.get("finished_at") is not None or state.get("finished") is not None:
+            fail("gig already finished", failure="GIG_FINISHED", code=3)
+        return gig
+    task = data.get("tasks", {}).get(state.get("task")) or {}
+    if state.get("topic") != topic or task.get("run") != run.name:
+        fail("task belongs to another run", failure="TASK_TAKEN", code=3)
+    if task.get("abandoned_at") is not None:
+        fail(f"task was abandoned: {topic}/{state.get('task')}", failure="TASK_ABANDONED", code=3)
+    return task
+
+
 def activate_run(run: Path):
     """Check the authoritative Topic binding before reopening a run and its Task."""
-    role_guard(run_message_controller(run) or os.environ.get("HC_TERMINAL_ID") or "", "task", run=run)
+    if run_kind(run) != "gig":
+        role_guard(run_message_controller(run) or os.environ.get("HC_TERMINAL_ID") or "", "task", run=run)
     topic = run_topic(run)
     if not topic:
         unarchive(run)
@@ -375,23 +398,13 @@ def activate_run(run: Path):
     with topic_lock(repo, topic):
         data = load_topic(repo, topic)
         state = read_json(run / "state.json", {})
-        if data.get("deleting") is not None:
-            fail(f"topic is being deleted: {topic}", failure="TOPIC_DELETING", code=3)
-        if data.get("stopping_at") is not None:
-            fail(f"topic is being stopped: {topic}", failure="TOPIC_STOPPING", code=3)
-        if data.get("paused_at") is not None:
-            fail(f"topic is paused: {topic}", failure="TOPIC_PAUSED", code=3)
-        task = data.get("tasks", {}).get(state.get("task")) or {}
-        if state.get("topic") != topic or task.get("run") != run.name:
-            fail("task belongs to another run", failure="TASK_TAKEN", code=3)
-        if task.get("abandoned_at") is not None:
-            fail(f"task was abandoned: {topic}/{state.get('task')}", failure="TASK_ABANDONED", code=3)
+        item = check_run_binding(run, topic, data, state)
         if data.get("messages_pending"):
             close_topic_messages(repo, topic, data)
             data.pop("messages_pending", None)
         data["archived"] = None
-        task["finished_at"] = None
-        task["end_event"] = None
+        if run_kind(run) != "gig":
+            item.update(finished_at=None, end_event=None)
         unarchive(run)
         state.pop("finished", None)
         save_topic(repo, topic, data)
@@ -645,17 +658,7 @@ def refuse_unless_running(run: Path):
         with topic_lock(repo, topic):
             data = load_topic(repo, topic)
             state = read_json(run / "state.json", {})
-            if data.get("deleting") is not None:
-                fail(f"topic is being deleted: {topic}", failure="TOPIC_DELETING", code=3)
-            if data.get("stopping_at") is not None:
-                fail(f"topic is being stopped: {topic}", failure="TOPIC_STOPPING", code=3)
-            if data.get("paused_at") is not None:
-                fail(f"topic is paused: {topic}", failure="TOPIC_PAUSED", code=3)
-            task = data.get("tasks", {}).get(state.get("task")) or {}
-            if state.get("topic") != topic or task.get("run") != run.name:
-                fail("task belongs to another run", failure="TASK_TAKEN", code=3)
-            if task.get("abandoned_at") is not None:
-                fail(f"task was abandoned: {topic}/{state.get('task')}", failure="TASK_ABANDONED", code=3)
+            check_run_binding(run, topic, data, state)
     refuse_if_adopted(run)
     c = control(run)
     st = c["state"]
@@ -857,7 +860,7 @@ def helper_usage(meta: dict):
 
 def run_kind(run: Path) -> str:
     kind = run.name.split("-", 1)[0]
-    return kind if kind in (*TOPIC_KINDS, "probe") else "dev"
+    return kind if kind in (*TOPIC_KINDS, "probe", "gig") else "dev"
 
 
 def relabel(meta: dict, **labels):
@@ -874,7 +877,7 @@ def slug(text: str) -> str:
 def display_name(run: Path, call: str, title) -> str:
     """The name herdr's agent list shows: <skill>-<call>[-<title>], unique among live terminals."""
     kind = run_kind(run)
-    parts = (kind,) if slug(call) == kind else (kind, call)
+    parts = (kind,) if kind != "gig" and slug(call) == kind else (kind, call)
     base = slug("-".join(x for x in (*parts, title or "") if x))
     if len(base) > 32:  # drop whole words from the end, keeping at least <skill>-<call>
         head = slug("-".join(parts))[:32]
@@ -1341,6 +1344,10 @@ def run_topic_guard(run: Path, *, snapshot=False):
                 # A start bound the run while we waited. Release the run lock before taking its Topic.
                 topic = bound[0]
                 continue
+            if run_kind(run) == "gig":
+                state = read_json(run / "state.json", {})
+                if not bound or bound != (state.get("topic"), state.get("gig")):
+                    fail("gig belongs to another run", failure="TASK_TAKEN", code=3)
             yield
             return
 
@@ -1442,6 +1449,7 @@ def queue_rows() -> list:
                 outdated.add(repo)
             continue
         if (run.is_dir() and not (run / "archived").exists()
+                and not (run_kind(run) == "gig" and read_json(run / "state.json", {}).get("finished"))
                 and control(run)["state"] in ("running", "paused")
                 and now - (row.get("offered") or now) < OFFER_TTL):
             found.append(row)
@@ -1525,7 +1533,7 @@ def cmd_run(a):
     card = call_card(state, {"call": a.call, "card": a.card})
     remember_repo(repo_of_run(run))
     activate_run(run)
-    need_env()
+    need_env(a.agent if run_kind(run) == "gig" and a.agent else "codex")
     tag = run_tag(run)
     choice = pick(run, a)
     agent, model, effort, fallback = choice.agent, choice.model, choice.effort, choice.fallback
@@ -2080,11 +2088,16 @@ def cmd_diagnose(a):
 def cmd_cleanup(a):
     run = Path(a.run).resolve()
     refuse_if_adopted(run)
+    cleanup_calls(run, [a.call] if a.call is not None else calls(run))
+
+
+def cleanup_calls(run, names, *, finishing=False):
     failed = []
-    for c in ([a.call] if a.call is not None else calls(run)):
+    for c in names:
         meta = load(run, c)
-        if is_tidied(meta):
-            out(removed=c)
+        if is_tidied(meta) or (finishing and not meta.get("open", True)):
+            if not finishing:
+                out(removed=c)
             continue
         if meta.get("report_check") is None and Path(meta["report"]).is_file():
             # A report read without wait or collect is still the round's verdict; record it before the terminal goes.
@@ -2101,7 +2114,8 @@ def cmd_cleanup(a):
         meta.pop("lost", None)  # dealt with
         save(run, meta)
         event(meta, "cleanup")
-        out(removed=c)
+        if not finishing:
+            out(removed=c)
     if failed:
         sys.exit(3)
 
@@ -3010,7 +3024,8 @@ def new_batch(repo, via, why, frm, notes=None):
 
 def batch_run_entry(repo, run, package=None):
     bound = topic_binding_snapshot(repo, run)
-    return {"run": run.name, "task": bound[1] if bound else None, "topic": bound[0] if bound else None,
+    return {"run": run.name, "task": bound[1] if bound and run_kind(run) != "gig" else None,
+            "topic": bound[0] if bound else None,
             "package": str(package) if package else None}
 
 
@@ -3581,7 +3596,7 @@ def role_task_busy(run: Path) -> None:
 
 def role_guard(terminal: str, want: Literal["task", "owner"], *, run: Path | None = None,
                parent_ok: Path | None = None) -> None:
-    if not terminal:
+    if not terminal or (want == "task" and run is not None and run_kind(run) == "gig"):
         return
     repos = registered_repos()
     for candidate in (run, parent_ok):
@@ -3606,6 +3621,8 @@ def role_guard(terminal: str, want: Literal["task", "owner"], *, run: Path | Non
         snapshots[repo] = tasks
     for repo, tasks in snapshots.items():
         for active in sorted((repo / ".cc-dispatch").glob("*")):
+            if run_kind(active) == "gig":
+                continue
             if not active.is_dir() or not any((active / name).exists() for name in ("control.json", "state.json", "agents")):
                 continue
             if topic_task_done(tasks.get(active.name) or {}, active) or run_message_controller(active) != terminal:
@@ -3634,7 +3651,8 @@ def set_topic_owner(data, new_owner: dict, why: str) -> None:
 def new_topic_data(tid, title, owner, purpose=None, done_when=None):
     return {"id": tid, "title": title, "purpose": purpose, "done_when": done_when,
             "created_at": time.time(), "archived": None, "paused_at": None,
-            "paused_runs": [], "deleting": None, "owner": dict(owner or EMPTY_OWNER), "next_task": 1, "tasks": {}}
+            "paused_runs": [], "deleting": None, "owner": dict(owner or EMPTY_OWNER), "next_task": 1, "tasks": {},
+            "next_gig": 1, "gigs": {}}
 
 
 def new_topic_id():
@@ -4534,9 +4552,12 @@ def run_topic(run: Path):
     """The Topic `run` is bound to, or None. topic.json holds the binding; state.json keeps a copy that a main
     agent rewriting state.json can drop; a dropped copy is looked up in topic.json."""
     repo = repo_of_run(run)
-    if not canonical_topic_run(repo, run):
+    canonical = canonical_topic_run(repo, run)
+    if not canonical and run_kind(run) != "gig":
         return None
     state = read_json(run / "state.json", {})
+    if run_kind(run) == "gig" and (not canonical or not state.get("topic") or not state.get("gig")):
+        fail("gig has no topic binding", failure="NO_TOPIC", code=3)
     if state.get("topic"):
         return state["topic"]
     bound = topic_binding(repo, run)
@@ -4548,6 +4569,10 @@ def canonical_topic_run(repo, run):
     return run.resolve() == Path(repo).resolve() / ".cc-dispatch" / run.name
 
 
+def run_records(data, run):
+    return data.get("gigs" if run_kind(Path(run)) == "gig" else "tasks") or {}
+
+
 def topic_binding(repo, run):
     """Find the authoritative binding, including a start interrupted before writing state.json."""
     if not canonical_topic_run(repo, run):
@@ -4555,7 +4580,7 @@ def topic_binding(repo, run):
     for path in sorted((Path(repo) / ".cc-dispatch" / "topics").glob("*/topic.json")):
         with topic_lock(repo, path.parent.name):
             data = read_json(path, {})
-            for tid, task in data.get("tasks", {}).items():
+            for tid, task in run_records(data, run).items():
                 if task.get("run") == Path(run).name:
                     return path.parent.name, tid
     return None
@@ -4842,7 +4867,7 @@ def topic_binding_snapshot(repo, run):
         return None
     for path in sorted((Path(repo) / ".cc-dispatch" / "topics").glob("*/topic.json")):
         data = read_json(path, {})
-        for tid, task in data.get("tasks", {}).items():
+        for tid, task in run_records(data, run).items():
             if task.get("run") == Path(run).name:
                 return path.parent.name, tid
     return None
@@ -6455,10 +6480,15 @@ def cmd_topic_refined(a):
         out(approval=",".join(approvals))
 
 
+def topic_run_entries(data):
+    for group in ("tasks", "gigs"):
+        yield from (data.get(group) or {}).items()
+
+
 def topic_runs(repo, data):
     root = Path(repo) / ".cc-dispatch"
     return [root / name for name in dict.fromkeys(
-        task["run"] for task in data["tasks"].values() if task.get("run"))]
+        item["run"] for _, item in topic_run_entries(data) if item.get("run"))]
 
 
 def topic_task_done(task, run):
@@ -6494,7 +6524,7 @@ def cmd_topic_pause(a):
             if (not run.is_dir() or state not in ("running", "paused")
                     or (state == "paused" and run.name not in paused) or not any(
                     task.get("run") == run.name and not topic_task_done(task, run)
-                    for task in data["tasks"].values())):
+                    for _, task in topic_run_entries(data))):
                 continue
             # Recorded before pausing: a failure after cmd_pause must still leave the run for resume to find.
             if run.name not in paused:
@@ -6558,7 +6588,7 @@ def cmd_topic_stop(a):
         clear_topic_requests(data, backlog)
         runs = [run for run in topic_runs(repo, data) if run.is_dir() and any(
             task.get("run") == run.name and not topic_task_done(task, run)
-            for task in data["tasks"].values())]
+            for _, task in topic_run_entries(data))]
         data.update(paused_at=None, paused_runs=[], stopping_at=time.time(), stopping_pid=os.getpid())
         save_backlog(repo, a.topic, backlog)
         save_topic(repo, a.topic, data)
@@ -6585,11 +6615,12 @@ def cmd_topic_archive(a):
         data = load_topic(repo, a.topic)
         topic_writable({**data, "archived": None}, active=True)
         runs = topic_runs(repo, data)
-        reasons = [f"{tid} ({task['run']}): task unfinished" for tid, task in data["tasks"].items()
+        reasons = [f"{tid} ({task['run']}): {'gig' if tid in data.get('gigs', {}) else 'task'} unfinished"
+                   for tid, task in topic_run_entries(data)
                    if task.get("run") and not topic_task_done(
                        task, Path(repo) / ".cc-dispatch" / task["run"])]
         for run in runs:
-            if all(task.get("abandoned_at") is not None for task in data["tasks"].values()
+            if all(task.get("abandoned_at") is not None for _, task in topic_run_entries(data)
                    if task.get("run") == run.name):
                 continue
             answered = {answer["id"] for answer in open_answers(run)}
@@ -7521,9 +7552,9 @@ def run_summary(run: Path, terms: dict) -> dict:
     bound = topic_binding_snapshot(repo_of_run(run), run)
     if bound and not st.get("finished"):  # a main agent working alone has no helpers
         topic, tid = bound
-        task = (read_json(topic_dir(repo_of_run(run), topic) / "topic.json", {}).get("tasks") or {}).get(tid) or {}
+        task = run_records(read_json(topic_dir(repo_of_run(run), topic) / "topic.json", {}), run).get(tid) or {}
         if task.get("run") == run.name and not topic_task_done(task, run):
-            why.append("task open")
+            why.append("gig open" if run_kind(run) == "gig" else "task open")
     finished = bool(st.get("finished")) or not why
     times = [p.stat().st_mtime for p in [run / "state.json", run / "control.json", *run.glob("agents/*/events.jsonl")] if p.exists()]
     return {"run": str(run), "name": run.name, "skill": skill_of(run), "state": c["state"],
@@ -8097,8 +8128,8 @@ def build_tidy_plan(run, *, card=None):
     bound = topic_binding_snapshot(repo, run)
     if bound:
         topic, task = bound
-        title = ((read_json_strict(topic_dir(repo, topic) / "topic.json", {}).get("tasks") or {}).get(task)
-                 or {}).get("title") or title
+        records = run_records(read_json_strict(topic_dir(repo, topic) / "topic.json", {}), run)
+        title = (records.get(task) or {}).get("title") or title
     for call in unsaved:
         row = selected.pop(call)["row"]
         kept.append({key: row[key] for key in ("call", "name", "round", "title")}
@@ -8153,6 +8184,16 @@ def tidy_backup_reports(meta, temporary):
                 pending.replace(dst)
             finally:
                 pending.unlink(missing_ok=True)
+
+
+def mark_tidied(run, meta, kind, worktree, branch):
+    meta["tidied"] = {"at": int(time.time()), "kind": kind, "worktree": worktree, "branch": branch}
+    meta["open"] = False
+    meta.pop("lost", None)
+    meta["tidy_failed"] = None
+    meta.pop("tidy_pending", None)
+    save(run, meta)
+    event(meta, "tidied", **meta["tidied"])
 
 
 def tidy_call(run, row):
@@ -8224,16 +8265,9 @@ def tidy_call(run, row):
         current["tidied"] = None
         current["tidy_failed"] = failures
         current["tidy_pending"] = pending
+        save(run, current)
     else:
-        current["tidied"] = {"at": int(time.time()), "kind": item["kind"],
-                             "worktree": pending["worktree"], "branch": pending["branch"]}
-        current["open"] = False
-        current.pop("lost", None)
-        current["tidy_failed"] = None
-        current.pop("tidy_pending", None)
-    save(run, current)
-    if not failures:
-        event(current, "tidied", **current["tidied"])
+        mark_tidied(run, current, item["kind"], pending["worktree"], pending["branch"])
     return failures
 
 
@@ -8485,7 +8519,7 @@ def _build_purge_plan(a, native_env, native_paths):
         for path in sorted((repo / ".cc-dispatch" / "topics").glob("*/topic.json")):
             data = read_json_strict(path, {})
             tid = path.parent.name
-            for task in data.get("tasks", {}).values():
+            for _, task in topic_run_entries(data):
                 if task.get("run"):
                     bindings[(repo, task["run"])] = tid
             if tid in tids or not tids and not explicit_runs and data.get("archived") is not None:
@@ -8502,7 +8536,7 @@ def _build_purge_plan(a, native_env, native_paths):
                 for field in ("paused_at", "stopping_at"):
                     if data.get(field) is not None:
                         plan["blocked"].append(f"{tid}: {field}")
-                for task in data.get("tasks", {}).values():
+                for _, task in topic_run_entries(data):
                     name = task.get("run")
                     if not name:
                         continue
@@ -8964,7 +8998,7 @@ def execute_purge(a):
         for source, data in inv["topics"].items():
             repo, tid = Path(source[1]), source[2]
             related = {key for key in failed_sources if key[0] == "run" and key[1] == source[1]
-                       and any(task.get("run") == key[2] for task in data["tasks"].values())}
+                       and any(task.get("run") == key[2] for _, task in topic_run_entries(data))}
             if source in failed_sources or related:
                 continue
             with approval_decision_lock(repo, tid), topic_lock(repo, tid):
@@ -9241,7 +9275,7 @@ def clean_tidy_runs(scope, repos):
                 data = read_json_strict(topic_dir(repo, tid) / "topic.json", {})
                 if data:
                     found.add(tid)
-                for task in (data.get("tasks") or {}).values():
+                for _, task in topic_run_entries(data):
                     name = task.get("run")
                     if name and Path(name).name == name and name not in (".", ".."):
                         run = repo / ".cc-dispatch" / name
@@ -9956,9 +9990,9 @@ def cmd_probe(_):
         out(probe="failed", failure=classify(screen) if o["status"] == "error" else "other")
 
 
-def cmd_snapshot(a):
-    """Commit the working tree as it is, untracked files included, without touching the index; print SNAP."""
-    d = str(Path(a.dir).resolve())
+def snapshot(directory):
+    """Commit the working tree as it is, untracked files included, without touching the index."""
+    d = str(Path(directory).resolve())
     git_dir = subprocess.run(["git", "-C", d, "rev-parse", "--absolute-git-dir"], capture_output=True, text=True,
                              check=True).stdout.strip()
     env = {**os.environ, "GIT_INDEX_FILE": f"{git_dir}/cc-snap-{os.getpid()}.index"}
@@ -9970,11 +10004,168 @@ def cmd_snapshot(a):
         tree = git("write-tree")
         head = git("rev-parse", "HEAD")
         if tree == git("rev-parse", "HEAD^{tree}"):
-            out(snap=head)
-            return
-        out(snap=git("commit-tree", tree, "-p", head, "-m", "workspace snapshot"))
+            return head
+        return git("-c", "user.name=cc-dispatch", "-c", "user.email=cc-dispatch@localhost",
+                   "commit-tree", tree, "-p", head, "-m", "workspace snapshot")
     finally:
         Path(env["GIT_INDEX_FILE"]).unlink(missing_ok=True)
+
+
+def cmd_snapshot(a):
+    out(snap=snapshot(a.dir))
+
+
+def gig_topic(repo):
+    terminal = os.environ.get("HC_TERMINAL_ID")
+    matches = []
+    if terminal:
+        for path in sorted(STORE.topics(repo).glob("*/topic.json")):
+            data = read_json_strict(path, {})
+            if (data.get("owner") or {}).get("terminal") == terminal:
+                matches.append(path.parent.name)
+                continue
+            for task in data.get("tasks", {}).values():
+                if not task.get("run"):
+                    continue
+                run = repo / ".cc-dispatch" / task["run"]
+                if not topic_task_done(task, run) and run_message_controller(run) == terminal:
+                    matches.append(path.parent.name)
+                    break
+    if len(matches) != 1:
+        if matches:
+            out(candidates=",".join(matches))
+        fail("choose a topic with --topic", failure="NO_TOPIC", code=3)
+    return matches[0]
+
+
+def bound_gig(run, topic, data, state):
+    gig = data.get("gigs", {}).get(state.get("gig")) or {}
+    if state.get("topic") != topic or gig.get("run") != run.name:
+        fail("gig belongs to another run", failure="TASK_TAKEN", code=3)
+    return gig
+
+
+def gig_worktree(repo, run):
+    path = repo.parent / ".cc-dispatch-wt" / repo.name / run.name / "w"
+    if path.resolve() != path:
+        raise ValueError(f"invalid gig worktree: {path}")
+    return path
+
+
+def exclude_dispatch(repo):
+    result = purge_git(repo, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude")
+    result.check_returncode()
+    path = Path(result.stdout.strip())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as stream:
+        stream.seek(0)
+        previous = stream.read()
+        if b".cc-dispatch/" not in previous.splitlines():
+            stream.write((b"\n" if previous and not previous.endswith(b"\n") else b"") + b".cc-dispatch/\n")
+
+
+def gig_start(a):
+    repo = a.repo
+    me = dispatcher()
+    if not me.get("parent"):
+        fail("gig start needs HC_TERMINAL_ID", failure="NOT_IN_HERDR", code=3)
+    topic = a.topic or gig_topic(repo)
+    target = Path(a.dir).expanduser().resolve() if a.dir else repo
+    if not (topic_dir(repo, topic) / "topic.json").is_file():
+        fail(f"topic not found: {topic}", failure="TOPIC_NOT_FOUND", code=3)
+    with topic_lock(repo, topic):
+        data = load_topic(repo, topic)
+        topic_writable(data, active=True)
+        agent = next((name for name in AGENTS if shutil.which(name)), None)
+        if not agent:
+            fail("no helper agent installed", failure="NO_AGENT", code=3)
+        number = data.get("next_gig", 1)
+        gid = f"g{number}"
+        exclude_dispatch(repo)
+        snap = snapshot(target) if a.mode == "write" else None
+        while True:
+            run = repo / ".cc-dispatch" / f"gig-{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
+            try:
+                run.mkdir()
+                break
+            except FileExistsError:
+                continue
+        worktree = None
+        try:
+            if snap:
+                path = gig_worktree(repo, run)
+                purge_git(repo, "worktree", "add", "--detach", str(path), snap).check_returncode()
+                worktree = path
+            write_json(run / "state.json", {"topic": topic, "gig": gid, "mode": a.mode,
+                                            "snapshot": snap, "target": str(target)})
+            set_control(run, state="running", owner=me["parent"])
+            data.setdefault("gigs", {})[gid] = {
+                "title": a.title, "run": run.name, "agent": me["dispatcher_agent"],
+                "terminal": me["parent"], "mode": a.mode, "created_at": time.time(),
+                "finished_at": None, "summary_line": None,
+            }
+            data["next_gig"] = number + 1
+            save_topic(repo, topic, data)
+        except BaseException:
+            if worktree:
+                purge_git(repo, "worktree", "remove", "--force", str(worktree))
+                prune_empty_parents(worktree, repo)
+            shutil.rmtree(run)
+            raise
+    remember_repo(repo)
+    out(run=run, topic=topic, gig=gid, mode=a.mode, agent=agent,
+        worktree=worktree or "-", snap=snap or "-", failure="none")
+
+
+def gig_finish(a):
+    run = Path(a.run).resolve()
+    repo = repo_of_run(run)
+    if run_kind(run) != "gig" or not canonical_topic_run(repo, run) or not run.is_dir():
+        fail("not a gig run", failure="NO_RUN", code=3)
+    with run_topic_guard(run):
+        refuse_if_adopted(run)
+        state = read_json_strict(run / "state.json", {})
+        topic, gid = state["topic"], state["gig"]
+        data = load_topic(repo, topic)
+        gig = bound_gig(run, topic, data, state)
+        if gig.get("finished_at") is None:
+            names = calls(run)
+            cleanup_calls(run, names, finishing=True)
+            metas = [load(run, name) for name in names]
+            for meta in metas:
+                if not is_tidied(meta):
+                    tidy_backup_reports(meta, Path(meta["report"]).parent)
+            worktree = gig_worktree(repo, run) if gig["mode"] == "write" else None
+            if worktree:
+                if worktree.exists():
+                    purge_git(repo, "worktree", "remove", "--force", str(worktree)).check_returncode()
+                purge_git(repo, "worktree", "prune").check_returncode()
+                prune_empty_parents(worktree, repo)
+            for meta in metas:
+                if not is_tidied(meta):
+                    mark_tidied(run, meta, "run_finished", str(worktree) if worktree else None, None)
+            gig.update(finished_at=time.time(), summary_line=a.line)
+            if run.name in data.get("paused_runs", []):
+                data["paused_runs"].remove(run.name)
+            save_topic(repo, topic, data)
+        if control(run)["state"] == "paused":
+            set_control(run, state="running")
+        if state.get("finished") != gig["finished_at"]:
+            state["finished"] = gig["finished_at"]
+            write_json(run / "state.json", state)
+    out(gig=gid, finished=1, failure="none")
+
+
+def cmd_gig(a):
+    try:
+        if a.gig_cmd == "start":
+            gig_start(a)
+        else:
+            gig_finish(a)
+    except FileUnreadable:
+        raise
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        fail(clean_line(getattr(error, "stderr", None) or error), failure="GIG_FAILED", code=3)
 
 
 def cmd_owner_input(a):
@@ -10004,6 +10195,12 @@ def gate_repo(a):
         # A --run outside <repo>/.cc-dispatch is not a run; the command itself rejects it.
         targets = [repo_of_run(run) for run in (runs if isinstance(runs, list) else [runs])
                    if Path(run).expanduser().resolve().parent.name == ".cc-dispatch"]
+    elif a.cmd == "gig":
+        a.repo = purge_current_repo(Path(a.dir).expanduser() if a.dir else None)
+        # A missing Topic must not initialize an empty repository.
+        if not hd_format.is_current(a.repo):
+            hd_format.require_current(a.repo)
+        return
     elif repos:
         targets = [purge_current_repo(Path(repo).expanduser()) for repo in (repos if isinstance(repos, list) else [repos])]
     elif batch:
@@ -10041,6 +10238,16 @@ def main():
     tb.add_argument("--save", help="the whole edited table, as JSON")
     tb.add_argument("--base", help="the version the edit started from (the read's version)")
     sub.add_parser("snapshot").add_argument("--dir", default=".")
+    gig = sub.add_parser("gig").add_subparsers(dest="gig_cmd", required=True)
+    start = gig.add_parser("start")
+    start.add_argument("--title", required=True)
+    start.add_argument("--topic")
+    start.add_argument("--mode", choices=("read", "write"), default="read")
+    start.add_argument("--dir")
+    finish = gig.add_parser("finish")
+    finish.add_argument("--run", required=True)
+    finish.add_argument("--line", required=True)
+    handlers["gig"] = cmd_gig
     oi = sub.add_parser("owner-input")
     oi.add_argument("--terminal", required=True)
     oi.add_argument("--agent", required=True)

@@ -373,7 +373,8 @@ def current_format_snapshot():
         notes = world.root / "handoff-notes.md"
         notes.write_text("快照中的交接进度与后续工作。\n")
         batch = command("handoff", "--all", "--repo", repo, "--notes", notes, "--why", "manual")['BATCH']
-        identifiers = {first: "topic", peer: "peer", Path(batch).name: "batch"}
+        gig = command("gig", "start", "--dir", repo, "--topic", first, "--title", "临时核对")["RUN"]
+        identifiers = {first: "topic", peer: "peer", Path(batch).name: "batch", Path(gig).name: "gig-x"}
         snapshot = {}
         root = repo / ".cc-dispatch"
         for path in sorted(root.rglob("*.json")):

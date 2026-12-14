@@ -78,7 +78,8 @@ class Topics(unittest.TestCase):
         self.assertRegex(topic, r"^\d{8}-[0-9a-f]{4}$")
         data = self.data(topic)
         self.assertEqual(set(data), {"id", "title", "purpose", "done_when", "created_at", "archived", "paused_at", "paused_runs",
-                                     "deleting", "owner", "next_task", "tasks"})
+                                     "deleting", "owner", "next_task", "tasks", "next_gig", "gigs"})
+        self.assertEqual((data["next_gig"], data["gigs"]), (1, {}))
         self.assertEqual(data["owner"], dict.fromkeys(("terminal", "agent", "session", "space", "cwd")))
         self.assertEqual((data["id"], data["title"], data["next_task"], data["tasks"]),
                          (topic, "中文标题", 1, {}))
