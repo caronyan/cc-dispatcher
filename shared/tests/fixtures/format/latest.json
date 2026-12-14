@@ -6,12 +6,20 @@
     "agent_dir": "string",
     "agent_session": "null",
     "call": "string",
+    "card": "null",
     "claude_cwd": "string",
+    "claude_sessions": {
+      "array": []
+    },
     "dir": "string",
     "dispatcher_agent": "string",
     "effort": "string",
+    "failure": "null",
     "fallback": "string",
     "hd": "string",
+    "mains": {
+      "array": []
+    },
     "mode": "string",
     "model": "string",
     "name": "string",
@@ -25,6 +33,8 @@
     "space": "string",
     "started_at": "number",
     "task": "string",
+    "tidied": "null",
+    "tidy_failed": "null",
     "title": "null",
     "topic": "string",
     "workdir": "string"

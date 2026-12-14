@@ -372,6 +372,34 @@ class Quota(unittest.TestCase):
         self.assertNotIn("CC_HANDOFF", r.stdout)  # not this run's main agent
 
 
+class CallShape(unittest.TestCase):
+    """A call's meta.json holds every field the data migrations guarantee, so the panel needs no fallbacks."""
+
+    def required(self):
+        sys.path.insert(0, str(HD.parent))
+        try:
+            import importlib
+            return set(importlib.import_module("migrations.m0003_legacy_reads").META_DEFAULTS)
+        finally:
+            sys.path.remove(str(HD.parent))
+
+    def test_a_dispatched_call_has_every_field(self):
+        w = Env()
+        w.dispatch()
+        missing = self.required() - set(w.meta())
+        self.assertFalse(missing, f"hd_dispatch.py CALL_META 缺少这些字段，新调用写出后面板会读到空值：{sorted(missing)}")
+
+    def test_a_handed_over_call_keeps_every_field(self):
+        w = Env()
+        m = w.dispatch()
+        w.patch(m["name"], status="error", turn=1,
+                screen="\u25a0 Codex ran out of room in the model's context window.\n")
+        w.hd("collect", "--run", str(w.run_dir))
+        Path(m["report"]).write_text('{"status": "partial"}')
+        w.hd("handover", "--run", str(w.run_dir), "--call", "a", "--why", "context_limit", "--note", "x")
+        self.assertFalse(self.required() - set(w.meta()))
+
+
 class Handover(unittest.TestCase):
     def test_codex_to_a_fresh_codex_keeps_call_report_and_worktree(self):
         w = Env()

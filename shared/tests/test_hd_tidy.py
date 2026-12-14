@@ -447,7 +447,7 @@ class TidyCommands(unittest.TestCase):
         self.execute(run, plan)
         self.assertTrue(rollout.exists())
         self.assertTrue(old.exists())
-        self.assertNotIn("tidy_failed", self.meta(run))
+        self.assertIsNone(self.meta(run).get("tidy_failed"))
         self.assertNotIn("sessions", self.meta(run)["tidied"])
 
     def test_partial_temp_failure_retries_without_touching_native_sessions(self):
@@ -470,7 +470,7 @@ class TidyCommands(unittest.TestCase):
             output = self.execute(run, code=3)
         self.assertIn("TIDY_PARTIAL=1", output)
         self.assertIn("FAILED=T1\ttemp:", output)
-        self.assertNotIn("tidied", self.meta(run, "T1"))
+        self.assertIsNone(self.meta(run, "T1").get("tidied"))
         self.assertTrue(self.meta(run, "T1")["tidy_failed"])
         self.assertNotIn("sessions", self.meta(run, "T1")["tidy_pending"])
         self.assertNotIn("sessions_done", self.meta(run, "T1")["tidy_pending"])
@@ -489,7 +489,7 @@ class TidyCommands(unittest.TestCase):
         self.assertFalse(temporary.exists())
         self.assertEqual(self.meta(run, "T1")["tidied"]["worktree"], str(wt))
         self.assertEqual(self.meta(run, "T1")["tidied"]["branch"], "cc/x/T1")
-        self.assertNotIn("tidy_failed", self.meta(run, "T1"))
+        self.assertIsNone(self.meta(run, "T1").get("tidy_failed"))
         self.assertNotIn("tidy_pending", self.meta(run, "T1"))
 
     def test_report_copy_failure_keeps_temporary_reports_and_can_retry(self):
@@ -509,7 +509,7 @@ class TidyCommands(unittest.TestCase):
             self.assertIn("FAILED=a\treport:", self.execute(run, plan, code=3))
         self.assertTrue(temporary.exists())
         self.assertFalse((Path(meta["agent_dir"]) / "report-r0.json").exists())
-        self.assertNotIn("tidied", self.meta(run))
+        self.assertIsNone(self.meta(run).get("tidied"))
         self.execute(run)
         self.assertFalse(temporary.exists())
         self.assertEqual(json.loads((Path(meta["agent_dir"]) / "report-r0.json").read_text()), {"old": True})
@@ -525,7 +525,7 @@ class TidyCommands(unittest.TestCase):
         self.assertTrue(native.exists())
         self.assertTrue(Path(meta["report"]).exists())
         self.assertTrue(self.meta(run)["open"])
-        self.assertNotIn("tidied", self.meta(run))
+        self.assertIsNone(self.meta(run).get("tidied"))
         self.execute(run)
         self.assertTrue(native.exists())
 

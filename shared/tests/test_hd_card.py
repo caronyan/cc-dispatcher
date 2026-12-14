@@ -54,7 +54,7 @@ class CardCommands(unittest.TestCase):
                 meta = self.meta(run, call)
                 self.w.patch(meta["name"], status="done")  # finished helpers leave room under the parallel limit
                 if card is None:
-                    self.assertNotIn("card", meta)
+                    self.assertIsNone(meta.get("card"))
                 else:
                     self.assertEqual(meta["card"], card)
                 line = next(line for line in self.invoke("status", "--run", run).splitlines()
@@ -121,8 +121,8 @@ class CardCommands(unittest.TestCase):
         self.assertFalse(self.git("branch", "--list", "cc/x/T2").strip())
         self.assertFalse(self.git("for-each-ref", "--format=%(refname)", f"refs/cc-dispatch/{run.name}/").strip())
         self.assertTrue(native.exists())
-        self.assertNotIn("tidied", self.meta(run, "T2-check-r2"))
-        self.assertNotIn("tidied", self.meta(run, "T12"))
+        self.assertIsNone(self.meta(run, "T2-check-r2").get("tidied"))
+        self.assertIsNone(self.meta(run, "T12").get("tidied"))
         snapshot = self.tree()
         output = self.merged(run, terminal="t1")
         self.assertIn("TIDIED_CALLS=none", output)
@@ -150,7 +150,7 @@ class CardCommands(unittest.TestCase):
         self.assertIn("TIDIED_CALLS=T2", self.merged(run))
         self.assertTrue(wt.exists())
         self.assertTrue(self.git("branch", "--list", "cc/x/shared").strip())
-        self.assertNotIn("tidied", self.meta(run, "T3"))
+        self.assertIsNone(self.meta(run, "T3").get("tidied"))
 
     def test_only_user_or_current_controller_can_merge_and_unknown_cards_are_rejected(self):
         run = self.run_folder(archived=False, tasks={"T2": {"status": "accepting"}})
@@ -204,7 +204,7 @@ class CardCommands(unittest.TestCase):
         self.assertEqual(json.loads((run / "state.json").read_text())["tasks"]["T2"]["status"], "merged")
         self.assertTrue(self.meta(run, "T2")["tidy_failed"])
         self.assertIn("TIDIED_CALLS=T2\n", self.merged(run))
-        self.assertNotIn("tidy_failed", self.meta(run, "T2"))
+        self.assertIsNone(self.meta(run, "T2").get("tidy_failed"))
         self.assertIn("TIDIED_CALLS=none", self.merged(run))
 
 

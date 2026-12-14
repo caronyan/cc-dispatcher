@@ -189,6 +189,7 @@ RUN_CONTROL=paused (at its timeout) or RUN_CONTROL=stopped STOP_REPORT=<path>.
 """
 import argparse
 import contextlib
+import copy
 import functools
 import contextvars
 import fcntl
@@ -986,6 +987,18 @@ def own_agent() -> str | None:
     return found[0] if len(found) == 1 else None
 
 
+# Every field a call's meta.json has from the start; the panel reads them without fallbacks. A new field
+# goes here and into a migration that adds it to existing calls (test_hd_dispatch checks run writes them all).
+CALL_META: dict = {
+    "card": None, "mode": "", "effort": "", "round": 1, "address": None, "parent": None,
+    "session": None, "space": None, "claude_cwd": None, "dispatcher_agent": None, "mains": [],
+    "title": "", "dir": "", "workdir": "", "report": "", "schema": "", "started_at": 0,
+    "hd": None, "agent": "codex", "claude_sessions": [], "tidied": None, "acked": None,
+    "role": None, "model": None, "fallback": None, "open": False, "failure": None,
+    "tidy_failed": None,
+}
+
+
 def dispatcher():
     """The main agent that dispatches: its terminal, its herdr space, its program and its own session id
     (Claude Code's session, whose transcript the panel reads for background tasks; Codex's thread; …)."""
@@ -1542,6 +1555,7 @@ def cmd_run(a):
         report_dir.mkdir(parents=True, exist_ok=True)
         name = display_name(run, a.call, a.title)
         meta = {
+            **copy.deepcopy(CALL_META),
             "call": a.call, "name": name, "mode": a.mode, "effort": effort, "role": a.role,
             "dir": str(Path(a.dir).resolve()), "workdir": str(report_dir if a.mode == "read" else Path(a.dir).resolve()),
             "report": str(report_dir / "report.json"), "schema": str(Path(a.schema).resolve()),
@@ -8204,7 +8218,7 @@ def tidy_call(run, row):
     if current.get("report_check") is None and meta.get("report_check") is not None:
         current["report_check"] = meta["report_check"]
     if failures:
-        current.pop("tidied", None)
+        current["tidied"] = None
         current["tidy_failed"] = failures
         current["tidy_pending"] = pending
     else:
@@ -8212,7 +8226,7 @@ def tidy_call(run, row):
                              "worktree": pending["worktree"], "branch": pending["branch"]}
         current["open"] = False
         current.pop("lost", None)
-        current.pop("tidy_failed", None)
+        current["tidy_failed"] = None
         current.pop("tidy_pending", None)
     save(run, current)
     if not failures:
