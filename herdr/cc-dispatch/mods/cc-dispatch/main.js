@@ -2720,7 +2720,7 @@ export default class Dispatch extends View {
         }
         close();
         openOverlay({ mod: "cc-dispatch", kind: "dialog", width: 660, height: 640,
-          props: { role: "purge", groups: [...groups.values()], request: null, on: p.on ?? null, hd: p.hd ?? null,
+          props: { role: "purge", groups: [...groups.values()], request: null, on: p.on ?? null, hd: p.hd ?? null, background: true,
             title: selected.length === 1 ? `删除 ${selected[0].title}？` : `批量删除 ${selected.length} 个 Topic？` } });
       }, "danger", selected.length > 0 && !this.cleanupBusy));
     }
@@ -2809,7 +2809,7 @@ export default class Dispatch extends View {
     });
   }
 
-  runPurge(cx, p) {
+  runPurge(cx, p, { background = false, close = null } = {}) {
     const entries = this.purgeEntries.filter((entry) => !entry.result);
     if (this.sending || this.purgeLoading || this.failed || this.purgeResult || !entries.length
       || entries.some((entry) => !entry.plan || entry.plan.blocked.length)) return;
@@ -2819,6 +2819,40 @@ export default class Dispatch extends View {
       this.failed = "这些内容正在处理，请等待面板刷新后重新预览。"; cx.notify(); return;
     }
     const locks = [...sources.values()].map(({ on, topic, entry }) => ({ key: beginOp(on, topic, "delete"), entry }));
+    if (background && !p.request) {
+      const topicCount = entries.reduce((n, entry) => n + (entry.plan?.topics?.length ?? 0), 0);
+      notify({ title: "已转入后台删除", level: "info", body: `正在后台删除 ${topicCount || entries.length} 项内容，完成后会通知你。` });
+      this.purgeClosed = true;
+      close?.();
+      cx.spawn(async () => {
+        let changed = false;
+        try {
+          for (const entry of entries) {
+            const group = entry.group;
+            const res = await topicCmd(io(group.on), group.hd, ["clean", "run", "--plan", entry.plan.plan, ...purgeArgs(group)])
+              .catch((e) => ({ ok: false, out: String(e?.message ?? e) }));
+            if (outputValue(res.out, "FAILURE") === "PLAN_CHANGED") {
+              changed = true;
+              break;
+            }
+            entry.result = purgeResult(res, entry.plan);
+          }
+          if (changed) {
+            notify({ title: "后台删除已中止", level: "warning", body: "待删内容在执行前发生了变化，请重新打开预览并确认。" });
+          } else {
+            const summary = this.purgeSummary();
+            notify({
+              title: summary.failures.length ? "后台删除部分失败" : "后台删除完成",
+              level: summary.failures.length ? "warning" : "success",
+              body: summary.text,
+            });
+          }
+        } finally {
+          for (const { key, entry } of locks) endOp(key, entry.result != null && !entry.result.failures.length);
+        }
+      }, { owner: null });
+      return;
+    }
     this.sending = true; this.failed = null; this.purgeNotice = null; cx.notify();
     cx.spawn(async (cx) => {
       let changed = false;
@@ -2920,7 +2954,10 @@ export default class Dispatch extends View {
     ], [
       dialogButton("cancel", this.purgeResult ? "关闭" : "取消", t, cancel, "secondary", !this.sending),
       !this.purgeResult && !this.sending && !this.purgeLoading && dialogButton("purge-refresh", "重新预览", t, (_e, cx) => this.refreshPurge(cx, p)),
-      !this.purgeResult && dialogButton("go", this.sending ? `正在${action}…` : `确认${action}`, t, (_e, cx) => this.runPurge(cx, p), "danger", canRun),
+      !this.purgeResult && !p.request && !p.background && dialogButton("go-bg", `后台${action}`, t,
+        (_e, cx) => this.runPurge(cx, p, { background: true, close }), "secondary", canRun),
+      !this.purgeResult && dialogButton("go", this.sending ? `正在${action}…` : p.background ? `后台${action}` : `确认${action}`, t,
+        (_e, cx) => this.runPurge(cx, p, { background: Boolean(p.background), close }), "danger", canRun),
     ], cancel);
   }
 

@@ -295,22 +295,22 @@ export function findTopic(topics, id, repo = null) {
   return found;
 }
 
-export function validCleanScope(scope) {
+export function validCleanScope(scope, allowIncludeEnded = false) {
   const strings = (items) => Array.isArray(items) && items.every((item) => typeof item === "string" && item.length > 0);
   return objectJSON(scope) && strings(scope.kind) && scope.kind.length > 0 && new Set(scope.kind).size === scope.kind.length
     && scope.kind.every((kind) => ["archived", "tidy", "orphans", "backups"].includes(kind))
     && strings(scope.repo) && scope.repo.every((repo) => repo.startsWith("/"))
     && strings(scope.run) && scope.run.every((dir) => dir.startsWith("/")) && strings(scope.topic)
-    && (scope.include_ended === undefined || scope.include_ended === false);
+    && (scope.include_ended === undefined || scope.include_ended === false || (allowIncludeEnded && scope.include_ended === true));
 }
 
 const sameSelection = (actual, expected) => actual.length === expected.length && expected.every((item) => actual.includes(item));
 
 /** All requested kinds share one plan ID. Never confirm a partial or wider preview. */
-function parseCleanPlan(text, kinds) {
+function parseCleanPlan(text, kinds, allowIncludeEnded = false) {
   const data = parseJSON(text), scope = data?.scope;
   if (!objectJSON(data) || typeof data.plan !== "string" || !/^[0-9a-f]{16}$/.test(data.plan)
-    || !validCleanScope(scope) || !sameSelection(scope.kind, kinds)
+    || !validCleanScope(scope, allowIncludeEnded) || !sameSelection(scope.kind, kinds)
     || !objectJSON(data.kinds) || !sameSelection(Object.keys(data.kinds), kinds)) return null;
   const blocked = new Set();
   for (const kind of kinds) {
@@ -325,9 +325,11 @@ function parseCleanPlan(text, kinds) {
 
 export function parsePurgePlan(text, group = {}) {
   const kinds = group.kinds ?? ["archived"];
-  const data = parseCleanPlan(text, kinds);
+  const allowIncludeEnded = Boolean(group.includeEnded);
+  const data = parseCleanPlan(text, kinds, allowIncludeEnded);
   if (!data || kinds.some((kind) => !["archived", "tidy"].includes(kind))) return null;
   const { scope, plan, blocked } = data;
+  if (Boolean(scope.include_ended) !== allowIncludeEnded) return null;
   if (group.kinds && (!sameSelection(scope.repo, group.repos) || !sameSelection(scope.run, group.runs)
     || !sameSelection(scope.topic, group.topics))) return null;
   const p = data.kinds.archived;

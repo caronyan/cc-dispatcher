@@ -60,7 +60,7 @@ const source = readFileSync(new URL("../cc-dispatch/mods/cc-dispatch/main.js", i
 
 function harness(initial = snapshot()) {
   let props = { role: "panel" }, data = initial, req = null, respond = null, reads = 0;
-  const calls = [], overlays = [], closed = [], pending = new Set();
+  const calls = [], overlays = [], closed = [], notifications = [], pending = new Set();
   const colors = { ansi1: "#ff0000", ansi2: "green", ansi3: "yellow", foreground: "white", muted: "grey" };
   const defaultReply = ({ args }) => {
     if (args[2] === "plan") {
@@ -85,6 +85,7 @@ function harness(initial = snapshot()) {
     findRepo: async (_files, folder) => folder, knownRoots: async () => ["/one/.cc-dispatch", "/two/.cc-dispatch"],
     loadRuns: async () => data, knownAgents: async () => [],
     openOverlay: (p) => overlays.push(plain(p)), closeOverlay: (id) => closed.push(id),
+    notify: (n) => notifications.push(n),
     exec: async (program, argv, options) => {
       const entry = { program, args: Array.from(argv).slice(3), on: options.on, script: argv[1] };
       if (entry.script.includes("clean-request.json")) {
@@ -117,7 +118,7 @@ function harness(initial = snapshot()) {
     return view;
   };
   return {
-    context, cx, calls, overlays, closed, panel, dialog: init,
+    context, cx, calls, overlays, closed, notifications, panel, dialog: init,
     render(view, p) { props = p; return view.renderDialog(); },
     respond(fn) { respond = fn; }, request(value) { req = value; }, setData(value) { data = value; },
     reads: () => reads,
@@ -578,4 +579,32 @@ test("invalid previews, source errors and scopes expanded by repeated IDs never 
   const bad = h.dialog({ role: "purge", topic: { id: "A" }, repo: null });
   assert.match(bad.failed, /来源仓库/);
   assert.equal(argsOf(h, "run").length, 0);
+});
+
+test("include_ended plans are accepted only for includeEnded purge groups and background purge closes immediately with notifications", async () => {
+  const endedScope = { kind: ["archived"], repo: ["/one"], run: [], topic: ["A"], include_ended: true };
+  const endedJson = JSON.stringify({ plan: "0123456789abcdef", scope: endedScope, kinds: { archived: plan() } });
+  assert.equal(model.parsePurgePlan(endedJson), null);
+  assert.ok(model.parsePurgePlan(endedJson, { includeEnded: true }));
+  assert.equal(model.validCleanScope(endedScope), false);
+
+  const h = harness();
+  h.respond(({ args }) => {
+    if (args[2] === "plan") return { code: 0, stdout: endedJson };
+    if (args[2] === "run") return { code: 0, stdout: "DELETED_TOPICS=1\nDELETED_RUNS=1\nWORKTREES=0\nBRANCHES=0\nSESSIONS=0\nSPACES=0\nTABS=0" };
+    return null;
+  });
+  const p = {
+    role: "purge", background: true, on: null, hd: null, title: "批量删除",
+    groups: [{ on: null, hd: null, repos: ["/one"], items: [{ id: "A", title: "A", repo: "/one" }], includeEnded: true }],
+  };
+  const d = h.dialog(p);
+  await h.drain();
+  const root = h.render(d, p);
+  assert.equal(d.failed, null);
+  click(root, "go", h.cx);
+  await h.drain();
+  assert.equal(h.closed.length, 1);
+  assert.ok(h.notifications.some((n) => n.title === "已转入后台删除"));
+  assert.ok(h.notifications.some((n) => n.title === "后台删除完成" && n.level === "success"));
 });
