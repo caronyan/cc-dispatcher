@@ -1330,9 +1330,14 @@ export function taskGroup(task, topic) {
   const statuses = Object.fromEntries(Object.entries(cards).map(([id, c]) => [id, c.status]));
   const control = run.control?.state ?? "running";
   const unanswered = pendingItems(run, cards).some((x) => !x.answer);
-  if (unanswered || ["paused", "handoff"].includes(control)
-    || (run.calls ?? []).some((c) => ["blocked", "lost", "failed", "bad"].includes(callStage(c, statuses[c.call])))) return "you";
   const finished = Boolean(task.finishedAt || state.finished || control === "stopped" || run.control?.retired);
+  const helperTrouble = !finished && (run.calls ?? []).some((c) => {
+    if (c.tidied && !c.tidyFailed?.length) return false;
+    const card = statuses[c.call];
+    if (card === "merged" || card === "done" || card === "parked") return false;
+    return ["blocked", "lost", "failed", "bad"].includes(callStage(c, card));
+  });
+  if (unanswered || (!finished && ["paused", "handoff"].includes(control)) || helperTrouble) return "you";
   if (finished) return "done";
   if (needsTakeover(run, runTerminals.get(run) ?? [], statuses)) return "you";
   return "active";
@@ -1636,7 +1641,7 @@ export function pendingItems(r, cards = {}) {
   }
   const last = {};  // an answer counts if given since the item was (last) asked
   for (const a of r?.answers ?? []) last[a.id] = a;
-  for (const x of items) x.answer = last[x.id] && (Number(last[x.id].at) || 0) * 1000 >= x.asked ? last[x.id] : null;
+  for (const x of items) x.answer = last[x.id] && (Number(last[x.id].at) || 0) >= Math.floor(x.asked / 1000) ? last[x.id] : null;
   return items.sort((a, b) => (Boolean(a.answer) - Boolean(b.answer)) || ((a.kind === "question") - (b.kind === "question")) || (a.asked - b.asked) || a.id.localeCompare(b.id));
 }
 

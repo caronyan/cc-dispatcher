@@ -1057,17 +1057,21 @@ test("an absent owner with a recorded session reopens it in a new tab; an open o
   assert.equal(typeof byId(panel.renderOwner(colors, moved), `reopen-owner-${model.topicKey(moved)}`).attrs.on_click, "function");
 });
 
-test("a Task's agent menu jumps to a live main agent, else reopens its recorded session", async () => {
+test("a Task's title locate button switches to its live terminal and its agent menu reopens its recorded session", async () => {
   const h = harness(), panel = h.panel(), topic = { ...topicOf(), repo: "/r" };
-  const task = { id: "k1", runDir: "/r/.cc-dispatch/dev-x", run: { dir: "/r/.cc-dispatch/dev-x", parent: "t1", calls: [] }, session: "s-task" };
+  const task = { id: "k1", title: "K1", kind: "dev", runDir: "/r/.cc-dispatch/dev-x", run: { dir: "/r/.cc-dispatch/dev-x", parent: "t1", calls: [] }, session: "s-task", dependsOn: [], artifacts: [] };
+  const key = `${model.topicKey(topic)}|k1`;
   h.setTerms([term()]); h.setPanes([{ terminal: "t1", pane: "task-pane" }]);
   let menu = panel.renderTaskAgentMenu(colors, topic, task, "A:k1", "active");
+  assert.equal(byId(menu, "jump-task-A:k1"), undefined);
   assert.equal(byId(menu, "reopen-task-A:k1").attrs.tooltip, "主 agent 还在");
-  await h.click(byId(menu, "jump-task-A:k1"));
+  const liveRow = panel.renderTask(colors, topic, task);
+  await h.click(byId(liveRow, `locate-task-${key}`));
   assert.deepEqual(h.actions[0], { name: "pane.focus", args: { pane: "task-pane" } });
-  h.setTerms([]);
+  h.setTerms([]); h.setPanes([]);
+  const closedRow = panel.renderTask(colors, topic, task);
+  assert.equal(byId(closedRow, `locate-task-${key}`).attrs.on_click, undefined);
   menu = panel.renderTaskAgentMenu(colors, topic, task, "A:k1", "active");
-  assert.equal(byId(menu, "jump-task-A:k1").attrs.on_click, undefined);
   h.setReply(() => ({ ok: true, out: `ARGV=["codex", "resume", "s-task"]\nCWD=/r\nMESSAGE="接回运行"` }));
   await h.click(byId(menu, "reopen-task-A:k1"));
   await h.drain();

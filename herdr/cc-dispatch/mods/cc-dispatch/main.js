@@ -159,7 +159,7 @@ const beginOp = (on, topic, op, kind = "topic", id = null) => {
 };
 // Something new being added from a dialog (a Topic, a Task draft, a backlog item): a row with a spinner
 // stands where it will appear until the panel has read it back.
-const ADD_WORDS = { topic: "正在新建 Topic", task: "正在添加 Task", backlog: "正在添加 backlog" };
+const ADD_WORDS = { topic: "正在新建 Topic", task: "正在添加 Task", backlog: "正在添加 Backlog" };
 let addSeq = 0;
 const beginAdd = (what, topic, text, repo, on) => {
   const source = topic ?? { id: null, repo };
@@ -584,8 +584,10 @@ export default class Dispatch extends View {
     // The topic list's position, so a Task row in a Topic's stats can bring its Task into view.
     this.scroll = ScrollHandle.new(); this.jump = null; this.anchors = new Map();
     cx.timer.every(POLL, (cx) => { if (this.shown()) this.refresh(cx); });
-    // An operation started or finished in a dialog shows on the panel right away, not at the next poll.
-    cx.timer.every(300, (cx) => { if (this.pendingVersion !== pendingVersion) cx.notify(); });
+    // An operation, approval, decision or dependency change in a dialog shows on the panel right away, not at the next poll.
+    cx.timer.every(300, (cx) => {
+      if (this.pendingVersion !== pendingVersion || this.approvalVersion !== approvalVersion || this.dependencyVersion !== dependencyVersion) cx.notify();
+    });
   }
 
   shown() { return !find(layout(), PANEL)?.hidden; }
@@ -874,7 +876,7 @@ export default class Dispatch extends View {
     const node = find(layout(), PANEL);
     return v_flex().id("cc-dispatch").size_full().min_h(0).rounded(10).overflow_hidden()
       .bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(S().body)
-      .child(h_flex().h(42).flex_none().pl(14).pr(8).gap(8).items_center().border_b(1).border_color(t.border)
+      .child(h_flex().h(42).flex_none().pl(14).pr(8).gap(8).items_center().bg(t.chrome).border_b(1).border_color(t.border)
         .child(mark(17, t.accent))
         .child(div().text_size(S().title).font_semibold().child("Dispatch"))
         .child(div().flex_1())
@@ -1212,7 +1214,7 @@ export default class Dispatch extends View {
   renderTopics(t, cx) {
     // Each Topic is several direct children (its head, then each Task, …) drawn as one card, so the list
     // can scroll to one Task; every top-level item brings its own gap above it.
-    const body = v_flex().id("topics").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).px(10).pt(2).pb(10);
+    const body = v_flex().id("topics").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).px(10).pt(0).pb(14);
     const items = [];
     this.anchors = new Map();
     const done = () => { body.children(items); this.scrollToJump(cx); return this.renderOthers(t, body, others); };
@@ -1229,7 +1231,7 @@ export default class Dispatch extends View {
         .when(!newer, (el) => el.cursor_pointer().hover((style) => style.opacity(0.82))
           .on_click((_event, cx) => this.summonOps(cx, { on, space: space?.id, folder: repo, repo }))));
     }
-    items.push(...this.addingRows(t, "topic").map((row) => row.mt(8).rounded(8).border_1().border_color(t.border)));
+    items.push(...this.addingRows(t, "topic").map((row) => row.mt(14).rounded(10).border_1().border_color(t.border).bg(t.surface)));
     if (!mine.length && !this.addingRows(t, "topic").length) {
       items.push(v_flex().mt(8).p(8).gap(6)
         .child(note(t, this.repo ? `${baseName(this.repo)} 里还没有 Topic。` : "打开一个空间，就能看到它的 Topic。", t.foreground))
@@ -1331,7 +1333,7 @@ export default class Dispatch extends View {
   // Other spaces with Topics going: one row each.
   renderOthers(t, body, others) {
     if (!others.length) return body;
-    body.child(div().flex_none().mt(8).pt(6).px(2).text_size(S().label).text_color(t.muted).child("其他空间"));
+    body.child(div().flex_none().mt(14).pt(8).px(2).border_t(1).border_color(t.border).text_size(S().label).font_semibold().text_color(t.muted).child("其他空间"));
     for (const g of others) {
       const waiting = g.topics.some((topic) => topic.approvals?.open.length > 0 || topic.tasks.some((task) => taskGroup(task, topic) === "you"));
       body.child(h_flex().id(`space-${g.id ?? g.name}`).min_h(36).flex_none().mt(8).px(10).py(6).gap(8).items_center().rounded(8)
@@ -1358,12 +1360,21 @@ export default class Dispatch extends View {
     const messageCount = (topic.messages?.unacked ?? 0) + (topic.messages?.answersUnacked ?? 0);
     const pending = this.pendingOf(topic);
     const lit = this.flash?.key === `topic:${topicKey(topic)}`;
-    const head = h_flex().id(`topic-${topicKey(topic)}`).min_h(36).flex_none().pl(10).pr(6).gap(7).items_center().cursor_pointer().hover((s) => s.bg(t.hover))
-      .when(lit, (el) => el.bg(t.selected).border_l(2).border_color(t.accent))
+    const accentEdge = paused ? t.ansi3 : waiting ? t.blocked : running ? t.working : active ? t.accent : null;
+    const head = h_flex().id(`topic-${topicKey(topic)}`).min_h(40).flex_none().pl(10).pr(8).py(6).gap(7).items_center().bg(t.raised)
+      .cursor_pointer().hover((s) => s.bg(t.hover))
+      .when(lit, (el) => el.bg(t.selected).border_l(3).border_color(t.accent))
+      .when(!lit && Boolean(accentEdge), (el) => el.border_l(3).border_color(accentEdge))
       .on_click((_e, cx) => { this.fold.set(topicKey(topic), !folded); cx.notify(); })
       .child(icon(folded ? "chevron-right" : "chevron-down", 12, t.muted))
       .child(dot(t, waiting ? "blocked" : running ? "working" : active ? "review" : "done", paused ? { state: "paused" } : topic.deleting ? { state: "stopping" } : null))
       .child(div().flex_1().min_w(0).truncate().tooltip(String(topic.title)).text_size(S().body).font_semibold().text_color(lit ? t.accent : topic.archived || pending ? t.muted : t.foreground).child(topic.title))
+      .when(folded && topic.backlog.length > 0, (el) => el.child(
+        h_flex().h(18).px(6).gap(4).flex_none().items_center().rounded(9)
+          .bg(tint(t.accent, "22")).border_1().border_color(tint(t.accent, "55"))
+          .tooltip(`Backlog · ${topic.backlog.length} 条`)
+          .child(icon("list-todo", 11, t.accent))
+          .child(div().text_size(S().label).font_semibold().text_color(t.accent).child(String(topic.backlog.length)))))
       .child(this.renderOwner(t, topic))
       .when((messageCount > 0 || topic.messages?.openOut > 0), (el) => el.child(
         h_flex().id(`messages-${topicKey(topic)}`).min_w(24).h(22).px(4).gap(4).flex_none().justify_center().items_center().rounded(6)
@@ -1412,6 +1423,11 @@ export default class Dispatch extends View {
       // Runs without task cards (review, research…) count their helper calls as cards.
       const totals = topicTotals({ ...this.stats, runs: Object.fromEntries(topic.runs.map((r) => [r.dir, runCards(r, this.stats.runs[r.dir])])) }, topic);
       if (totals.known || totals.cards || topic.tasks.length) card.child(this.renderStats(t, topic, totals));
+      if (topic.tasks.length || (!topic.archived && !topic.deleting)) {
+        card.child(h_flex().px(12).pt(8).pb(2).gap(6).items_center().border_t(1).border_color(t.border)
+          .child(div().text_size(S().label).font_semibold().text_color(t.muted).child("Tasks"))
+          .child(pill(t, String(topic.tasks.length), t.muted)));
+      }
       // The main agents' background tasks, each under the Task whose run it belongs to.
       // In the order the work went, as the timeline in the stats; each Task's status is the mark after its title.
       for (const task of timelineTasks(topic)) {
@@ -1419,15 +1435,15 @@ export default class Dispatch extends View {
         parts.push(this.renderTask(t, topic, task, this.assigned));
       }
       parts.push(...this.addingRows(t, "task", topic));
-      if (!topic.archived && !topic.deleting) parts.push(h_flex().px(12).py(8)
+      if (!topic.archived && !topic.deleting) parts.push(h_flex().px(8).pt(6).pb(2)
         .child(action(`add-task-${topicKey(topic)}`, "+ Task", "task", t, () => this.openForm("task", topic), { color: t.accent })));
       parts.push(this.renderBacklog(t, topic));
     }
     // One card: the first part takes the top edge and the gap above, the last the bottom edge.
-    const frame = paused ? t.ansi3 : active ? t.input : t.border, fill = active ? t.surface : t.background;
-    items.push(...parts.map((el, i) => v_flex().flex_none().border_x(1).border_color(frame).bg(fill).overflow_hidden()
-      .when(i === 0, (w) => w.mt(8).border_t(1).rounded_t(8))
-      .when(i === parts.length - 1, (w) => w.border_b(1).rounded_b(8))
+    const frame = paused ? t.ansi3 : waiting ? t.blocked : active ? tint(t.accent, "99") : tint(t.muted, "77"), fill = t.surface;
+    items.push(...parts.map((el, i) => v_flex().flex_none().border_x(1.5).border_color(frame).bg(fill).overflow_hidden()
+      .when(i === 0, (w) => w.mt(14).border_t(1.5).rounded_t(10))
+      .when(i === parts.length - 1, (w) => w.border_b(1.5).rounded_b(10))
       .child(el)));
     return items;
   }
@@ -1621,16 +1637,29 @@ export default class Dispatch extends View {
       .child(glyph(h.to));
   }
 
+  taskTerminal(task) {
+    const r = task.run ?? (task.runDir ? { dir: task.runDir } : null);
+    const address = r?.control?.owner || r?.owner || r?.parent;
+    const terms = typeof terminals === "function" ? terminals() ?? [] : [];
+    if (address && (this.mainAgentOf(r) || (typeof panes === "function" && paneOf(address)) || terms.some((x) => x.address === address && x.state === "live"))) {
+      return address;
+    }
+    if (task.session) {
+      const hit = terms.find((x) => x.state === "live"
+        && [x.argv, x.foreground?.argv].flatMap((argv) => Array.isArray(argv) ? argv.map(String) : []).includes(task.session));
+      if (hit?.address) return hit.address;
+    }
+    return null;
+  }
+
   renderTaskAgentMenu(t, topic, task, key, group) {
-    const r = task.run ?? { dir: task.runDir }, address = r.control?.owner || r.owner || r.parent;
+    const r = task.run ?? { dir: task.runDir };
     const live = Boolean(this.mainAgentOf(r));
     const closed = topic.archived || topic.deleting;
     const trigger = h_flex().id(`task-agent-${key}`).size(22).flex_none().justify_center().items_center().rounded(6)
       .tooltip("Task 的主 agent").cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => cx?.stop_propagation())
       .child(icon("bot", 13, t.muted));
     return this.agentMenu(t, `task-menu-${key}`, trigger, [
-      { id: `jump-task-${key}`, text: "跳到 Task 对话", icon: "terminal", enabled: live,
-        why: "主 agent 的对话已经关了", run: () => goTo(address) },
       { id: `reopen-task-${key}`, text: "唤回原 session", icon: "history", enabled: !live && !closed && Boolean(task.session),
         why: live ? "主 agent 还在" : closed ? "Topic 已归档或删除中" : "没有记下这个 Task 的 session",
         run: (cx) => this.reopenSession(cx, topic, task) },
@@ -1642,7 +1671,7 @@ export default class Dispatch extends View {
   renderTask(t, topic, task, assigned = {}) {
     const r = task.run, group = taskGroup(task, topic), key = taskKey(topic, task.id);
     const steps = this.stepsFor(topic, task);
-    const folded = this.fold.get(key) ?? !(group === "active" || group === "you" || steps.open), inset = 42;
+    const folded = this.fold.get(key) ?? !(group === "active" || group === "you" || steps.open), inset = 34;
     const queued = group === "queued", request = requestState(task, topic);
     const canEditDependencies = queued && !task.runDir && !r && !topic.archived && !topic.deleting;
     const view = this.taskViews?.get(task);
@@ -1659,9 +1688,13 @@ export default class Dispatch extends View {
     const pending = this.pendingOf(topic, task);
     const canTidy = r && !pending && !this.pendingOf(topic) && !topic.deleting
       && !["deleting", "stopping"].includes(r.control?.state) && r.calls.some(canTidyCall);
-    const box = v_flex().flex_none().border_t(1).border_color(t.border).bg(t.surface);
+    const taskTerm = Boolean(task.runDir || r) ? this.taskTerminal(task) : null;
     const lit = this.flash?.key === key;
-    box.child(h_flex().id(`task-${key}`).min_h(32).pl(12).pr(10).py(5).gap(7).items_center().cursor_pointer().hover((s) => s.bg(t.hover))
+    const taskBorder = lit ? t.accent : group === "you" ? tint(t.ansi3, "88") : running ? tint(t.working, "66") : t.border;
+    const box = v_flex().flex_none().mx(8).mt(6).rounded(7).border_1().border_color(taskBorder).bg(t.background).overflow_hidden();
+    box.child(h_flex().id(`task-${key}`).min_h(34).pl(10).pr(8).py(5).gap(7).items_center().cursor_pointer()
+      .when(!folded, (el) => el.bg(t.raised).border_b(1).border_color(t.border))
+      .hover((s) => s.bg(t.hover))
       .when(lit, (el) => el.bg(t.selected).border_l(2).border_color(t.accent))
       .on_click((_e, cx) => { this.fold.set(key, !folded); cx.notify(); })
       .child(icon(folded ? "chevron-right" : "chevron-down", 10, t.muted))
@@ -1672,6 +1705,14 @@ export default class Dispatch extends View {
       .child(div().min_w(0).flex_shrink(1).truncate().tooltip(String(task.title)).text_size(S().small).font_semibold().when(lit, (el) => el.text_color(t.accent)).child(task.title))
       .children([statusMark(t, `mark-${key}`, stage)].filter(Boolean))
       .child(div().flex_1())
+      .when(!pending && Boolean(task.runDir || r), (el) => el.child(
+        h_flex().id(`locate-task-${key}`).size(22).flex_none().justify_center().items_center().rounded(6)
+          .tooltip(taskTerm ? "定位到 Task 终端" : "Task 终端已关闭")
+          .opacity(taskTerm ? 1 : 0.4)
+          .when(Boolean(taskTerm), (btn) => btn.cursor_pointer().hover((s) => s.bg(t.hover))
+            .on_mouse_down("left", stop)
+            .on_click((_e, cx) => { cx?.stop_propagation(); goTo(taskTerm); }))
+          .child(icon("locate", 13, t.muted))))
       .child(h_flex().id(`tasksum-${key}`).size(22).flex_none().justify_center().items_center().rounded(6)
         .tooltip("Task 摘要").cursor_pointer().hover((s) => s.bg(t.hover)).on_mouse_down("left", stop)
         .on_click((_e, cx) => { cx?.stop_propagation(); this.openTaskSummary(topic, task); }).child(icon("file", 13, t.muted)))
@@ -1907,29 +1948,47 @@ export default class Dispatch extends View {
   renderBacklog(t, topic) {
     const key = `backlog|${topicKey(topic)}`, folded = this.groupFold.get(key) ?? true;
     const editable = !topic.archived && !topic.deleting;
-    const box = v_flex().flex_none().border_t(1).border_color(t.border)
-      .child(h_flex().id(key).min_h(30).px(12).gap(7).items_center().cursor_pointer().hover((s) => s.bg(t.hover))
+    const count = topic.backlog.length, hasItems = count > 0;
+    const frameColor = hasItems ? tint(t.accent, "66") : t.border;
+    const box = v_flex().flex_none().mx(8).mt(8).mb(8).rounded(7).border_1().border_color(frameColor)
+      .bg(hasItems ? tint(t.accent, "12") : t.background).overflow_hidden()
+      .child(h_flex().id(key).min_h(34).pl(10).pr(8).py(5).gap(7).items_center()
+        .when(hasItems, (el) => el.bg(tint(t.accent, "1c")).border_l(3).border_color(t.accent))
+        .cursor_pointer().hover((s) => s.bg(hasItems ? tint(t.accent, "28") : t.hover))
         .on_click((_e, cx) => { this.groupFold.set(key, !folded); cx.notify(); })
-        .child(icon(folded ? "chevron-right" : "chevron-down", 10, t.muted))
-        .child(div().flex_1().text_size(S().label).text_color(t.muted).child(`backlog · ${topic.backlog.length} 条`))
+        .child(icon(folded ? "chevron-right" : "chevron-down", 11, hasItems ? t.accent : t.muted))
+        .child(icon("list-todo", 13, hasItems ? t.accent : t.muted))
+        .child(div().text_size(S().small).font_semibold().text_color(hasItems ? t.accent : t.muted).child("Backlog"))
+        .child(hasItems
+          ? h_flex().h(18).px(7).flex_none().items_center().rounded(9).bg(t.accent)
+            .text_size(S().label).font_semibold().text_color(t.background).child(`${count} 条`)
+          : pill(t, "0 条", t.muted))
+        .child(div().flex_1())
         .when(editable, (el) => el.child(action(`add-${key}`, "+ 添加", "task", t,
-          (_e, cx) => { cx.stop_propagation(); this.openForm("backlog", topic); }))));
+          (_e, cx) => { cx.stop_propagation(); this.openForm("backlog", topic); },
+          hasItems ? { color: t.accent } : {}))));
     box.children(this.addingRows(t, "backlog", topic));
     if (folded) return box;
     box.children(topic.backlog.map((item) => {
       const state = item.status === "refining" ? "细化中" : item.status === "refined" ? "已细化" : "待细化";
       const req = requestState(item, topic), pending = this.pendingOf(topic, null, item);
-      return v_flex().id(`${key}|${item.id}`).px(12).py(7).gap(5)
+      const todoGlyph = item.status === "refined" ? icon("task", 13, t.done)
+        : item.status === "refining" ? icon("ring", 12, t.accent).spin(900)
+          : icon("square", 12, t.accent);
+      const pillColor = item.status === "refining" ? t.accent : item.status === "refined" ? t.done : t.ansi3;
+      return v_flex().id(`${key}|${item.id}`).px(10).py(8).gap(6)
+        .border_t(1).border_color(hasItems ? tint(t.accent, "33") : t.border).bg(t.surface)
         .child(h_flex().gap(7).items_center()
-          .child(div().flex_1().min_w(0).truncate().text_size(S().small).child(item.text.split("\n")[0])
+          .child(todoGlyph)
+          .child(div().flex_1().min_w(0).truncate().tooltip(item.text).text_size(S().small).text_color(item.status === "refined" ? t.muted : t.foreground).child(item.text.split("\n")[0])
             .when(editable, (el) => el.cursor_pointer().hover((s) => s.text_color(t.accent))
-              .on_click(() => this.openForm("backlog", topic, { item }))).tooltip(item.text))
-          .child(pill(t, state, item.status === "refining" ? t.accent : t.muted)))
+              .on_click(() => this.openForm("backlog", topic, { item }))))
+          .child(pill(t, state, pillColor)))
         .when(Boolean(req), (el) => el.child(note(t, req === "delivered" ? "已送达"
-          : ownerPresence(topic.owner, agents()) === "absent" ? "已排队 · 负责人不在，先唤起负责人" : "已排队")))
-        .when(Boolean(item.taskIds.length), (el) => el.child(note(t, `已生成 Task：${item.taskIds.join("、")}`)))
-        .when(Boolean(pending), (el) => el.child(this.pendingChip(t, `pending-${key}-${item.id}`, pending)))
-        .when(editable && !pending, (el) => el.child(h_flex().gap(6).flex_wrap()
+          : ownerPresence(topic.owner, agents()) === "absent" ? "已排队 · 负责人不在，先唤起负责人" : "已排队").pl(19)))
+        .when(Boolean(item.taskIds.length), (el) => el.child(note(t, `已生成 Task：${item.taskIds.join("、")}`).pl(19)))
+        .when(Boolean(pending), (el) => el.child(div().pl(19).child(this.pendingChip(t, `pending-${key}-${item.id}`, pending))))
+        .when(editable && !pending, (el) => el.child(h_flex().pl(19).gap(6).flex_wrap()
           .child(action(`edit-${key}-${item.id}`, "编辑", "task", t, () => this.openForm("backlog", topic, { item })))
           .child(action(`remove-${key}-${item.id}`, "删除", "trash", t,
             (_e, cx) => this.command(cx, topic, "backlog-rm", ["--item", item.id]), { color: t.ansi1 }))
@@ -1938,7 +1997,7 @@ export default class Dispatch extends View {
           .when(Boolean(req), (el) => el.child(action(`cancel-${key}-${item.id}`, "撤销", "close", t,
             (_e, cx) => this.command(cx, topic, "request", ["--items", item.id, "--type", "refine", "--cancel"]))))));
     }));
-    if (!topic.backlog.length) box.child(note(t, "先记下想法，再请负责人细化成 Task 草稿。").px(12).py(8));
+    if (!topic.backlog.length) box.child(note(t, "先记下想法，再请负责人细化成 Task 草稿。").px(10).py(8).border_t(1).border_color(t.border));
     return box;
   }
 
@@ -2669,7 +2728,7 @@ export default class Dispatch extends View {
     // One line: the terminal dot, the name (white while its terminal is open, grey once closed), small
     // tags for mode·effort ("wh") and round ("r2"), a failure or retry word, the status mark after all of them, and its tokens at the right.
     const row = h_flex().id(`call-${c.key}`).h(30).flex_none().pl(inset).pr(10).gap(7).items_center().cursor_pointer()
-      .bg(open || here ? t.raised : t.surface).hover((s) => s.bg(open || here ? t.raised : t.hover))
+      .bg(open || here ? t.raised : t.background).hover((s) => s.bg(open || here ? t.raised : t.hover))
       .when(here, (el) => el.border_l(2).border_color(t.accent))
       .on_click((_e, cx) => { this.open = open ? null : c.key; cx.notify(); })
       .child(termDot(t, c))
@@ -2800,7 +2859,7 @@ export default class Dispatch extends View {
     const waiting = topics.reduce((n, topic) => n + (topic.approvals?.open.length ?? 0)
       + topic.runs.reduce((n, r) => n + this.itemsOf(r).filter((x) => !x.answer).length, 0), 0);
     const text = `${topics.length} 个 Topic · ${live} 个进行中 · ${helpers} 个 agent 在干活${queued ? ` · ${queued} 个排队` : ""} · ${waiting} 项等你${topics.some((topic) => topic.approvals?.readFailed) ? " · 修改申请读取失败，计数不完整" : ""}`;
-    return h_flex().h(34).flex_none().px(14).items_center().border_t(1).border_color(t.border)
+    return h_flex().h(34).flex_none().px(14).items_center().bg(t.chrome).border_t(1).border_color(t.border)
       .text_size(S().label).text_color(t.muted)
       .child(div().flex_1().min_w(0).truncate().tooltip(text).child(text))
       .when(Boolean(this.statsError), (el) => el.child(div().flex_none().max_w(160).truncate().tooltip(String(this.statsError)).text_color(t.ansi3).child(this.statsError)));
@@ -2983,6 +3042,7 @@ export default class Dispatch extends View {
       cx.spawn(async (cx) => {
         const saved = await saveAnswer(io(p.on ?? null), run.dir, answerRecord(x, ans));
         if (!saved.ok) { this.sending = false; this.failed = `回答没保存成功：${saved.error}`; cx.notify(); return; }
+        approvalVersion++;
         if (reach === "ok") {
           const r = await hc(["send", p.to.address, msg]).catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }));
           if (r.code === 0) { close(); return; }
@@ -3311,7 +3371,7 @@ export default class Dispatch extends View {
     if (role === "newtopic") {
       body.child(editor("Topic 标题", "topic-title", this.titleBox, 54));
     } else if (role === "backlog") {
-      body.child(editor("backlog 内容", "backlog-text", this.backlogBox, 160));
+      body.child(editor("Backlog 内容", "backlog-text", this.backlogBox, 160));
       if (p.item?.request) body.child(note(t, "修改内容会撤销当前细化请求，条目回到待细化。", t.ansi3));
     } else {
       if (role === "task" || p.next) body.child(editor("Task 标题", "task-title", this.titleBox, 48));
@@ -3392,7 +3452,7 @@ export default class Dispatch extends View {
     const label = role === "newtopic" ? "新建 Topic" : role === "dispatch" ? "新开标签页并派发"
       : role === "backlog" ? p.item ? "保存" : "添加" : task ? "保存草稿" : "添加草稿";
     return dialogFrame(t, role, role === "dispatch" ? "派发 Task" : role === "task" ? task ? "编辑 Task 草稿" : "新建 Task 草稿"
-      : role === "backlog" ? p.item ? "编辑 backlog" : "添加 backlog" : "新建 Topic",
+      : role === "backlog" ? p.item ? "编辑 Backlog" : "添加 Backlog" : "新建 Topic",
     [body, this.failed && note(t, this.failed, t.ansi1)], [
       dialogButton("cancel", "取消", t, close),
       dialogButton("go", this.sending ? "处理中…" : label, t, submit, "primary", ready && !this.sending),
@@ -4066,7 +4126,7 @@ export default class Dispatch extends View {
           "队列中的请求会在负责人空闲时自动送达。",
         ],
         stop: [
-          "终止整个 Topic：撤销尚未确认的 Task 和 backlog 请求，并终止下列尚未结束的 Task。",
+          "终止整个 Topic：撤销尚未确认的 Task 和 Backlog 请求，并终止下列尚未结束的 Task。",
           "子 agent 最多有 3 分钟记录进度，然后关闭终端；worktree 和运行记录保留。各 Task 的总结写入 stop.md。",
         ],
       }[op] ?? [] : {

@@ -367,6 +367,13 @@ test("taskGroup puts unanswered questions, helper trouble, pauses, handoffs and 
   const helper = { address: "t-helper", state: "live", status: "working" };
   assert.equal(groupedTask({ call: working, terms: [helper] }).task.group, "you");
   assert.equal(groupedTask({ call: working, terms: [helper, { address: "t-main", state: "live", program: { key: "codex" } }] }).task.group, "active");
+  // Same-second answer against a float asked timestamp still resolves "you".
+  assert.equal(groupedTask({ asks: { q: { kind: "question", title: "Choose", asked: 10.8 } }, answers: [{ id: "q", at: 10, text: "yes" }] }).task.group, "active");
+  // Settled (merged/tidied) or finished Tasks do not stay stuck in "you" for historical helper trouble.
+  const main = [{ address: "t-main", state: "live", program: { key: "claude-code" } }];
+  assert.equal(groupedTask({ call: { failure: "quota" }, state: { tasks: { a: { status: "merged" } } }, terms: main }).task.group, "active");
+  assert.equal(groupedTask({ call: { failure: "quota", tidied: { at: 20 } }, terms: main }).task.group, "active");
+  assert.equal(groupedTask({ call: { failure: "quota" }, task: { finished_at: 30 } }).task.group, "done");
 });
 
 test("abandoned Tasks keep the reason and finish even when their run still appears active or needs input", () => {
