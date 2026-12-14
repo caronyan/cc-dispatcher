@@ -463,15 +463,6 @@ export default class Dispatch extends View {
       const p = blockProps() ?? {};
       this.sending = false; this.failed = null; this.choiceOpen = null;
       this.models = JSON.parse(JSON.stringify(p.data?.table ?? {})); this.modelsVersion = p.data?.version ?? null;
-      this.modelBoxes = new Map();
-      const box = (key, value, placeholder) => {
-        const state = InputState.new({ value: value ?? "", placeholder });
-        state.on("change", (_e, cx) => { this.failed = null; cx.notify(); });
-        this.modelBoxes.set(key, state);
-      };
-      for (const [name, a] of Object.entries(this.models.agents ?? {})) box(`agent:${name}`, a.model, "模型名");
-      for (const [kind, spec] of Object.entries(this.models.tasks ?? {}))
-        for (const [role, r] of Object.entries(spec.roles ?? {})) box(`role:${kind}:${role}`, r.model, "默认");
       return;
     }
     if (this.role === "tidy") {
@@ -1118,24 +1109,41 @@ export default class Dispatch extends View {
   }
 
   renderModels(t, p, close) {
-    const z = S(), table = this.models, agents = Object.keys(table.agents ?? {});
+    const z = S(), table = this.models, choices = p.data?.choices ?? {};
+    if (!choices.magpie) return dialogFrame(t, "models", "子 agent 模型", [
+      note(t, "本机没有 magpie，装好 magpie 后才能修改子 agent 模型。"),
+    ], [
+      dialogButton("cancel", "取消", t, close),
+      dialogButton("go", "保存", t, () => {}, "primary", false),
+    ], close);
+    const agents = Object.keys(table.agents ?? {}).filter((name) => Object.hasOwn(choices.agents ?? {}, name));
     const agentOptions = agents.map((a) => [a, agentLabel(a)]);
-    const efforts = MODEL_EFFORTS.map((e) => [e, e]);
-    const pick = (id, value, options, onPick) => Popover.new(`${id}-pop`).anchor("top_left")
+    const groups = (agent) => choices.agents?.[agent]?.groups ?? [];
+    const efforts = (agent, model) => groups(agent).flatMap((group) => group.models).find((entry) => entry.id === model)?.efforts ?? MODEL_EFFORTS;
+    const roleEfforts = (role) => efforts(role.agent, role.model || table.agents?.[role.agent]?.model);
+    const adjustRole = (role) => { if (role.effort && !roleEfforts(role).includes(role.effort)) delete role.effort; };
+    const modelOptions = (agent, value, defaults = false) => {
+      const options = groups(agent).flatMap((group) => [[null, group.source], ...group.models.map((entry) => [entry.id, entry.label])]);
+      if (defaults) options.unshift(["", "默认"]);
+      if (value && !options.some(([id]) => id === value)) options.unshift([value, `${value}（当前账号不可用）`]);
+      return options;
+    };
+    const pick = (id, value, options, onPick, wide = false) => Popover.new(`${id}-pop`).anchor("top_left")
       .open(this.choiceOpen === id).on_open_change((open, cx) => { this.choiceOpen = open ? id : null; cx.notify(); })
-      .trigger(h_flex().id(id).h(28).w(112).px(8).gap(4).flex_none().items_center().rounded(6).border_1().border_color(t.input)
+      .trigger(h_flex().id(id).h(28).px(8).gap(4).items_center().rounded(6).border_1().border_color(t.input)
+        .when(wide, (el) => el.flex_1().min_w(0)).when(!wide, (el) => el.w(112).flex_none())
         .bg(t.raised).cursor_pointer().hover((s) => s.bg(t.hover))
-        .child((() => { const shown = options.find(([v]) => v === value)?.[1] ?? String(value);
+        .child((() => { const shown = options.find(([option]) => option === value)?.[1] ?? agentLabel(value) ?? "";
           return div().flex_1().min_w(0).truncate().tooltip(shown).text_size(z.small).child(shown); })())
         .child(icon("chevron-down", 11, t.muted)))
-      .content(v_flex().id(`${id}-menu`).w(130).p(4).gap(1).bg(t.background).border_1().border_color(t.border).rounded(8).shadow_lg()
-        .children(options.map(([v, label]) => h_flex().id(`${id}-${v || "default"}`).h(26).px(8).items_center().rounded(5)
-          .cursor_pointer().hover((s) => s.bg(t.hover)).text_size(z.small).text_color(v === value ? t.foreground : t.muted)
-          .when(v === value, (el) => el.font_semibold())
-          .on_click((_e, cx) => { onPick(v); this.choiceOpen = null; this.failed = null; cx.notify(); }).child(label))));
-    const field = (key) => div().id(`${key}-box`).flex_1().min_w(0).h(28).px(8).flex().items_center().rounded(6).border_1()
-      .border_color(t.input).bg(t.raised).cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .child(Input.new(this.modelBoxes.get(key)).h_full().w_full().text_size(z.small).text_color(t.foreground));
+      .content(v_flex().id(`${id}-menu`).w(wide ? 320 : 130).max_h(280).overflow_y_scrollbar()
+        .p(4).gap(1).bg(t.background).border_1().border_color(t.border).rounded(8).shadow_lg()
+        .children(options.map(([option, label], index) => option === null
+          ? div().id(`${id}-group-${index}`).flex_none().px(8).pt(6).pb(3).text_size(z.small).text_color(t.muted).font_semibold().child(label)
+          : h_flex().id(`${id}-${option || "default"}`).h(26).flex_none().px(8).items_center().rounded(5)
+          .cursor_pointer().hover((style) => style.bg(t.hover)).text_size(z.small).text_color(option === value ? t.foreground : t.muted)
+          .when(option === value, (el) => el.font_semibold())
+          .on_click((_event, cx) => { onPick(option); this.choiceOpen = null; this.failed = null; cx.notify(); }).child(label))));
     const head = (...labels) => h_flex().flex_none().gap(8).text_size(z.small).text_color(t.muted)
       .children(labels.map(([text, width]) => width ? div().w(width).flex_none().child(text) : div().flex_1().child(text)));
     const body = v_flex().id("models-body").flex_1().min_h(0).gap(8).pr(6).overflow_y_scrollbar()
@@ -1143,8 +1151,15 @@ export default class Dispatch extends View {
       .child(head(["agent", 112], ["模型"], ["档位", 112]))
       .children(agents.map((name) => h_flex().id(`agent-${name}`).flex_none().gap(8).items_center()
         .child(div().w(112).flex_none().child(agentLabel(name)))
-        .child(field(`agent:${name}`))
-        .child(pick(`agent-${name}-effort`, table.agents[name].effort, efforts, (v) => { table.agents[name].effort = v; }))));
+        .child(pick(`agent-${name}-model`, table.agents[name].model, modelOptions(name, table.agents[name].model), (value) => {
+          const agent = table.agents[name], supported = efforts(name, value);
+          agent.model = value;
+          if (!supported.includes(agent.effort)) agent.effort = supported.includes("medium") ? "medium" : supported[0];
+          for (const spec of Object.values(table.tasks ?? {}))
+            for (const role of Object.values(spec.roles ?? {})) if (role.agent === name && !role.model) adjustRole(role);
+        }, true))
+        .child(pick(`agent-${name}-effort`, table.agents[name].effort, efforts(name, table.agents[name].model).map((effort) => [effort, effort]),
+          (value) => { table.agents[name].effort = value; }))));
     for (const [kind, spec] of Object.entries(table.tasks ?? {})) {
       body.child(div().flex_none().pt(8).font_semibold().child(`${KIND_NAMES[kind] ?? kind}（${kind}）`))
         .child(head(["角色", 112], ["派给", 112], ["不可用时", 112], ["模型"], ["档位", 112]));
@@ -1153,22 +1168,22 @@ export default class Dispatch extends View {
         const fallbacks = [...agentOptions.filter(([a]) => a !== r.agent), ["skip", "跳过"], ["ask", "问我"]];
         body.child(h_flex().id(id).flex_none().gap(8).items_center()
           .child(div().w(112).flex_none().truncate().tooltip(role).child(role))
-          .child(pick(`${id}-agent`, r.agent, agentOptions, (v) => { r.agent = v; if (r.fallback === v) r.fallback = "ask"; }))
+          .child(pick(`${id}-agent`, r.agent, agentOptions, (value) => { r.agent = value; if (r.fallback === value) r.fallback = "ask";
+            if (r.model && !groups(value).some((group) => group.models.some((entry) => entry.id === r.model))) delete r.model;
+            adjustRole(r); }))
           .child(pick(`${id}-fallback`, r.fallback, fallbacks, (v) => { r.fallback = v; }))
-          .child(field(`role:${kind}:${role}`))
-          .child(pick(`${id}-effort`, r.effort ?? "", [["", "默认"], ...efforts], (v) => { if (v) r.effort = v; else delete r.effort; })));
+          .child(pick(`${id}-model`, r.model ?? "", modelOptions(r.agent, r.model, true), (value) => {
+            if (value) r.model = value; else delete r.model;
+            adjustRole(r);
+          }, true))
+          .child(pick(`${id}-effort`, r.effort ?? "", [["", "默认"], ...roleEfforts(r).map((effort) => [effort, effort])],
+            (value) => { if (value) r.effort = value; else delete r.effort; })));
       }
     }
     const save = (_e, cx) => {
-      if (this.sending) return;
+      if (!choices.magpie || this.sending) return;
       const edited = JSON.parse(JSON.stringify(table));
-      for (const name of agents) edited.agents[name].model = this.modelBoxes.get(`agent:${name}`).value().trim();
-      for (const [kind, spec] of Object.entries(edited.tasks))
-        for (const [role, r] of Object.entries(spec.roles)) {
-          const model = this.modelBoxes.get(`role:${kind}:${role}`).value().trim();
-          if (model) r.model = model; else delete r.model;
-        }
-      const empty = agents.find((name) => !edited.agents[name].model);
+      const empty = agents.find((name) => !edited.agents[name].model?.trim());
       if (empty) { this.failed = `${agentLabel(empty)} 的默认模型不能为空。`; cx.notify(); return; }
       this.sending = true; this.failed = null; cx.notify();
       cx.spawn(async (cx) => {
@@ -1186,7 +1201,6 @@ export default class Dispatch extends View {
       });
     };
     return dialogFrame(t, "models", "子 agent 模型", [
-      note(t, "“模型”留空、“档位”选默认的角色用这个 agent 的默认设置。"),
       body,
       this.failed && note(t, this.failed, t.ansi1),
     ], [
