@@ -1,6 +1,6 @@
 // What the panel reads from disk. Takes its I/O as arguments ({ sh, py, readText }) so
 // herdr/tests/loader.test.mjs can run it under node; main.js passes Herdr's exec/readTextFile.
-import { LIST_SCRIPT, EXISTS_SCRIPT, DIFF_SCRIPT, CONTROL_SCRIPT, TOPIC_SCRIPT, QUOTA_SCRIPT, parseJSON, parseFormats, parseMetaDump, parseControls, parseArchived, parseAsks, parseTopics, parseStates, parseMessageSummaries, queuedByRun, ANSWER_SCRIPT, buildRuns, buildTopics, topicDir, runRoots, prettyReport, taskPath, mainKey } from "./model.js";
+import { LIST_SCRIPT, EXISTS_SCRIPT, DIFF_SCRIPT, CONTROL_SCRIPT, TOPIC_SCRIPT, QUOTA_SCRIPT, parseJSON, validCleanScope, parseFormats, parseMetaDump, parseControls, parseArchived, parseAsks, parseTopics, parseStates, parseMessageSummaries, queuedByRun, ANSWER_SCRIPT, buildRuns, buildTopics, topicDir, runRoots, prettyReport, taskPath, mainKey } from "./model.js";
 import { STATS_PY, statsRequest } from "./stats.js";
 import { BG_PY, bgRequest, LIVE_SCRIPT, parseLive } from "./bg.js";
 
@@ -26,16 +26,16 @@ export async function loadPurgeRequest({ sh }) {
   if (r.code !== 0) return { request: null, error: (r.stderr ?? "").trim() || `退出码 ${r.code}` };
   if (!(r.stdout ?? "").trim()) return { request: null, error: null };
   const p = parseJSON(r.stdout);
-  const strings = (items) => Array.isArray(items) && items.every((item) => typeof item === "string" && item.length > 0);
   if (!p || !["open", "done", "cancelled"].includes(p.state) || typeof p.id !== "string" || !p.id
-    || !strings(p.scope?.kind) || p.scope.kind.length !== 1 || p.scope.kind[0] !== "archived"
-    || !strings(p.scope.repo) || !p.scope.repo.every((repo) => repo.startsWith("/"))
-    || !strings(p.scope.run) || !p.scope.run.every((dir) => dir.startsWith("/")) || !strings(p.scope.topic)
+    || !validCleanScope(p.scope)
     || typeof p.why !== "string" || typeof p.terminal !== "string" || !p.terminal
     || (p.result !== null && typeof p.result !== "string")) {
     return { request: null, error: "clean-request.json 格式不正确，请检查删除申请。" };
   }
-  return { request: p.state === "open" ? p : null, error: null };
+  if (p.state !== "open") return { request: null, error: null };
+  const unsupported = p.scope.kind.filter((kind) => !["archived", "tidy"].includes(kind));
+  if (unsupported.length) return { request: null, error: `面板暂不支持 ${unsupported.join("、")}，请仅申请整理或删除归档。` };
+  return { request: p, error: null };
 }
 
 /**

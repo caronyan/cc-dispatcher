@@ -295,38 +295,71 @@ export function findTopic(topics, id, repo = null) {
   return found;
 }
 
-/** A destructive action needs a complete preview; unreadable plans never enable confirmation. */
-function parseCleanPlan(text, kind) {
-  const data = parseJSON(text), scope = data?.scope, child = data?.kinds?.[kind];
+export function validCleanScope(scope) {
   const strings = (items) => Array.isArray(items) && items.every((item) => typeof item === "string" && item.length > 0);
-  if (!objectJSON(data) || typeof data.plan !== "string" || !/^[0-9a-f]{16}$/.test(data.plan)
-    || !objectJSON(scope) || !strings(scope.kind) || scope.kind.length !== 1 || scope.kind[0] !== kind
-    || !strings(scope.repo) || !scope.repo.every((repo) => repo.startsWith("/"))
-    || !strings(scope.run) || !scope.run.every((dir) => dir.startsWith("/")) || !strings(scope.topic)
-    || !objectJSON(child)) return null;
-  const blocked = child.blocked === null ? [] : typeof child.blocked === "string" && child.blocked ? [child.blocked] : child.blocked;
-  if (!Array.isArray(blocked) || !blocked.every((item) => typeof item === "string")) return null;
-  return { ...child, plan: data.plan, blocked };
+  return objectJSON(scope) && strings(scope.kind) && scope.kind.length > 0 && new Set(scope.kind).size === scope.kind.length
+    && scope.kind.every((kind) => ["archived", "tidy", "orphans", "backups"].includes(kind))
+    && strings(scope.repo) && scope.repo.every((repo) => repo.startsWith("/"))
+    && strings(scope.run) && scope.run.every((dir) => dir.startsWith("/")) && strings(scope.topic)
+    && (scope.include_ended === undefined || scope.include_ended === false);
 }
 
-export function parsePurgePlan(text) {
-  const p = parseCleanPlan(text, "archived");
+const sameSelection = (actual, expected) => actual.length === expected.length && expected.every((item) => actual.includes(item));
+
+/** All requested kinds share one plan ID. Never confirm a partial or wider preview. */
+function parseCleanPlan(text, kinds) {
+  const data = parseJSON(text), scope = data?.scope;
+  if (!objectJSON(data) || typeof data.plan !== "string" || !/^[0-9a-f]{16}$/.test(data.plan)
+    || !validCleanScope(scope) || !sameSelection(scope.kind, kinds)
+    || !objectJSON(data.kinds) || !sameSelection(Object.keys(data.kinds), kinds)) return null;
+  const blocked = new Set();
+  for (const kind of kinds) {
+    const child = data.kinds[kind];
+    if (!objectJSON(child)) return null;
+    const reasons = child.blocked === null ? [] : typeof child.blocked === "string" ? [child.blocked] : child.blocked;
+    if (!Array.isArray(reasons) || !reasons.every((item) => typeof item === "string" && item)) return null;
+    for (const reason of reasons) blocked.add(reason);
+  }
+  return { ...data, blocked: [...blocked] };
+}
+
+export function parsePurgePlan(text, group = {}) {
+  const kinds = group.kinds ?? ["archived"];
+  const data = parseCleanPlan(text, kinds);
+  if (!data || kinds.some((kind) => !["archived", "tidy"].includes(kind))) return null;
+  const { scope, plan, blocked } = data;
+  if (group.kinds && (!sameSelection(scope.repo, group.repos) || !sameSelection(scope.run, group.runs)
+    || !sameSelection(scope.topic, group.topics))) return null;
+  const p = data.kinds.archived;
   const strings = (xs) => Array.isArray(xs) && xs.every((x) => typeof x === "string" && x.length > 0);
-  if (!p || typeof p.plan !== "string" || !p.plan || !strings(p.repos)
+  if (p && (!strings(p.repos)
     || !Array.isArray(p.topics) || !p.topics.every((x) => x && strings([x.repo, x.id]) && typeof x.title === "string")
     || !Array.isArray(p.runs) || !p.runs.every((x) => x && strings([x.repo, x.run]))
     || !strings(p.worktrees) || !Array.isArray(p.branches)
     || !p.branches.every((x) => x && strings([x.repo, x.branch]) && typeof x.merged === "boolean")
     || !Array.isArray(p.sessions?.delete) || !p.sessions.delete.every((x) =>
       x && strings([x.agent, x.id]) && ["helper", "main"].includes(x.role) && strings(x.files))
-    || !Array.isArray(p.sessions?.keep) || !p.sessions.keep.every((x) => x && strings([x.agent, x.id, x.reason]))
-    || !Array.isArray(p.blocked) || !p.blocked.every((x) => typeof x === "string")) return null;
-  return p;
+    || !Array.isArray(p.sessions?.keep) || !p.sessions.keep.every((x) => x && strings([x.agent, x.id, x.reason])))) return null;
+  const result = { ...(p ?? { repos: scope.repo, topics: [], runs: [] }), plan, blocked };
+  const tidy = data.kinds.tidy;
+  if (tidy) {
+    // The CLI executes the individual runs, not the flattened summary (call IDs can repeat).
+    const runs = "run" in tidy ? [tidy] : tidy.runs;
+    if (!Array.isArray(runs) || !runs.every((run) => validTidyRun(run) && scope.repo.includes(runDirRepo(run.run))
+      && (!scope.run.length || scope.topic.length || scope.run.includes(run.run)))
+      || new Set(runs.map((run) => run.run)).size !== runs.length) return null;
+    result.tidyRuns = runs;
+  }
+  return result;
 }
 
 /** Tidy only confirms a complete plan for the selected run. */
 export function parseTidyPlan(text) {
-  const p = parseCleanPlan(text, "tidy");
+  const data = parseCleanPlan(text, ["tidy"]);
+  return data && validTidyRun(data.kinds.tidy) ? { ...data.kinds.tidy, plan: data.plan, blocked: data.blocked } : null;
+}
+
+function validTidyRun(p) {
   const string = (s) => typeof s === "string" && s.length > 0;
   const strings = (xs) => Array.isArray(xs) && xs.every(string);
   const optional = (s) => s === null || string(s);
@@ -344,7 +377,7 @@ export function parseTidyPlan(text) {
   if (new Set(calls).size !== calls.length || new Set(p.unmerged).size !== p.unmerged.length
     || p.unmerged.some((call) => !p.keep.some((c) => c.call === call && c.reason === "unmerged"))
     || p.keep.some((c) => c.reason === "unmerged" && !p.unmerged.includes(c.call))) return null;
-  return p;
+  return true;
 }
 
 const APPROVAL_STATES = ["open", "approved", "failed", "rejected", "answered", "withdrawn"];

@@ -17,9 +17,15 @@ const plan = (extra = {}) => ({
   runs: [], worktrees: [], branches: [], sessions: { delete: [], keep: [] },
   temp: [], batches: { delete: [], trim: [] }, blocked: [], ...extra,
 });
-const cleanJSON = (value) => JSON.stringify({ plan: value?.plan,
-  scope: { kind: ["archived"], repo: value?.repos, run: [], topic: [] },
+const cleanJSON = (value, run = [], topic = []) => JSON.stringify({ plan: value?.plan,
+  scope: { kind: ["archived"], repo: value?.repos, run, topic },
   kinds: { archived: value && { ...value, plan: "aaaaaaaaaaaaaaaa" } } });
+const tidyRun = (run) => ({
+  plan: "bbbbbbbbbbbbbbbb", run, title: "已完成任务", main: { address: null }, unmerged: [],
+  tidy: [{ call: "T1", name: "dev-T1", title: "已合并", kind: "merged", terminal: false,
+    worktree: "/wt/one", branch: "cc/task", refs: [], temp: null }],
+  keep: [{ call: "T2", name: "dev-T2", title: "待提交", reason: "unsaved", text: "有未保存改动" }],
+});
 const request = (id = "req-1") => ({
   id, terminal: "t2", scope: { kind: ["archived"], repo: ["/one", "/two"], run: [], topic: [] },
   why: "请清理\n全部归档记录 $(literal)", state: "open", result: null,
@@ -64,7 +70,7 @@ function harness(initial = snapshot()) {
       return { code: 0, stdout: cleanJSON(plan({
         repos, topics: topics.map((t) => ({ repo: model.topicRepo(t), id: t.id, title: t.title })),
         runs: runs.map((run) => ({ repo: model.topicRepo({ runs: [{ dir: run }] }), run, topic: null })),
-      })) };
+      }), runs, ids) };
     }
     if (args[2] === "request") return { code: 0, stdout: "STATE=done" };
     return { code: 0, stdout: "DELETED_TOPICS=1\nDELETED_RUNS=0\nWORKTREES=0\nBRANCHES=0\nSESSIONS=0\nKEPT_SESSIONS=0" };
@@ -165,6 +171,12 @@ test("request loader reads beside the configured registry and rejects damaged re
     assert.equal((await loader.loadPurgeRequest({ sh })).error, null);
     writeFileSync(join(root, "clean-request.json"), JSON.stringify({ ...request(), state: "done" }));
     assert.equal((await loader.loadPurgeRequest({ sh })).request, null);
+    for (const kind of [[], ["unknown"], ["archived", "archived"], ["tidy", "backups"], ["orphans"]]) {
+      writeFileSync(join(root, "clean-request.json"), JSON.stringify({ ...request(), scope: { ...request().scope, kind } }));
+      const result = await loader.loadPurgeRequest({ sh });
+      assert.equal(result.request, null);
+      assert.match(result.error, /格式|不支持/);
+    }
     for (const text of ["{bad", "null", JSON.stringify({ ...request(), scope: { ...request().scope, repo: ["relative"] } })]) {
       writeFileSync(join(root, "clean-request.json"), text);
       assert.match((await loader.loadPurgeRequest({ sh })).error, /格式/);
@@ -460,6 +472,75 @@ test("clean requests preserve their selected runs and Topics without expanding t
   assert.deepEqual(argsOf(h, "run")[0].args.slice(1), ["clean", "run", "--plan", "1111111111111111",
     "--kind", "archived", "--repo", "/two", "--topic", "B", "--run", "/two/.cc-dispatch/dev-selected"]);
   assert.ok(h.calls.every((call) => call.on === "remote"));
+});
+
+test("mixed requests preview all runs and confirm once with the combined plan and counts", async () => {
+  const h = harness(), panel = h.panel("remote");
+  const scope = { kind: ["archived", "tidy"], repo: ["/one"], run: [], topic: [] };
+  const runs = ["dev-one", "review-two"].map((name) => tidyRun(`/one/.cc-dispatch/${name}`));
+  const preview = { plan: "1234567890abcdef", scope: { ...scope, include_ended: false },
+    kinds: { archived: plan(), tidy: { runs, blocked: null } } };
+  h.request({ ...request(), scope });
+  h.respond(({ args }) => {
+    if (args[2] === "plan") return { code: 0, stdout: JSON.stringify(preview) };
+    if (args[2] === "run") return { code: 0, stdout: "TIDIED=1\nTIDIED=1\nDELETED_TOPICS=1" };
+  });
+  panel.refresh(h.cx); await h.drain();
+  assert.equal(panel.error, null);
+  const p = h.overlays[0].props, d = h.dialog(p); await h.drain();
+  const root = h.render(d, p), text = texts(root).join("\n");
+  assert.match(p.title, /整理.*删除/);
+  for (const label of ["将整理 2 个子 agent，保留 2 个", "有未保存改动", "归档 A", "确认清理", ...runs.map((r) => r.run)]) {
+    assert.ok(text.includes(label), label);
+  }
+  const selection = ["--kind", "archived,tidy", "--repo", "/one"];
+  assert.deepEqual(argsOf(h, "plan")[0].args.slice(1), ["clean", "plan", ...selection, "--json"]);
+  assert.equal(argsOf(h, "run").length, 0);
+  click(root, "go", h.cx); await h.drain();
+  assert.deepEqual(argsOf(h, "run").map((call) => call.args.slice(1)), [["clean", "run", "--plan", preview.plan, ...selection]]);
+  assert.match(values(argsOf(h, "request")[0].args, "--result")[0], /成功 3 项.*整理子 agent 2.*失败 0 项/);
+});
+
+test("tidy-only requests never add archived deletion", async () => {
+  const h = harness(), panel = h.panel(), run = "/one/.cc-dispatch/dev-one";
+  const scope = { kind: ["tidy"], repo: ["/one"], run: [run], topic: [] };
+  h.request({ ...request(), scope });
+  h.respond(({ args }) => {
+    if (args[2] === "plan") return { code: 0, stdout: JSON.stringify({ plan: "1234567890abcdef", scope,
+      kinds: { tidy: { ...tidyRun(run), blocked: null } } }) };
+    if (args[2] === "run") return { code: 0, stdout: "TIDIED=1" };
+  });
+  panel.refresh(h.cx); await h.drain();
+  const p = h.overlays[0].props, d = h.dialog(p); await h.drain();
+  const root = h.render(d, p);
+  assert.doesNotMatch(texts(root).join("\n"), /将删除运行记录|确认删除/);
+  click(root, "go", h.cx); await h.drain();
+  assert.deepEqual(argsOf(h, "run")[0].args.slice(1), ["clean", "run", "--plan", "1234567890abcdef",
+    "--kind", "tidy", "--repo", "/one", "--run", run]);
+  assert.match(d.purgeResult.text, /成功 1 项.*失败 0 项/);
+});
+
+test("partial, blocked or widened previews never enable mixed cleanup", async () => {
+  const h = harness(), panel = h.panel();
+  const scope = { kind: ["tidy", "archived"], repo: ["/one"], run: [], topic: ["A"] };
+  const tidy = { ...tidyRun("/one/.cc-dispatch/dev-one"), blocked: null };
+  const preview = { plan: "1234567890abcdef", scope, kinds: { archived: plan(), tidy } };
+  h.request({ ...request(), scope });
+  panel.refresh(h.cx); await h.drain();
+  for (const value of [
+    { ...preview, kinds: { archived: plan() } },
+    { ...preview, scope: { ...scope, topic: [] } },
+    { ...preview, scope: { ...scope, include_ended: true } },
+    { ...preview, kinds: { archived: plan(), tidy: { ...tidy, run: "/two/.cc-dispatch/dev" } } },
+    { ...preview, kinds: { archived: plan(), tidy: { runs: [{ ...tidy, keep: null }], blocked: null } } },
+    { ...preview, kinds: { archived: plan(), tidy: { ...tidy, blocked: "先迁移" } } },
+  ]) {
+    h.respond(() => ({ code: 0, stdout: JSON.stringify(value) }));
+    const p = h.overlays[0].props, d = h.dialog(p); await h.drain();
+    assert.equal(byId(h.render(d, p), "go").attrs.on_click, undefined);
+    d.runPurge(h.cx, p); await h.drain();
+  }
+  assert.equal(argsOf(h, "run").length, 0);
 });
 
 test("a request remains open after PLAN_CHANGED and records partial failures when finally executed", async () => {
