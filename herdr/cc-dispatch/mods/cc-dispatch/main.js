@@ -1437,6 +1437,7 @@ export default class Dispatch extends View {
       parts.push(...this.addingRows(t, "task", topic));
       if (!topic.archived && !topic.deleting) parts.push(h_flex().px(8).pt(6).pb(2)
         .child(action(`add-task-${topicKey(topic)}`, "+ Task", "task", t, () => this.openForm("task", topic), { color: t.accent })));
+      if (topic.gigs?.length) parts.push(this.renderGigs(t, topic));
       parts.push(this.renderBacklog(t, topic));
     }
     // One card: the first part takes the top edge and the gap above, the last the bottom edge.
@@ -1943,6 +1944,32 @@ export default class Dispatch extends View {
           .flatMap((group) => group.tasks.filter((item) => item.blocks)
             .map((item) => `${group.title}·${item.id} · ${item.title} · ${MARK_WORDS[item.status] ?? item.status}${item.pendingBlock ? " · 待批准" : ""}`)), programs: this.programs,
         cards: taskCards(task) } });
+  }
+
+  // The Topic's gigs: work a conversation handed straight to a helper, shown above the backlog in the same frame.
+  renderGigs(t, topic) {
+    const key = `gigs|${topicKey(topic)}`, folded = this.groupFold.get(key) ?? true;
+    const box = v_flex().flex_none().mx(8).mt(8).rounded(7).border_1().border_color(t.border).bg(t.background).overflow_hidden()
+      .child(h_flex().id(key).min_h(34).pl(10).pr(8).py(5).gap(7).items_center()
+        .cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { this.groupFold.set(key, !folded); cx.notify(); })
+        .child(icon(folded ? "chevron-right" : "chevron-down", 11, t.muted))
+        .child(icon("bot", 13, t.muted))
+        .child(div().text_size(S().small).font_semibold().text_color(t.muted).child("临时"))
+        .child(pill(t, `${topic.gigs.length} 条`, t.muted))
+        .child(div().flex_1()));
+    if (folded) return box;
+    for (const gig of topic.gigs) {
+      const done = gig.status === "done";
+      box.child(v_flex().id(`${key}|${gig.id}`).flex_none().border_t(1).border_color(t.border)
+        .child(h_flex().px(12).py(7).gap(7).items_center()
+          .child(div().flex_1().min_w(0).truncate().tooltip(gig.title).text_size(S().small).child(gig.title))
+          .child(pill(t, done ? "已完成" : "进行中", done ? t.done : t.accent))
+          .when(Boolean(gig.summaryLine), (el) => el.child(div().flex_1().min_w(0).truncate().tooltip(gig.summaryLine)
+            .text_size(S().small).text_color(t.muted).child(gig.summaryLine))))
+        .children((gig.run?.calls ?? []).map((c) => this.renderCall(t, c))));
+    }
+    return box;
   }
 
   renderBacklog(t, topic) {

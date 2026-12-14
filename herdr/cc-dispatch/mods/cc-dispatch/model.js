@@ -505,7 +505,7 @@ export const repoOf = (runDir) => runDirRepo(runDir) ?? parentOf(parentOf(runDir
 /** The skill a run folder belongs to, the way hd_dispatch.py names it. */
 export function kindOf(runDir) {
   const k = baseName(runDir).split("-", 1)[0];
-  return KINDS.includes(k) ? k : "dev";
+  return k === "gig" || KINDS.includes(k) ? k : "dev";
 }
 
 /** Run-parent folders (…/.cc-dispatch) to read: the shown repo's, and every live helper's. */
@@ -784,7 +784,7 @@ const requestView = (r) => objectJSON(r) ? {
   at: epochMs(r.at) ?? 0, deliveredAt: epochMs(r.delivered_at), deliveredTo: r.delivered_to ?? null,
 } : null;
 
-/** Topics and their bound Tasks as the panel shows them. */
+/** Topics and their bound Tasks and gigs as the panel shows them. */
 export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
   const list = [], allRuns = runs ?? [];
   const index = runIndex(allRuns), summaryRepos = new Map();
@@ -803,7 +803,7 @@ export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
       ownerNotes: objectJSON(raw.owner_notes) ? raw.owner_notes : null,
       release: objectJSON(raw.release) ? raw.release : null,
       imported: objectJSON(raw.imported) ? raw.imported : null,
-      createdAt: epochMs(raw.created_at) ?? 0, tasks: [], backlog: [], runs: [], updatedAt: 0,
+      createdAt: epochMs(raw.created_at) ?? 0, tasks: [], gigs: [], backlog: [], runs: [], updatedAt: 0,
       follows: Array.isArray(raw.follows) ? raw.follows.filter((id) => typeof id === "string") : [],
       messages: { unacked: 0, openIn: 0, answersUnacked: 0, openOut: 0 },
       approvals: approvals ?? parseApprovals(null),
@@ -832,10 +832,19 @@ export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
       };
       taskContexts.set(task, { state: run ? states[run.dir] ?? {} : {}, runs: run ? index.repos.get(runRepo(run)) : [] });
       topic.tasks.push(task);
-      if (run) {
-        if (!topic.runs.includes(run)) topic.runs.push(run);
-      }
+      if (run && !topic.runs.includes(run)) topic.runs.push(run);
     }
+    for (const [id, g] of Object.entries(raw.gigs ?? {})) {
+      if (!objectJSON(g)) continue;
+      const run = boundRun(index, raw, g.run), finishedAt = epochMs(g.finished_at);
+      topic.gigs.push({
+        id, title: g.title ?? id, agent: g.agent ?? null, mode: g.mode ?? null,
+        createdAt: epochMs(g.created_at) ?? 0, finishedAt, summaryLine: g.summary_line ?? null,
+        status: finishedAt == null ? "running" : "done", run,
+      });
+      if (run && !topic.runs.includes(run)) topic.runs.push(run);
+    }
+    topic.gigs.sort((a, b) => b.createdAt - a.createdAt);
     topic.backlog = (Array.isArray(backlog?.items) ? backlog.items : []).filter(objectJSON).map((b) => ({
       id: b.id, text: b.text ?? "", status: b.status ?? "open", request: requestView(b.request),
       taskIds: Array.isArray(b.task_ids) ? [...b.task_ids] : [],
@@ -875,6 +884,7 @@ export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
       ...topic.ownerChanges.map((change) => epochMs(change.at) || 0),
       ...[...topic.approvals.open, ...topic.approvals.history].flatMap((item) => [item.createdAt, item.decidedAt || 0]),
       ...topic.tasks.flatMap((t) => [t.createdAt, t.startedAt || 0, t.finishedAt || 0, t.abandonedAt || 0, t.request?.at || 0, t.request?.deliveredAt || 0]),
+      ...topic.gigs.flatMap((g) => [g.createdAt, g.finishedAt ?? 0]),
       ...topic.backlog.flatMap((b) => [b.updatedAt, b.request?.at || 0, b.request?.deliveredAt || 0]),
       ...topic.runs.map((r) => r.lastAt || r.startedAt || 0));
   }

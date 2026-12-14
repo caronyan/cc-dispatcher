@@ -11,6 +11,10 @@ Task 内按卡片分组：卡片自身一行，复核、诊断等附属调用缩
 不属于卡片的已结束调用折叠成「已完成 N 个」，其余照常列出；已整理调用并入各自分组，
 仍能点开回报，已整理的写代码调用只显示回报。
 
+在对话中直接委派给子 agent 的临时工作（gig）归入当前 Topic。展开 Topic 后，backlog 上方的
+「临时」分组显示数量。点击分组可查看每个 gig 的标题、状态（进行中或已完成）、一句结果和下方的
+子 agent 调用。没有 gig 时隐藏该分组。gig 从对话发起，面板和新建 Task 表单都不提供创建入口。
+
 ## Install
 
 `./install.sh` at the repository root copies `mods/cc-dispatch/` to `~/.config/herdr-app/mods/` and
@@ -48,6 +52,9 @@ mod's icons through one).
 - `.cc-dispatch/topics/*/topic.json` 提供负责人、Task 绑定、`depends_on`、`follows`、
   `owner_changes`、`owner_notes`、`release` 和 `imported`；`buildTopics` 映射为
   `ownerChanges`、`ownerNotes`、`release`、`imported`，`topicProps` 继续透传 `release`。
+- `topic.json` 的 `gigs` 保存临时工作记录。面板按 `gigs[<id>].run` 找到同仓库的
+  `.cc-dispatch/gig-<YYYYMMDD-HHMMSS>-<4位hex>/`，从 `agents/<call>/meta.json`
+  和实时终端读取调用名、agent 与状态。缺少运行目录时仍显示 gig 本身。
 - `.cc-dispatch/topics/<id>/summary.md` 汇总 Task 结论，`decisions.md` 只追加决定记录；
   本 Topic 的完成通知在信箱中用 `reason=finished|abandoned|stopped` 区分。
 - `.cc-dispatch/handoffs/<id>/` 保存交接批次 `batch.json` 和统一提示 `prompt.md`；
@@ -108,8 +115,8 @@ Task 开工不接手 Topic。Task 主 agent 收尾把结论和产物写回摘要
 整理讨论，也可直接交接，不依赖它响应。新负责人加载 cc-herdr-dispatch-topic，用
 `python3 $HD takeover --batch <批次目录>` 接手，读取说明、摘要和决定记录；暂停的 Topic 保持暂停。
 
-Task 行的机器人图标是 Task 菜单：主 agent 还在时“跳到 Task 对话”，对话关了且记有 session 时
-“唤回原 session”，以及“交接给新的 agent”。交接只交出该运行及其 Task，不换 Topic 负责人。确认后面板用
+Task 行的终端图标“定位到 Task 终端”在主 agent 终端还在时跳过去。机器人图标是 Task 菜单：对话关了且记有
+session 时“唤回原 session”，以及“交接给新的 agent”。交接只交出该运行及其 Task，不换 Topic 负责人。确认后面板用
 `python3 $HD release --run $RD`，从 `PROMPT=` 取批次提示，新主 agent 用 `takeover --batch` 接手。
 运行 handoff 行的“复制提示”优先读 `control.batch` 的 `prompt.md`，否则读 `control.prompt`。
 接手者读运行状态、回报、worktree 和 git 现状，复述进度、待决与实际范围，经用户确认后继续。
