@@ -2010,9 +2010,11 @@ export default class Dispatch extends View {
       .child(h_flex().id(`tasksum-${key}`).size(22).flex_none().justify_center().items_center().rounded(6)
         .tooltip("Task 摘要").cursor_pointer().hover((s) => s.bg(t.hover)).on_mouse_down("left", stop)
         .on_click((_e, cx) => { cx?.stop_propagation(); this.openTaskSummary(topic, task); }).child(icon("file", 13, t.muted)))
-      .when(canTidy, (el) => el.child(action(`tidy-${key}`, "整理", "archive", t, (_e, cx) => {
-        cx?.stop_propagation(); this.openTidy(topic, task);
-      })))
+      .when(canTidy, (el) => el.child(
+        h_flex().id(`tidy-${key}`).size(22).flex_none().justify_center().items_center().rounded(6)
+          .tooltip("整理已完成的子 agent").cursor_pointer().hover((s) => s.bg(t.hover)).on_mouse_down("left", stop)
+          .on_click((_e, cx) => { cx?.stop_propagation(); this.openTidy(topic, task); })
+          .child(icon("archive", 13, t.muted))))
       .when(!pending && Boolean(task.runDir || r), (el) => el.child(this.renderTaskAgentMenu(t, topic, task, key, group)))
       .children(pending ? [this.pendingChip(t, `pending-${key}`, pending)] : task.abandonedAt == null ? this.controlButtons(t, r, topic, task) : []));
     for (const { dep, text } of warnings) {
