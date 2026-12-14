@@ -1402,11 +1402,11 @@ export default class Dispatch extends View {
     const pending = this.pendingOf(topic);
     const accentEdge = paused ? t.ansi3 : waiting ? t.blocked : running ? t.working : active ? t.accent : null;
     const frame = paused ? t.ansi3 : waiting ? t.blocked : active ? tint(t.accent, "99") : tint(t.muted, "77");
-    const topicRow = h_flex().id("sticky-topic").h(STICKY_TOPIC_H).flex_none().pl(10).pr(8).gap(7).items_center()
+    const topicRow = h_flex().id("sticky-topic").h(STICKY_TOPIC_H).flex_none().pl(8).pr(8).gap(7).items_center()
       .bg(t.raised).cursor_pointer().hover((s) => s.bg(t.hover))
-      .when(Boolean(accentEdge), (el) => el.border_l(3).border_color(accentEdge))
       .tooltip(`${topic.title} · 点击回到 Topic 顶部`)
       .on_click((_e, cx) => { this.jump = { key: `topic:${tKey}`, steps: 1 }; cx.notify(); })
+      .when(Boolean(accentEdge), (el) => el.child(div().w(3).h(16).flex_none().rounded_full().bg(accentEdge)))
       .child(dot(t, waiting ? "blocked" : running ? "working" : active ? "review" : "done", paused ? { state: "paused" } : topic.deleting ? { state: "stopping" } : null))
       .child(div().flex_1().min_w(0).truncate().tooltip(`${topic.title} · 点击回到 Topic 顶部`).text_size(S().body).font_semibold()
         .text_color(topic.archived || pending ? t.muted : t.foreground).child(topic.title))
@@ -1628,11 +1628,11 @@ export default class Dispatch extends View {
     const pending = this.pendingOf(topic);
     const lit = this.flash?.key === `topic:${topicKey(topic)}`;
     const accentEdge = paused ? t.ansi3 : waiting ? t.blocked : running ? t.working : active ? t.accent : null;
-    const head = h_flex().id(`topic-${topicKey(topic)}`).min_h(40).flex_none().pl(10).pr(8).py(6).gap(7).items_center().bg(t.raised)
+    const head = h_flex().id(`topic-${topicKey(topic)}`).min_h(40).flex_none().pl(8).pr(8).py(6).gap(7).items_center().bg(t.raised)
       .cursor_pointer().hover((s) => s.bg(t.hover))
-      .when(lit, (el) => el.bg(t.selected).border_l(3).border_color(t.accent))
-      .when(!lit && Boolean(accentEdge), (el) => el.border_l(3).border_color(accentEdge))
+      .when(lit, (el) => el.bg(t.selected))
       .on_click((_e, cx) => { this.fold.set(topicKey(topic), !folded); cx.notify(); })
+      .when(lit || Boolean(accentEdge), (el) => el.child(div().w(3).h(18).flex_none().rounded_full().bg(lit ? t.accent : accentEdge)))
       .child(icon(folded ? "chevron-right" : "chevron-down", 12, t.muted))
       .child(dot(t, waiting ? "blocked" : running ? "working" : active ? "review" : "done", paused ? { state: "paused" } : topic.deleting ? { state: "stopping" } : null))
       .child(div().flex_1().min_w(0).truncate().tooltip(String(topic.title)).text_size(S().body).font_semibold().text_color(lit ? t.accent : topic.archived || pending ? t.muted : t.foreground).child(topic.title))
