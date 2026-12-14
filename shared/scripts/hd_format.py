@@ -1,4 +1,6 @@
 """Repository data versions and the shared lock for maintenance operations."""
+from __future__ import annotations
+
 import fcntl
 import hashlib
 import json

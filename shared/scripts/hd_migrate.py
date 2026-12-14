@@ -1,4 +1,6 @@
 """Preview, freeze and replace repository data, retaining independent backups."""
+from __future__ import annotations
+
 import fcntl
 import hashlib
 import json

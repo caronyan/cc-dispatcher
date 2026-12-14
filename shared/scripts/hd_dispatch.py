@@ -189,6 +189,8 @@ While a run is not running: run and send refuse (RUN_CONTROL=<state>, exit 3); c
 wait reports nothing and retries nothing: it waits while paused or stopping and ends with
 RUN_CONTROL=paused (at its timeout) or RUN_CONTROL=stopped STOP_REPORT=<path>.
 """
+from __future__ import annotations
+
 import argparse
 import contextlib
 import copy
