@@ -3410,7 +3410,7 @@ export default class Dispatch extends View {
       live && cell(`peek-${c.key}`, "查看", "eye", () => goTo(c.address, c.parent)),
     ], live && square(`kill-${c.key}`, "清理", "trash", () => openOverlay({
       mod: "cc-dispatch", kind: "dialog", width: 440, height: 220,
-      props: { role: "cleanup", address: c.address, call: c.call, name: c.name, on, dir: c.runDir, hd: this.runs.find((r) => r.dir === c.runDir)?.hd ?? c.hd } }), t.ansi1));
+      props: { role: "call-cleanup", address: c.address, call: c.call, name: c.name, on, dir: c.runDir, hd: this.runs.find((r) => r.dir === c.runDir)?.hd ?? c.hd } }), t.ansi1));
     // Ask: a message to its main agent. A card parked for you offers your two answers instead.
     // Hand over: freeze it and start another agent (or a fresh session of the same one) on its task.
     const run = this.runs.find((r) => r.dir === c.runDir) ?? null;
@@ -4814,7 +4814,7 @@ export default class Dispatch extends View {
         problem && note(t, problem, t.ansi1),
       ], [dialogButton("cancel", "取消", t, close), dialogButton("go", this.sending ? "发送中…" : "发送", t, go, "primary", !problem && !this.sending)], close);
     }
-    if (p.role === "cleanup") {
+    if (p.role === "call-cleanup") {
       const go = (_e, cx) => {
         if (this.sending) return;
         this.sending = true; cx.notify();

@@ -27,7 +27,7 @@ function cleanupDialog(result) {
     ...model, ...loader, View: class {},
     div: node, h_flex: node, v_flex: node, svg: node,
     settings: () => ({}), theme: () => ({}),
-    blockProps: () => ({ role: "cleanup", name: "dev-a", call: "a",
+    blockProps: () => ({ role: "call-cleanup", name: "dev-a", call: "a",
       address: "t101", dir: "/r/.cc-dispatch/dev-x", hd: "/hd.py", overlay: "dialog" }),
     closeOverlay() { closed++; },
     exec: async (...args) => { calls.push(args); return result; },
