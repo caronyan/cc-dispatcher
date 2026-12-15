@@ -1436,7 +1436,7 @@ def working_helpers() -> list:
 
 def queue_rows() -> list:
     """The queue in order, without the calls of runs that are gone or no longer running and places offered
-    too long ago. Read under queue_lock."""
+    too long ago. Legacy probes never run wait, so age them from enqueue time. Read under queue_lock."""
     rows, now = read_json(QUEUE, []), time.time()
     found = []
     outdated = set()
@@ -1450,10 +1450,13 @@ def queue_rows() -> list:
                 out(outdated=repo)
                 outdated.add(repo)
             continue
+        since = row.get("offered")
+        if since is None and run_kind(run) == "probe":
+            since = row.get("at", 0)
         if (run.is_dir() and not (run / "archived").exists()
                 and not (run_kind(run) == "gig" and read_json(run / "state.json", {}).get("finished"))
                 and control(run)["state"] in ("running", "paused")
-                and now - (row.get("offered") or now) < OFFER_TTL):
+                and (since is None or now - since < OFFER_TTL)):
             found.append(row)
     return found
 
@@ -1471,6 +1474,10 @@ def take_place(run: Path, call: str, title):
             rows.pop(ahead)
         write_json(QUEUE, rows)
         return
+    if run_kind(run) == "probe":
+        write_json(QUEUE, rows)
+        out(probe="failed", working=used, limit=limit, retryable="yes")
+        fail(f"全机子 agent 名额已满（上限 {limit}），请稍后重试 probe", failure="capacity", code=3)
     if ahead == len(rows):
         rows.append({"run": str(run), "call": call, "title": title, "kind": run_kind(run), "at": int(time.time())})
     write_json(QUEUE, rows)
@@ -9896,7 +9903,7 @@ def cmd_stop(a):
         held_line(run)
         return
     print(f"stopping {run} at {datetime.now():%Y-%m-%d %H:%M:%S}")
-    asked, parent = {}, None
+    asked, parent = {}, c.get("owner")
     for call in calls(run):
         meta = load(run, call)
         parent = parent or meta.get("parent")
@@ -9981,9 +9988,16 @@ def cmd_stop(a):
     record_run_end(run, "stopped", "用户终止了运行")
     notified = False
     if parent:
-        g = hc_json("get", parent)
-        if g and "error" not in g and g.get("state") == "live":
-            notified = hc("send", parent, STOP_NOTE.format(run=run.name, report=report)).returncode == 0
+        g = hc_json("get", parent, observation=True)
+        if main_presence(g) == "absent":
+            print(f"主终端 {parent} 已不存在或主 agent 已退出，跳过中断和通知。")
+        elif g and g.get("state") == "live":
+            if (g.get("status") or {}).get("state") == "working" and not interrupt({"address": parent}):
+                print(f"未能中断主终端 {parent}，仍尝试发送终止通知。")
+            sent = hc_json("send", parent, STOP_NOTE.format(run=run.name, report=report))
+            notified = bool(sent and sent.get("started"))
+        else:
+            print(f"无法确认主终端 {parent} 的状态，跳过中断和通知。")
     out(stopped=run.name, stop_report=report, notified="yes" if notified else "no")
 
 
@@ -10005,6 +10019,8 @@ def cmd_probe(_):
         with contextlib.redirect_stdout(buf):
             cmd_run(ns)
     except SystemExit:
+        if not meta_path(run, "probe").exists():
+            shutil.rmtree(run, ignore_errors=True)
         print(buf.getvalue().strip())
         return
     meta = load(run, "probe")
@@ -10017,7 +10033,6 @@ def cmd_probe(_):
     screen = hc("read", meta["name"], "--lines", "60").stdout
     hc("kill", meta["name"])
     hc("rm", meta["name"])
-    import shutil
     shutil.rmtree(HOME / run_tag(run), ignore_errors=True)
     shutil.rmtree(run, ignore_errors=True)
     if verdict == "REPORT_OK":

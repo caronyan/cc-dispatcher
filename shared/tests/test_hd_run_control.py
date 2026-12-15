@@ -292,6 +292,26 @@ class CallContainment(RunFixture):
 
 
 class TopicRunControl(RunFixture):
+    def test_topic_stop_interrupts_and_notifies_the_run_owner_before_the_first_call(self):
+        run = self.topic_runs()[0]
+        self.w.set_terminals({"main": {"address": "t2", "status": "working"}})
+        output = self.topic_command("stop")
+        calls = self.w.hc_state()["calls"]
+        actions = [args[0] for args in calls if args[0] in ("interrupt", "send") and args[1] == "t2"]
+        self.assertEqual(actions, ["interrupt", "send"])
+        self.assertIn(self.hd.STOP_NOTE.format(run=run.name, report=run / "stop.md"),
+                      self.w.hc_state()["terminals"]["main"]["sent"])
+        self.assertIn("NOTIFIED=yes", output)
+        self.assertEqual(self.hd.control(run)["state"], "stopped")
+
+    def test_topic_stop_finishes_and_reports_a_missing_owner_before_the_first_call(self):
+        run = self.topic_runs()[0]
+        output = self.topic_command("stop")
+        self.assertEqual(self.hd.control(run)["state"], "stopped")
+        self.assertIn("主终端 t2 已不存在", output)
+        self.assertIn("NOTIFIED=no", output)
+        self.assertFalse(any(args[0] in ("interrupt", "send") for args in self.w.hc_state()["calls"]))
+
     def test_topic_controller_can_pause_resume_and_stop_runs_with_distinct_controllers(self):
         runs = self.topic_runs()
         self.hd.set_control(runs[1], state="paused", held=[])

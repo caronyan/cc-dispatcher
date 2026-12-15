@@ -43,6 +43,30 @@ class GlobalQueue(RunFixture):
     def queued(self):
         return [(Path(r["run"]).name, r["call"]) for r in self.hd.read_json(self.hd.QUEUE, [])]
 
+    def test_full_probe_reports_retryable_capacity_without_taking_a_queue_position(self):
+        run = self.run_dir("dev-a")
+        self.take(run, "probe", 2)  # A regular call can have the same name.
+        with mock.patch.object(self.hd, "working_helpers", return_value=["x", "y"]):
+            text = self.direct("probe")
+        self.assertIn("PROBE=failed", text)
+        self.assertIn("FAILURE=capacity", text)
+        self.assertIn("RETRYABLE=yes", text)
+        self.assertNotIn("QUEUED=", text)
+        self.assertFalse(list(self.w.home.glob("probe-*")))
+        self.assertEqual(self.queued(), [("dev-a", "probe")])
+        self.assertEqual(self.take(run, "probe", 1)[0], None)
+
+    def test_an_old_unoffered_probe_cannot_block_a_regular_dispatch(self):
+        probe = self.run_dir("probe-old")
+        old = int(time.time()) - self.hd.OFFER_TTL - 1
+        self.hd.write_json(self.hd.QUEUE, [
+            {"run": str(probe), "call": "probe", "kind": "probe", "at": old},
+            {"run": str(self.w.run_dir), "call": "T1", "kind": "dev", "at": old},
+        ])
+        self.assertEqual(self.take(self.w.run_dir, "T2", 1)[0], 3, "a regular waiter keeps its place")
+        self.assertEqual(self.queued(), [("dev-x", "T1"), ("dev-x", "T2")])
+        self.assertEqual(self.take(self.w.run_dir, "T1", 1)[0], None)
+
     def test_full_places_queue_calls_in_order_and_earlier_ones_go_first(self):
         a, b = self.run_dir("dev-a"), self.run_dir("dev-b")
         self.assertEqual(self.take(a, "T1", 1)[0], None, "a free place starts at once")
