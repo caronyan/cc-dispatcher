@@ -1238,6 +1238,27 @@ export function timelineTasks(topic) {
     || a.id.localeCompare(b.id, undefined, { numeric: true }));
 }
 
+export const TIMELINE_KEPT = 3; // tasks shown at first in the stats timeline, active/queued included
+export const TIMELINE_MORE = 5; // each "earlier" click shows this many more
+
+/**
+ * What the Topic stats timeline shows: newest first. Active, waiting-on-you and queued Tasks are
+ * always shown at the top, followed by finished Tasks newest first, filling up to TIMELINE_KEPT rows
+ * in all, plus `more` earlier ones.
+ */
+export function statsTimelineView(topic, more = 0) {
+  const ordered = timelineTasks(topic).reverse();
+  const current = ordered.filter((task) => taskGroup(task, topic) !== "done");
+  const ended = ordered.filter((task) => taskGroup(task, topic) === "done");
+  const base = Math.max(0, TIMELINE_KEPT - current.length);
+  const n = base + Math.max(0, more);
+  return {
+    tasks: [...current, ...ended.slice(0, n)],
+    hidden: Math.max(0, ended.length - n),
+    more: Math.min(Math.max(0, more), Math.max(0, ended.length - base)),
+  };
+}
+
 /** The Task this one follows on from in its own Topic (what it was started for, or the first it waits on), or null. */
 export function taskSource(task, topic) {
   if (task.parentTask) return topic.tasks.find((x) => x.id === task.parentTask) ?? null;

@@ -15,7 +15,7 @@ import {
   agentIn, mainLive, needsTakeover, takeoverBanner, skillOf, canTakeOverTask, taskHandoff,
   ASKS_SEP, ANSWERS_SEP, parseAsks, pendingItems, itemLine, answerRecord, answerText, LIST_SCRIPT, ANSWER_SCRIPT,
   FORMAT_SEP, parseFormats, parseMessageSummaries,
-  TOPIC_SEP, BACKLOG_SEP, STATE_SEP, parseTopics, parseStates, buildTopics, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicKey,
+  TOPIC_SEP, BACKLOG_SEP, STATE_SEP, parseTopics, parseStates, buildTopics, taskGroup, timelineTasks, statsTimelineView, TIMELINE_KEPT, TIMELINE_MORE, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicKey,
 } from "../cc-dispatch/mods/cc-dispatch/model.js";
 
 const metaDefaults = {
@@ -1583,6 +1583,42 @@ test("Tasks follow the timeline: by start, drafts last; a finished Task suggests
   assert.match(nextDraft({ ...research, kind: "design" }, "review").detail, /审查这份方案。$/);
   assert.match(nextDraft(research, "design").detail, /根据输入出方案。$/);
   assert.match(nextDraft(dev, "report").title, /^汇报：/);
+});
+
+test("statsTimelineView lists newest Tasks first, keeps active/queued on top and folds older finished history", () => {
+  const T = (id, extra = {}) => ({ id, kind: "dev", title: id, run: null, runDir: null, request: null, dependsOn: [], parentTask: null, artifacts: [], ...extra });
+  const done = Array.from({ length: 8 }, (_, i) => T(`k${i + 1}`, {
+    startedAt: (i + 1) * 1000, finishedAt: (i + 1) * 1000 + 500, runDir: `/r/d${i + 1}`,
+  }));
+  const active = T("k9", { startedAt: 2500, runDir: "/r/a9" }); // started earlier than k3..k8, still active
+  const draft = T("k10", { createdAt: 9999 });
+  const topic = { id: "t1", tasks: [...done, active, draft], runs: [] };
+
+  // Initial view: queued + active always on top, then newest finished filling up to TIMELINE_KEPT (3)
+  const v0 = statsTimelineView(topic, 0);
+  assert.deepEqual(v0.tasks.map((x) => x.id), ["k10", "k9", "k8"]);
+  assert.equal(v0.hidden, 7);
+  assert.equal(v0.more, 0);
+
+  // Expanding once shows TIMELINE_MORE (5) more finished Tasks in reverse chronological order
+  const v1 = statsTimelineView(topic, TIMELINE_MORE);
+  assert.deepEqual(v1.tasks.map((x) => x.id), ["k10", "k9", "k8", "k7", "k6", "k5", "k4", "k3"]);
+  assert.equal(v1.hidden, 2);
+  assert.equal(v1.more, 5);
+
+  // Expanding past the end clamps `more` to the remaining finished count
+  const v2 = statsTimelineView(topic, TIMELINE_MORE * 2);
+  assert.deepEqual(v2.tasks.map((x) => x.id), ["k10", "k9", "k8", "k7", "k6", "k5", "k4", "k3", "k2", "k1"]);
+  assert.equal(v2.hidden, 0);
+  assert.equal(v2.more, 7);
+
+  // Finished-only Topic shows the newest TIMELINE_KEPT Tasks first
+  const endedTopic = { id: "t2", tasks: done, runs: [] };
+  const e0 = statsTimelineView(endedTopic, 0);
+  assert.equal(TIMELINE_KEPT, 3);
+  assert.deepEqual(e0.tasks.map((x) => x.id), ["k8", "k7", "k6"]);
+  assert.equal(e0.hidden, 5);
+  assert.equal(e0.more, 0);
 });
 
 

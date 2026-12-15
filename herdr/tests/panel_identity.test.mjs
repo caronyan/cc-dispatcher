@@ -166,6 +166,21 @@ test("folds, group folds, background history and jumps affect only their source 
   click(history, `bg-more-${taskKey(one)}`, h.cx);
   assert.equal(panel.bgMore.get(taskKey(one)), bg.BG_MORE);
   assert.equal(panel.bgMore.has(taskKey(two)), false);
+  const doneTasks = Array.from({ length: 6 }, (_, i) => ({
+    id: `k${i + 1}`, kind: "dev", title: `Task ${i + 1}`, startedAt: (i + 1) * 1000, finishedAt: (i + 1) * 1000 + 500,
+    runDir: `/one/.cc-dispatch/dev-${i + 1}`, artifacts: [], dependsOn: [],
+  }));
+  const many = { ...one, tasks: doneTasks };
+  const statsBox = panel.renderStats({}, many, { elapsed: 60000, commands: 12, files: 3, known: true, tokens: null, cards: null });
+  const visibleGoto = elements(statsBox).map((el) => el.attrs.id).filter((id) => id?.startsWith("goto-"));
+  assert.deepEqual(visibleGoto, [`goto-${taskKey(many, "k6")}`, `goto-${taskKey(many, "k5")}`, `goto-${taskKey(many, "k4")}`]);
+  click(statsBox, `timeline-more-${model.topicKey(many)}`, h.cx);
+  assert.equal(panel.timelineMore.get(model.topicKey(many)), model.TIMELINE_MORE);
+  assert.equal(panel.timelineMore.has(model.topicKey(two)), false);
+  const expandedBox = panel.renderStats({}, many, { elapsed: 60000, commands: 12, files: 3, known: true, tokens: null, cards: null });
+  assert.equal(elements(expandedBox).filter((el) => el.attrs.id?.startsWith("goto-")).length, 6);
+  click(expandedBox, `timeline-less-${model.topicKey(many)}`, h.cx);
+  assert.equal(panel.timelineMore.has(model.topicKey(many)), false);
 });
 
 test("Task summaries and approval applicants resolve titles within the source repository", () => {

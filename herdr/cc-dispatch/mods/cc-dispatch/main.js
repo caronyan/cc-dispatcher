@@ -3,7 +3,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, TextareaState, Textarea, InputState, Input, ScrollHandle, Popover } from "gpui-base";
 import { exec, hc, run, spaces, agents, terminals, panes, focused, theme, settings, layout, openOverlay, closeOverlay, readTextFile, knownAgents, checking, notify, props as blockProps } from "herdr";
-import { statsKey, callTags, callStage, groupCalls, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, runSpace, repoSpaces, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, mainLive, taskHandoff, canTakeOverTask, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicRepo, topicKey, findTopic, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, parsePurgePlan, parseTidyPlan, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, completionNotice, decisionCount, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice, mainKey, ownerPresence, previousOwner, topicExportName, STICKY_TOPIC_H, STICKY_TASK_H, stickyHeaders, stickySignature } from "./model.js";
+import { statsKey, callTags, callStage, groupCalls, runStage, FINISHING_STAGES, cardCounts, runCards, cardView, CARD_WORDS, parkedWhy, STAGE_WORDS, splitBySpace, runSpace, repoSpaces, ago, handoffAsks, handoffText, baseName, agentTag, agentLabel, weakIsolation, canHandOver, AGENTS, resultMarkdown, roundsMarkdown, resultDoc, taskDoc, MARKDOWN_LIMIT, controlOps, controlBanner, needsTakeover, mainLive, taskHandoff, canTakeOverTask, takeoverBanner, runQuotaAgent, quotaView, pendingItems, itemLine, answerRecord, answerText, answerWords, failureWord, callLabel, taskGroup, timelineTasks, statsTimelineView, TIMELINE_MORE, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicDir, topicRepo, topicKey, findTopic, topicTimeline, taskCards, reportGist, orderTopics, parseJSON, parsePurgePlan, parseTidyPlan, dependsState, dependencyText, dependencyChoices, taskRefs, taskBlockRefs, messageGroups, completionNotice, decisionCount, APPROVAL_WORDS, approvalOperation, SAVE_SCRIPT, OPEN_SCRIPT, IMPORT_SCRIPT, discussionName, importPath, discussionPreview, exportNote, importNote, discussionNotice, mainKey, ownerPresence, previousOwner, topicExportName, STICKY_TOPIC_H, STICKY_TASK_H, stickyHeaders, stickySignature } from "./model.js";
 import { findRepo, knownRoots, loadPurgeRequest, loadRuns, loadReport, loadTasks, loadDiff, loadEvents, loadStopReport, loadHandoff, loadHandoffPrompt, controlRun, handOver, earlierReports, loadStats, loadBg, loadOutput, loadLive, loadQuota, saveAnswer, topicCmd, loadSummary, loadDecisions, loadOwnerDraft } from "./loader.js";
 import { assignTasks, bgView, bgSummary, liveMarkdown, BG_MORE } from "./bg.js";
 import { topicTotals, callSpend, fmtTok, fmtDur } from "./stats.js";
@@ -618,7 +618,7 @@ export default class Dispatch extends View {
     }
     if (this.role !== "panel") return;
     this.runs = []; this.topics = []; this.states = {}; this.formats = {}; this.error = null; this.repo = null; this.on = null; this.ctxKey = null; this.place = null; this.liveKey = null;
-    this.open = null; this.fold = new Map(); this.groupFold = new Map(); this.bgMore = new Map(); this.showOld = false; this.showArchived = false; this.headerMenu = null; this.loading = false; this.token = 0; this.lastAgent = null;
+    this.open = null; this.fold = new Map(); this.groupFold = new Map(); this.bgMore = new Map(); this.timelineMore = new Map(); this.showOld = false; this.showArchived = false; this.headerMenu = null; this.loading = false; this.token = 0; this.lastAgent = null;
     this.stats = { calls: {}, runs: {}, finished: {}, pending: {} }; this.statsFor = new Map(); this.statsBusy = false;
     this.bg = { runs: {}, sessions: {} };
     this.assigned = {}; this.spaceSplit = { mine: [], others: [] }; this.topicOrder = orderTopics([]);
@@ -716,7 +716,7 @@ export default class Dispatch extends View {
     this.open = null; this.error = null; this.statsError = null;
     this.stats = { calls: {}, runs: {}, finished: {}, pending: {} }; this.statsFor = new Map(); this.bg = { runs: {}, sessions: {} }; this.quota = {};
     this.programs = []; this.programsAt = 0; this.programsBusy = false; this.programsRequest = null;
-    this.fold.clear(); this.groupFold.clear(); this.bgMore.clear(); this.showOld = false; this.showArchived = false; this.lastAgent = null;
+    this.fold.clear(); this.groupFold.clear(); this.bgMore.clear(); this.timelineMore.clear(); this.showOld = false; this.showArchived = false; this.lastAgent = null;
   }
 
   refresh(cx) {
@@ -3253,11 +3253,12 @@ export default class Dispatch extends View {
   // cached / new input / output, and for dev runs how many cards are merged.
   renderStats(t, topic, s) {
     const z = S();
-    const cell = (value, label) => v_flex().flex_1().min_w(0).px(8).py(6).gap(2).rounded(6)
+    const cell = (value, label) => h_flex().flex_1().min_w(0).px(6).py(3).gap(4).items_center().justify_between().rounded(5)
       .bg(t.background).border_1().border_color(tint(t.border, "99"))
-      .child(div().truncate().tooltip(String(label)).text_size(z.label).text_color(t.muted).child(label))
-      .child(div().truncate().tooltip(String(value)).font_family(mono()).text_size(z.body).font_semibold().text_color(t.foreground).child(value));
-    const bar = (parts, total) => h_flex().h(5).w_full().rounded_full().overflow_hidden().bg(t.selected)
+      .tooltip(`${label} ${value}`)
+      .child(div().min_w(0).truncate().text_size(z.label).text_color(t.muted).child(label))
+      .child(div().flex_none().font_family(mono()).text_size(z.small).font_semibold().text_color(t.foreground).child(value));
+    const bar = (parts, total) => h_flex().h(4).w_full().rounded_full().overflow_hidden().bg(t.selected)
       .children(parts.filter(([n]) => n > 0).map(([n, color]) => div().h_full().w(`${Math.min(100, (n / Math.max(1, total)) * 100).toFixed(2)}%`).bg(color)));
     const key = (color, label) => h_flex().gap(4).items_center().child(div().size(6).rounded_full().bg(color)).child(label);
     const line = (label, value) => h_flex().items_center().gap(6)
@@ -3270,71 +3271,79 @@ export default class Dispatch extends View {
       s.known && cell(String(s.files), "改动文件"),
     ].filter(Boolean);
     const doneCount = topic.tasks.filter((task) => taskGroup(task, topic) === "done").length;
-    const header = h_flex().h(26).px(10).gap(6).flex_none().items_center()
+    const header = h_flex().h(22).px(8).gap(5).flex_none().items_center()
       .bg(tint(t.accent, "10")).border_b(1).border_color(t.border)
       .child(icon("gauge", 11, t.accent))
       .child(div().text_size(z.label).font_semibold().text_color(t.muted).child("统计概览"))
       .child(div().flex_1())
       .when(topic.tasks.length > 0, (el) => el.child(pill(t, `${doneCount}/${topic.tasks.length} Tasks`, t.muted)));
-    const inner = v_flex().flex_none().px(10).pt(9).pb(10).gap(10);
-    if (cells.length) inner.child(h_flex().gap(6).children(cells));
+    const inner = v_flex().flex_none().px(8).pt(6).pb(7).gap(6);
+    if (cells.length) inner.child(h_flex().gap(5).children(cells));
     if (topic.tasks.length) {
-      // One row per Task: its status, role and title, then one block per card it owns, coloured by the
-      // card's status (or helper call's, for a run without task cards). Merged counts leave parked cards out (they show in the key).
-      const colors = CARD_COLORS(t), done = doneCount;
+      // One row per Task, newest first (active/queued on top, earlier finished Tasks folded like background tasks):
+      // its status, title, then one progress bar per Task. Merged counts leave parked cards out (they show in the key).
+      const colors = CARD_COLORS(t), done = doneCount, tKey = topicKey(topic);
       const v = s.cards ? cardView(s.cards, topic.runs.flatMap((r) => r.calls.map((c) => `${r.dir}#${c.call}`))) : null;
-      const order = timelineTasks(topic);
+      const tl = statsTimelineView(topic, this.timelineMore?.get(tKey) ?? 0);
+      const order = tl.tasks;
       const when = (ms) => { const d = new Date(ms), p2 = (n) => String(n).padStart(2, "0"); return `${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`; };
       const rows = order.map((task, i) => {
         const run = task.runDir ? runCards(topic.runs.find((r) => r.dir === task.runDir), this.stats.runs[task.runDir]) : null, status = run?.status ?? {};
         const ids = Object.keys(status).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
         const own = ids.length ? cardView(run) : null, stage = this.taskStage(topic, task);
-        // A timeline node: the status mark on a line that runs on to the next Task (dotted towards drafts), then
+        // A timeline node: the status mark on a line that runs down to the earlier Task (faint from/towards drafts), then
         // the title and its cards, and under it when it started, its kind, how long it took and what it follows on from.
         const draft = taskGroup(task, topic) === "queued", next = order[i + 1], source = taskSource(task, topic);
         const took = task.startedAt ? fmtDur((task.abandonedAt ?? task.finishedAt ?? Date.now()) - task.startedAt) : null;
         const meta = [draft ? (task.request ? "已排队" : "草稿") : task.startedAt ? when(task.startedAt) : null, task.kind,
           draft ? null : took, source ? `接 ${source.kind}` : null, task.workRepo ? `仓库 ${baseName(task.workRepo)}` : null, task.artifacts.length ? `产出 ${task.artifacts.map(baseName).join("、")}` : null].filter(Boolean).join(" · ");
-        return h_flex().id(`goto-${taskKey(topic, task.id)}`).px(4).pt(2).gap(6).items_stretch().rounded(5).cursor_pointer().hover((s) => s.bg(t.hover))
+        return h_flex().id(`goto-${taskKey(topic, task.id)}`).px(3).pt(1).gap(5).items_stretch().rounded(4).cursor_pointer().hover((s) => s.bg(t.hover))
           .tooltip("跳到这个 Task").on_click((_e, cx) => this.jumpTo(topic, task, cx))
-          .child(v_flex().w(16).flex_none().items_center()
-            .child(h_flex().h(18).items_center().child(statusMark(t, `stat-${taskKey(topic, task.id)}`, stage === "working" ? "running" : stage) ?? div().size(8).rounded_full().border_1().border_color(t.muted)))
-            .when(Boolean(next), (el) => el.child(div().w(1).flex_1().min_h(6).bg(t.border)
-              .when(taskGroup(next, topic) === "queued", (line) => line.opacity(0.5)))))
-          .child(v_flex().flex_1().min_w(0).pb(5)
-            .child(h_flex().h(18).gap(6).items_center()
+          .child(v_flex().w(14).flex_none().items_center()
+            .child(h_flex().h(16).items_center().child(statusMark(t, `stat-${taskKey(topic, task.id)}`, stage === "working" ? "running" : stage) ?? div().size(8).rounded_full().border_1().border_color(t.muted)))
+            .when(Boolean(next), (el) => el.child(div().w(1).flex_1().min_h(4).bg(t.border)
+              .when(draft || taskGroup(next, topic) === "queued", (line) => line.opacity(0.5)))))
+          .child(v_flex().flex_1().min_w(0).pb(3)
+            .child(h_flex().h(16).gap(6).items_center()
               .child(div().min_w(0).flex_1().truncate().tooltip(String(task.title)).text_size(z.small).text_color(draft ? t.muted : t.foreground).child(task.title))
               .when(taskGroup(task, topic) === "you", (el) => el.child(pill(t, "等你", t.ansi3)))
               .when(ids.length > 0, (el) => el
-                .child(div().w(84).flex_none().child(bar(cardCounts({ status }).map(([st, n]) => [n, colors[st] ?? t.muted]), ids.length)))
+                .child(div().w(76).flex_none().child(bar(cardCounts({ status }).map(([st, n]) => [n, colors[st] ?? t.muted]), ids.length)))
                 .child(div().min_w(30).flex_none().whitespace_nowrap().font_family(mono()).text_size(z.label).text_color(t.muted).text_right().child(`${own.merged}/${own.goal}`))))
             .child(div().truncate().tooltip(meta).text_size(z.label).text_color(t.muted).child(meta)));
       });
+      const moreLink = (id, text, fn) => div().id(id).flex_none().text_size(z.label).text_color(t.muted).cursor_pointer()
+        .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => { fn(); cx.notify(); }).child(text);
       const counts = s.cards ? cardCounts(s.cards) : [];
       inner.child(v_flex().gap(0)
-        .when(cells.length > 0, (el) => el.pt(8).border_t(1).border_color(tint(t.border, "99")))
-        .child(h_flex().pb(5).gap(6).items_center().text_size(z.label).text_color(t.muted)
+        .when(cells.length > 0, (el) => el.pt(5).border_t(1).border_color(tint(t.border, "99")))
+        .child(h_flex().pb(3).gap(6).items_center().text_size(z.label).text_color(t.muted)
           .child("时间线").child(div().font_family(mono()).font_semibold().text_color(t.foreground).child(`${done}/${topic.tasks.length}`)))
         .children(rows)
+        .when(tl.hidden > 0 || tl.more > 0, (el) => el.child(h_flex().pl(22).pt(2).pb(1).gap(12).items_center()
+          .when(tl.hidden > 0, (el) => el.child(moreLink(`timeline-more-${tKey}`, `更早的 Task ${tl.hidden} 个 · 再显示 ${Math.min(TIMELINE_MORE, tl.hidden)} 个`,
+            () => { (this.timelineMore ??= new Map()).set(tKey, tl.more + TIMELINE_MORE); })))
+          .when(tl.more > 0, (el) => el.child(moreLink(`timeline-less-${tKey}`, "收起",
+            () => this.timelineMore?.delete(tKey))))))
         // All cards of the Topic: one bar by status, then the key with counts.
-        .when(counts.length > 0, (el) => el.child(h_flex().pt(4).gap(6).items_center()
+        .when(counts.length > 0, (el) => el.child(h_flex().pt(3).gap(6).items_center()
           .child(div().flex_1().min_w(0).child(bar(counts.map(([st, n]) => [n, colors[st] ?? t.muted]), v.total)))
           .child(div().min_w(30).flex_none().whitespace_nowrap().font_family(mono()).text_size(z.label).text_color(t.muted).text_right().child(`${v.merged}/${v.goal}`))))
-        .when(counts.length > 0, (el) => el.child(h_flex().pt(4).gap(8).overflow_hidden().text_size(z.label).text_color(t.muted)
+        .when(counts.length > 0, (el) => el.child(h_flex().pt(2).gap(8).overflow_hidden().text_size(z.label).text_color(t.muted)
           .children(counts.map(([st, n]) => key(colors[st] ?? t.muted, `${CARD_WORDS[st] ?? st} ${n}`).flex_none())))));
     }
     if (s.tokens) {
       const k = s.tokens;
-      inner.child(v_flex().gap(5)
-        .when(cells.length > 0 || topic.tasks.length > 0, (el) => el.pt(8).border_t(1).border_color(tint(t.border, "99")))
+      inner.child(v_flex().gap(3)
+        .when(cells.length > 0 || topic.tasks.length > 0, (el) => el.pt(5).border_t(1).border_color(tint(t.border, "99")))
         .child(line("token", fmtTok(k.total)))
         .child(bar([[k.cached, t.ansi4], [k.fresh, t.ansi6], [k.output, t.ansi3]], k.total))
-        .child(h_flex().flex_wrap().gap(10).text_size(z.label).text_color(t.muted)
+        .child(h_flex().flex_wrap().gap(8).text_size(z.label).text_color(t.muted)
           .child(key(t.ansi4, `缓存 ${fmtTok(k.cached)}`))
           .child(key(t.ansi6, `新输入 ${fmtTok(k.fresh)}`))
           .child(key(t.ansi3, `输出 ${fmtTok(k.output)}`))));
     }
-    return v_flex().flex_none().mx(8).mt(8).mb(4).rounded(8).border_1().border_color(t.border)
+    return v_flex().flex_none().mx(8).mt(6).mb(4).rounded(7).border_1().border_color(t.border)
       .bg(t.chrome).overflow_hidden().child(header).child(inner);
   }
 
