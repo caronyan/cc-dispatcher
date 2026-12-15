@@ -100,6 +100,8 @@ python3 $HD run --run $RD --call fix --mode write --role fixer \
 
 ### 5. 应用与交还
 
+`--outcome` 按修复结论填写，`FIXED` 对应 `done`，`PARTIAL` 对应 `partial`，`BLOCKED` 对应 `blocked`。
+
 收尾整理时，读 shared/herdr-tidy.md「整理已完成的子 agent」；清理机器时，读 shared/herdr-tidy.md「清理机器」。
 
 把修复应用到目标工作区，然后结束子 agent、删除修复 worktree：
@@ -112,7 +114,7 @@ git -C "$ROOT" worktree remove --force "$FIX_WT"
 
 apply 冲突说明用户在修复期间改过这些文件：停下来告诉用户冲突的文件，问怎么处理。
 
-写 `result.md`，运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留、待决和建议下一步，没有就不传>" --line "<修复与回归的一句结论>" --artifact "$RD/result.md"`；下一步只作建议，在收尾前写进 `--open`，由负责人或面板派到新标签页。然后输出给调用方（被其他 skill 调用时，这就是交还的内容；之后控制回到调用方）：
+写 `result.md`，运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留、待决和建议下一步，没有就不传>" --outcome "<结果>" --line "<修复与回归的一句结论>" --artifact "$RD/result.md"`；下一步只作建议，在收尾前写进 `--open`，由负责人或面板派到新标签页。然后输出给调用方（被其他 skill 调用时，这就是交还的内容；之后控制回到调用方）：
 
 ```
 ## cc-herdr-dispatch-fix：<问题来源>

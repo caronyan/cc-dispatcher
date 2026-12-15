@@ -4084,9 +4084,7 @@ def topic_portable_data(repo, data, backlog):
             if target and target[0] == data["id"] and target[1] in data["tasks"]:
                 if target[1] not in dependencies:
                     dependencies.append(target[1])
-        status = ("abandoned" if task.get("abandoned_at") is not None else
-                  "done" if task.get("finished_at") is not None else
-                  "running" if task.get("run") or task.get("started_at") is not None else "draft")
+        status = task_status(task)
         tasks.append({
             "id": tid, "title": task.get("title", ""), "kind": task["kind"],
             "detail": task.get("detail") or "", "depends_on": dependencies, "status": status,
@@ -4704,13 +4702,34 @@ def cmd_topic_start(a):
         nudge(repo)
 
 
+def task_status(task) -> str:
+    """draft, running, done or abandoned: the one Task state the panel, peers and list --json show."""
+    return ("abandoned" if task.get("abandoned_at") is not None else
+            "done" if task.get("finished_at") is not None else
+            "running" if task.get("run") or task.get("started_at") is not None else "draft")
+
+
+def topic_list_entry(data):
+    fields = ("kind", "title", "run", "parent_task", "summary_line", "summary_done",
+              "summary_open", "outcome", "artifacts", "finished_at")
+    return {
+        **{key: data.get(key) for key in ("id", "title", "purpose", "done_when")},
+        "tasks": [{"id": tid, "status": task_status(task), **{key: task.get(key) for key in fields}}
+                  for tid, task in data.get("tasks", {}).items()],
+    }
+
+
 def cmd_topic_list(a):
     """Every open Topic of the repository with its Tasks; choosing one only files the work there."""
     repo = topic_repo(a)
     shown = 0
+    topics = []
     for path in sorted((Path(repo) / ".cc-dispatch" / "topics").glob("*/topic.json")):
         data = read_json(path, {})
         if not data or data.get("archived") is not None or data.get("deleting") is not None:
+            continue
+        if a.json:
+            topics.append(topic_list_entry(data))
             continue
         shown += 1
         print(f"TOPIC {data['id']}\t{data.get('title', '')}")
@@ -4720,7 +4739,10 @@ def cmd_topic_list(a):
             line = f"  {tid}\t{task.get('kind')}\t{task.get('run') or '-'}\t{task.get('title', '')}"
             print(line + (f"\t{task['summary_line']}" if task.get("summary_line") else "")
                   + (f"\t仓库：{task['work_repo']}" if task.get("work_repo") else ""))
-    out(topics=shown)
+    if a.json:
+        print(json.dumps({"topics": topics}, ensure_ascii=False))
+    else:
+        out(topics=shown)
 
 
 def cmd_topic_takeover(a):
@@ -6131,6 +6153,9 @@ def record_run_end(run, kind, reason):
     flush_outbox(repo, only=topic)
 
 
+TASK_OUTCOMES = {"done": "完成", "partial": "部分完成", "blocked": "受阻"}
+
+
 def cmd_topic_finish(a):
     run = Path(a.run).resolve()
     repo = repo_of_run(run)
@@ -6152,14 +6177,15 @@ def cmd_topic_finish(a):
         if missing:
             fail("artifact not found: " + ", ".join(missing), failure="ARTIFACT_MISSING", code=2)
         summary = topic_dir(repo, topic_id) / "summary.md"
-        entry = f"## {task_id} {task['title']}（{task['kind']}）\n{a.line}\n"
+        result = f" · {TASK_OUTCOMES[a.outcome]}" if a.outcome else ""
+        entry = f"## {task_id} {task['title']}（{task['kind']}）{result}\n{a.line}\n"
         previous = summary.read_text() if summary.exists() else ""
-        if entry not in previous:
+        if entry not in previous or task.get("outcome") != a.outcome:
             with summary.open("a") as stream:
                 stream.write(entry + (f"已完成：\n{a.done.strip()}\n" if a.done else "")
                              + (f"遗留待决：\n{a.open.strip()}\n" if a.open else "")
                              + ("产物：" + "、".join(artifacts) + "\n" if artifacts else "") + "\n")
-        task.update(summary_line=a.line, summary_done=a.done or None, summary_open=a.open or None,
+        task.update(summary_line=a.line, summary_done=a.done or None, summary_open=a.open or None, outcome=a.outcome,
                     artifacts=artifacts, next=next_kinds(task["kind"]), finished_at=now)
         task_end_event(repo, topic_id, data, task_id, "finished")
         save_topic(repo, topic_id, data)
@@ -7305,9 +7331,12 @@ def register_topic_parser(sub):
                                               "chosen option that approved this start; kept on the Task")
         elif name == "inputs":
             c.add_argument("--run", required=True)
+        elif name == "list":
+            c.add_argument("--json", action="store_true")
         elif name == "finish":
             c.add_argument("--run", required=True)
             c.add_argument("--line", required=True)
+            c.add_argument("--outcome", choices=TASK_OUTCOMES, help="how much of the Task goal was achieved")
             c.add_argument("--done", help="what was completed, a few lines")
             c.add_argument("--open", help="what is left or waits on a decision; leave out when nothing is")
             c.add_argument("--artifact", action="append", default=[],

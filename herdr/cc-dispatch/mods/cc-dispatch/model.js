@@ -862,7 +862,7 @@ export function buildTopics(runs, topics = {}, states = {}, summaries = []) {
         next: Array.isArray(t.next) ? t.next.filter((x) => objectJSON(x) && typeof x.kind === "string") : [],
         createdAt: epochMs(t.created_at) ?? 0, startedAt: epochMs(t.started_at), finishedAt: epochMs(t.finished_at),
         abandonedAt: epochMs(t.abandoned_at), abandonReason: t.abandon_reason ?? null,
-        summaryDone: t.summary_done ?? null, summaryOpen: t.summary_open ?? null,
+        summaryDone: t.summary_done ?? null, summaryOpen: t.summary_open ?? null, outcome: t.outcome ?? null,
         group: "queued",
       };
       taskContexts.set(task, { state: run ? states[run.dir] ?? {} : {}, runs: run ? index.repos.get(runRepo(run)) : [] });
@@ -1297,6 +1297,7 @@ export function nextDraft(task, kind, artifacts = []) {
 }
 
 export function topicTimeline(topic) {
+  const outcomes = { done: "完成", partial: "部分完成", blocked: "受阻" };
   const lines = (text) => String(text ?? "").split("\n").map((x) => x.replace(/^\s*[-*•]\s*/, "").trim()).filter(Boolean);
   const nodes = [...(topic?.tasks ?? [])].map((task) => {
     const state = taskContexts.get(task)?.state ?? {}, group = taskGroup(task, topic);
@@ -1304,10 +1305,12 @@ export function topicTimeline(topic) {
     const waiting = task.run ? pendingItems(task.run, Object.fromEntries(cards)).filter((x) => !x.answer).map((x) => x.title) : [];
     const unmerged = group === "done" ? [] : cards.filter(([, c]) => !["merged", "parked"].includes(c.status)).map(([id, c]) => `${id} ${c.title ?? ""}`.trim());
     const status = task.abandonedAt != null ? "abandoned" : group === "done" ? "done" : group === "queued" ? "queued" : group === "you" ? "you" : "active";
+    const outcome = Object.hasOwn(outcomes, task.outcome) ? outcomes[task.outcome] : null;
+    const line = outcome && task.summaryLine ? `【${outcome}】${task.summaryLine}` : task.summaryLine ?? null;
     return {
       id: task.id, kind: task.kind, title: task.title, agent: task.agent ?? task.request?.agent ?? null, handoff: taskHandoff(task), status,
       at: task.startedAt || task.createdAt || 0, end: task.abandonedAt ?? task.finishedAt ?? null,
-      line: task.abandonedAt != null ? `已放弃：${task.abandonReason ?? "未写原因"}` : task.summaryLine ?? null,
+      line: task.abandonedAt != null ? `已放弃：${task.abandonReason ?? "未写原因"}` : line,
       done: lines(task.summaryDone), open: [...new Set([...lines(task.summaryOpen), ...waiting, ...unmerged])],
       artifacts: task.artifacts ?? [], workRepo: task.workRepo ?? null,
     };

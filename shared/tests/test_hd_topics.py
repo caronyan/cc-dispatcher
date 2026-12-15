@@ -384,17 +384,61 @@ class Topics(unittest.TestCase):
 
     def test_list_shows_every_open_topic_and_its_tasks(self):
         mine = self.start(title="Build")
-        self.command("finish", "--run", self.w.run_dir, "--line", "built it")
+        self.command("finish", "--run", self.w.run_dir, "--line", "built it", "--outcome", "done")
         other = self.init("Someone else's", HC_TERMINAL_ID="w9:9")
         gone = self.init("Archived")
         self.alter(gone, archived=1)
+        self.alter(self.init("Deleting"), deleting=1)
         r = self.w.hd("topic", "list", "--repo", str(self.w.repo))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn(f"TOPIC {mine['TOPIC']}\tBuild", r.stdout)
-        self.assertIn(f"  {mine['TASK']}\tdev\t{self.w.run_dir.name}\tBuild\tbuilt it", r.stdout)
-        self.assertIn(f"TOPIC {other}\tSomeone else's\n", r.stdout)
-        self.assertNotIn(gone, r.stdout)
-        self.assertIn("TOPICS=2", r.stdout)
+        blocks = [f"TOPIC {mine['TOPIC']}\tBuild\n  目的：未写\n  完成标准：未写\n"
+                  f"  {mine['TASK']}\tdev\t{self.w.run_dir.name}\tBuild\tbuilt it\n",
+                  f"TOPIC {other}\tSomeone else's\n  目的：未写\n  完成标准：未写\n"]
+        self.assertEqual(r.stdout, "".join(sorted(blocks)) + "TOPICS=2\n")
+
+    def list_json(self):
+        r = self.w.hd("topic", "list", "--repo", str(self.w.repo), "--json")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return json.loads(r.stdout)
+
+    def test_list_json_only_returns_open_topics_and_public_fields(self):
+        self.assertEqual(self.list_json(), {"topics": []})
+        self.alter(self.init("Archived"), archived=1)
+        self.alter(self.init("Deleting"), deleting=1)
+        empty = self.init("空")
+        topic = self.command("init", "--title", "建设", "--purpose", "改进", "--done-when", "通过验收")["TOPIC"]
+        task = self.task(topic, title="实现", detail="内部说明")
+        self.start(topic, task)
+        artifact = (self.w.root / "结果.md").resolve()
+        artifact.write_text("结果")
+        self.command("finish", "--run", self.w.run_dir, "--line", "实现了一部分", "--done", "一\n二",
+                     "--open", "三", "--outcome", "partial", "--artifact", artifact)
+        finished = self.data(topic)["tasks"][task]["finished_at"]
+        self.assertIsInstance(finished, (int, float))
+        expected = [
+            {"id": empty, "title": "空", "purpose": None, "done_when": None, "tasks": []},
+            {"id": topic, "title": "建设", "purpose": "改进", "done_when": "通过验收", "tasks": [
+                {"id": task, "kind": "dev", "status": "done", "title": "实现", "run": self.w.run_dir.name,
+                 "parent_task": None, "summary_line": "实现了一部分", "summary_done": "一\n二", "summary_open": "三",
+                 "outcome": "partial", "artifacts": [str(artifact)], "finished_at": finished},
+            ]},
+        ]
+        self.assertEqual(self.list_json(), {"topics": sorted(expected, key=lambda t: t["id"])})
+
+    def test_list_json_derives_status_and_reads_missing_fields_as_null(self):
+        topic = self.init()
+        self.alter(topic, tasks={
+            "k1": {"kind": "review", "title": "旧结论", "status": "done", "finished_at": 12.5},
+            "k2": {"kind": "test", "title": "子任务", "parent_task": "k1", "artifacts": []},
+        })
+        before = self.snapshot(topic)
+        first, second = self.list_json()["topics"][0]["tasks"]
+        self.assertEqual(first, {"id": "k1", "kind": "review", "title": "旧结论", "status": "done",
+                                 "run": None, "parent_task": None, "summary_line": None, "summary_done": None,
+                                 "summary_open": None, "outcome": None, "artifacts": None, "finished_at": 12.5})
+        self.assertEqual((second["parent_task"], second["artifacts"], second["finished_at"], second["status"]),
+                         ("k1", [], None, "draft"))
+        self.assertEqual(self.snapshot(topic), before)
 
     def test_start_refuses_stale_taken_or_mismatched_requests(self):
         topic = self.init()
@@ -483,6 +527,7 @@ class Topics(unittest.TestCase):
         saved = self.data(topic)["tasks"][task]
         state = json.loads((self.w.run_dir / "state.json").read_text())
         self.assertEqual((saved["summary_line"], saved["artifacts"]), (line, [str(made)]))
+        self.assertIsNone(saved["outcome"])
         self.assertEqual(saved["finished_at"], state["finished"])
         self.command("finish", "--run", self.w.run_dir, "--line", "更新结论")
         self.assertTrue(summary.read_text().endswith("更新结论\n\n"))
@@ -505,11 +550,35 @@ class Topics(unittest.TestCase):
         saved = self.data(topic)["tasks"][task]
         self.assertEqual((saved["summary_done"], saved["summary_open"]), (None, None))
 
-    def test_every_skill_finish_line_asks_for_done_and_open(self):
+    def test_finish_validates_outcome_and_appends_when_only_outcome_changes(self):
+        result = self.start()
+        topic, task = result["TOPIC"], result["TASK"]
+        args = ["--run", self.w.run_dir, "--line", "同一句结论"]
+        before = self.snapshot(topic)
+        self.command("finish", *args, "--outcome", "invalid", code=2)
+        self.assertEqual(self.snapshot(topic), before)
+        summary = self.topic_path(topic) / "summary.md"
+        for count, outcome in enumerate(("blocked", "partial", "done", None, "done"), 1):
+            options = ["--outcome", outcome] if outcome else []
+            self.command("finish", *args, *options)
+            self.assertEqual(self.data(topic)["tasks"][task]["outcome"], outcome)
+            text = summary.read_text()
+            self.assertEqual(text.count("同一句结论"), count)
+            self.command("finish", *args, *options)
+            self.assertEqual(summary.read_text(), text)
+        self.command("finish", "--run", self.w.run_dir, "--line", "另一句结论", "--outcome", "done")
+        self.command("finish", *args)
+        self.command("finish", "--run", self.w.run_dir, "--line", "另一句结论")
+        self.assertTrue(summary.read_text().endswith("另一句结论\n\n"))
+
+    def test_every_skill_finish_line_asks_for_outcome_and_summary(self):
         root = Path(__file__).resolve().parents[2]
         for skill in sorted((root / "skills").glob("cc-herdr-dispatch-*/SKILL.md")):
             for line in skill.read_text().splitlines():
-                if '$HD topic finish --run "$RD" --line "<' in line or '$HD topic finish --run "$RD" --done' in line:
+                if '$HD topic finish --run "$RD"' not in line:
+                    continue
+                self.assertIn("--outcome", line, skill.parent.name)
+                if "RUNS=0" not in line:
                     self.assertIn("--done", line, f"{skill.parent.name}: topic finish 要带 --done（已完成）和 --open（遗留待决），面板时间线靠它们")
                     self.assertIn("--open", line, skill.parent.name)
 

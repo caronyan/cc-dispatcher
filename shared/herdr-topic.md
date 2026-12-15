@@ -19,6 +19,22 @@ Topic 记录在 `$ROOT/.cc-dispatch/topics/<id>/`：
 
 `owner` 始终是字典；没有负责人时 `terminal`、`agent`、`session`、`space`、`cwd` 都为 `null`。负责人不在与空 `owner` 同等对待。
 
+### 列出 Topic 的 JSON 接口
+
+`python3 $HD topic list --json` 向标准输出写一个 JSON 对象 `{"topics": [...]}`。`topics` 与文本列表范围和顺序相同，只含未归档、未处于删除中的 Topic。没有 Topic 时返回 `{"topics": []}`。每个 Topic 的 `tasks` 只列 Task，没有时为 `[]`。下列字段始终输出，记录中缺少的值为 `null`。
+
+| 对象 | 字段 | JSON 类型与含义 |
+|---|---|---|
+| Topic | `id`、`title`、`purpose`、`done_when` | 字符串，依次为编号、标题、目的、完成标准。 |
+| Topic | `tasks` | Task 对象数组。 |
+| Task | `id`、`kind`、`title` | 字符串，依次为编号、种类、标题。 |
+| Task | `status` | 字符串，`draft`（未启动）、`running`（已启动未收尾）、`done`（已收尾）、`abandoned`（已放弃），与面板显示一致。是否达到目标看 `outcome`。 |
+| Task | `run`、`parent_task` | 字符串，分别为运行目录名（不含路径）和父 Task 编号。 |
+| Task | `summary_line`、`summary_done`、`summary_open` | 字符串，依次为一句结论、已完成、遗留待决，保留原有换行。 |
+| Task | `outcome` | 字符串，`done` 表示达到本 Task 的目标，`partial` 表示完成一部分，`blocked` 表示受阻未完成。旧记录或收尾时未指定则为 `null`。 |
+| Task | `artifacts` | 字符串数组，每项是产物的绝对路径。无产物时为 `[]`。 |
+| Task | `finished_at` | 数字，收尾时的 Unix 时间戳，单位为秒，可含小数。 |
+
 ## 面板派发与负责人派发
 
 Task 一律在新标签页执行。面板用 `topic dispatch --as-user --no-launch` 创建请求，读取 `MESSAGE=`，在本地调用 `run("tab.new", {space, folder, argv, task: MESSAGE})`；远程命令经 `io(on)`，标签页仍由本地面板打开。Claude Code 收到 `/cc-herdr-dispatch-<kind> --topic <id> --task <tid> --request <rid>`；其他 agent 收到 `按 cc-herdr-dispatch-<kind> skill 执行，参数：--topic <id> --task <tid> --request <rid>`。进入对应 SKILL 的准备步骤，保留范围核对和内部确认点。

@@ -97,8 +97,10 @@ python3 $HD run --run $RD --call options-b --mode read --role planner-alt \
 
 ### 6. 收尾
 
+`--outcome` 已交付约定的方案和验收标准填 `done`，只完成部分设计填 `partial`，因信息或依赖不足无法形成方案填 `blocked`。
+
 1. `python3 $HD cleanup --run $RD` 结束剩余的子 agent。
-2. 运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留、待决和建议下一步，没有就不传>" --line "采用 <方案名>：<一句话要点>" --artifact "$RD/plan.md" --artifact "$RD/brief.md" --artifact "$RD/criteria.md"`。下游的 review、dev、report 经 `topic inputs` 直接读这几份文件。
+2. 运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留、待决和建议下一步，没有就不传>" --outcome "<结果>" --line "<方案选择或受阻原因的一句结论>" --artifact "$RD/plan.md" --artifact "$RD/brief.md" --artifact "$RD/criteria.md"`。下游的 review、dev、report 经 `topic inputs` 直接读这几份文件。
 3. 输出最终报告：
 
 ```

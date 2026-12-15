@@ -43,7 +43,7 @@ Task 说明带导入讨论，或需要导出导入 Topic 时，读 shared/herdr-
 python3 $RETRO digest --root "$ROOT" [--run <运行目录> ...] [--days N] --out $RD/digest.md
 ```
 
-默认取最近 14 天、还没复盘过的运行；输入点名了运行目录就只取那些（`--run` 可重复）。输出 `RUNS=0` 时先运行 `python3 $HD topic finish --run "$RD" --line "没有新运行可复盘" --artifact "$RD/digest.md"`，再告诉用户没有新运行可复盘（可以用 `--include-reviewed` 或点名运行重看），到此结束。把 `RUN=` 各行记进 `state.json.runs`。
+默认取最近 14 天、还没复盘过的运行；输入点名了运行目录就只取那些（`--run` 可重复）。输出 `RUNS=0` 时先运行 `python3 $HD topic finish --run "$RD" --outcome done --line "没有新运行可复盘" --artifact "$RD/digest.md"`，再告诉用户没有新运行可复盘（可以用 `--include-reviewed` 或点名运行重看），到此结束。把 `RUN=` 各行记进 `state.json.runs`。
 
 不通读 `digest.md`：看一眼 `BYTES=` 和各运行的摘要行（`grep -n '^开始 ' $RD/digest.md`）就够了。
 
@@ -95,6 +95,8 @@ python3 $HD run --run $RD --call review --mode read --role reviewer \
 
 ### 6. 记录与收尾
 
+`--outcome` 已对约定范围给出复盘结论填 `done`（包括没有新运行或没有改进建议），只复盘了一部分填 `partial`，受阻无法形成结论填 `blocked`。
+
 1. 在 `$CCD/retro-log.md` 末尾追加一节（文件不存在就新建，标题 `# 复盘记录`）：
 
 ```
@@ -106,7 +108,7 @@ python3 $HD run --run $RD --call review --mode read --role reviewer \
    下次复盘的复盘员会读它，避免重复提已被拒绝的条目。
 2. `python3 $RETRO mark --root "$ROOT" --retro $RD --run <运行名> ...` 把这批运行记为已复盘（一条都没采纳也要记）。
 3. `python3 $HD cleanup --run $RD`。
-4. 运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留、待决和建议下一步，没有就不传>" --line "<复盘数量与采纳改动的一句结论>" --artifact "$RD/proposals.md"`；下一步只作建议，在收尾前写进 `--open`，由负责人或面板派到新标签页。
+4. 运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留、待决和建议下一步，没有就不传>" --outcome "<结果>" --line "<复盘数量与采纳改动的一句结论>" --artifact "$RD/proposals.md"`；下一步只作建议，在收尾前写进 `--open`，由负责人或面板派到新标签页。
 5. 输出报告：
 
 ```

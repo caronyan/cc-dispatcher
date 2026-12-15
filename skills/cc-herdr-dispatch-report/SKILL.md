@@ -100,7 +100,9 @@ python3 $HD run --run $RD --call reader --mode read --role reader \
 
 ### 7. 收尾
 
-运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容>" --open "<待补的事和建议下一步，没有就不传>" --line "<格式>汇报《<标题>》：<一句话要点>"`，`--artifact` 带上 `report.html`（或 `report.md` 和 `report-link.md`）与 `outline.md`。最终报告写标题、格式、打开的路径或链接、待补的内容和分享去向。汇报是一条链的终点，不再开下一步。
+`--outcome` 已按约定交付汇报填 `done`，只交付部分内容填 `partial`，受阻无法产出汇报填 `blocked`。用户选择暂不分享不影响取值。
+
+运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容>" --open "<待补的事和建议下一步，没有就不传>" --outcome "<结果>" --line "<格式>汇报《<标题>》：<一句话要点>"`，`--artifact` 带上 `report.html`（或 `report.md` 和 `report-link.md`）与 `outline.md`。最终报告写标题、格式、打开的路径或链接、待补的内容和分享去向。汇报是一条链的终点，不再开下一步。
 
 ## 守则
 

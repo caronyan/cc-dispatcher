@@ -121,12 +121,14 @@ Topic 和运行目录留在 Topic 所在仓库。Task 要改别的仓库时，�
 写好结论产物后、交还最终报告前，由运行控制终端或用户执行（用户决定到此结束也算）：
 
 ```bash
-python3 $HD topic finish --run "$RD" --line "<一句结论>" --done "<已完成>" --open "<遗留待决和建议下一步>" --artifact "<产物路径>"
+python3 $HD topic finish --run "$RD" --line "<一句结论>" --outcome "<结果>" --done "<已完成>" --open "<遗留待决和建议下一步>" --artifact "<产物路径>"
 ```
 
-多份产物重复 `--artifact`；文件不存在返回 `ARTIFACT_MISSING`。`--done` 用几行写成就，给用户看，不写过程；`--open` 没有内容就不传，建议规则见「下一步与确认点」。`NO_TOPIC` 表示尚未绑定 Task，先 `topic start` 再收尾。
+各技能按自己的收尾规则传 `--outcome`。完成本 Task 的目标填 `done`，只完成一部分填 `partial`，因环境、信息或依赖受阻未完成填 `blocked`。参数可选，省略时写 `null`。用户放弃或终止仍走原流程。
 
-脚本写 Task 的 `summary_line`、`summary_done`、`summary_open`、`artifacts`（绝对路径）、`next`、`finished_at` 和 `state.json.finished`，追加 Topic 的 `summary.md`；同结论重复调用不重复追加，面板按时间线展示三段摘要。同时发本 Topic 信箱通知 `kind=notice`、`reason=finished`，`to` 和 `from.topic` 都是本 Topic；放弃、终止对应 `reason=abandoned|stopped`。
+`--artifact` 只传实际产出的文件，多份产物就重复传，没有则省略。文件不存在返回 `ARTIFACT_MISSING`。`--done` 用几行写成就，给用户看，不写过程；`--open` 没有内容就不传，建议规则见「下一步与确认点」。`NO_TOPIC` 表示尚未绑定 Task，先 `topic start` 再收尾。
+
+脚本写 Task 的 `summary_line`、`summary_done`、`summary_open`、`outcome`、`artifacts`（绝对路径）、`next`、`finished_at` 和 `state.json.finished`，追加 Topic 的 `summary.md`。同一句结论和同一结果重复调用不重复追加，结果改变算新结论。面板时间线展示三段摘要，有结果时在结论旁标明完成、部分完成或受阻。同时发本 Topic 信箱通知 `kind=notice`、`reason=finished`，`to` 和 `from.topic` 都是本 Topic；放弃、终止对应 `reason=abandoned|stopped`。
 
 历史未绑定 Topic 的运行仍可写 `"finished": <当前 epoch 秒>`；重新派发、返工、移交子 agent 或继续运行时，`run`、`send`、`handover`、运行级 `resume` 的激活步骤清除完成标记。
 

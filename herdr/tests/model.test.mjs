@@ -645,6 +645,17 @@ test("Task abandonment controls and confirmation follow the command contract", a
     assert.ok(texts(rendered).includes("做完了"));
   });
 
+  await t.test("the timeline shows the Task outcome beside its conclusion when recorded", () => {
+    const view = new context.TaskView();
+    for (const [outcome, label] of [["done", "完成"], ["partial", "部分完成"], ["blocked", "受阻"], [null, null], [undefined, null]]) {
+      const topic = buildTopics([], { a: uiRecord({
+        k1: { kind: "test", title: "测试", finished_at: 40, summary_line: "回归结论", outcome },
+      }) })[0];
+      const rendered = view.renderTimeline(colors, model.topicTimeline(topic));
+      assert.ok(texts(rendered).includes(label ? `【${label}】回归结论` : "回归结论"));
+    }
+  });
+
   await t.test("status marks use their own icons, which exist, and none borrows the eye that means view", async () => {
     const { readFile, access } = await import("node:fs/promises");
     const dir = new URL("../cc-dispatch/mods/cc-dispatch/", import.meta.url);

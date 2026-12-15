@@ -142,9 +142,11 @@ schema 用 `$SKILL_DIR/references/counterexample.schema.json`，调用名 `stres
 
 ### 6. 收尾
 
+`--outcome` 已对约定范围给出审查结论填 `done`（包括建议暂缓），只审完一部分填 `partial`，受阻无法给出结论填 `blocked`。
+
 1. **过度设计检查**（仅方案模式，`fix=on`）：回看各轮补强，有没有为 speculative 级风险加入的重型机制、只用一次的抽象、"以后可能用到"的配置项。把这类补强精简为与已证实风险相称的最小做法，并说明理由。
 2. `python3 $HD cleanup --run $RD` 结束剩余的子 agent，删除 review worktree，保留 `.cc-dispatch/review-$RUN/` 作为记录。
-3. 把最终结论补进 `cross.md`，运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留、待决和建议下一步，没有就不传>" --line "<能否继续与残余风险的一句结论>" --artifact "$RD/cross.md"`；下一步只作建议，在收尾前写进 `--open`，由负责人或面板派到新标签页。
+3. 把最终结论补进 `cross.md`，运行 `python3 $HD topic finish --run "$RD" --done "<已完成的内容，几行>" --open "<遗留、待决和建议下一步，没有就不传>" --outcome "<结果>" --line "<能否继续与残余风险的一句结论>" --artifact "$RD/cross.md"`；下一步只作建议，在收尾前写进 `--open`，由负责人或面板派到新标签页。
 4. 输出最终报告：
 
 ```
