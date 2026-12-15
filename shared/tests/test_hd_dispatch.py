@@ -12,15 +12,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from dispatch_fixture import TABLE_FIXTURE
+
 HERE = Path(__file__).resolve().parent
 # Tests never add their temp repositories to the person's list of repositories (hd_dispatch.REPOS).
 os.environ["CC_DISPATCH_REPOS"] = str(Path(tempfile.mkdtemp(prefix="hd-repos-")) / "repos")
 HD = HERE.parent / "scripts" / "hd_dispatch.py"
 ROOT = HERE.parent.parent
-# The real dispatch table. Tests start Tasks of every kind without anyone approving, so the table they run on
-# (CC_HD_TABLE) opens every start gate; gate tests pass CC_HD_TABLE=str(REAL_TABLE).
-REAL_TABLE = ROOT / "config" / "dispatch.json"
-_table = json.loads(REAL_TABLE.read_text())
+# Most tests start Tasks without approval. Gate tests use the unmodified fixture.
+_table = json.loads(TABLE_FIXTURE.read_text())
 for _spec in _table["tasks"].values():
     _spec["gate"] = "auto"
 os.environ["CC_HD_TABLE"] = str(Path(tempfile.mkdtemp(prefix="hd-table-")) / "dispatch.json")

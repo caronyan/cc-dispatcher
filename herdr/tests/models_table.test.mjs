@@ -7,7 +7,7 @@ import * as loader from "../cc-dispatch/mods/cc-dispatch/loader.js";
 import * as bg from "../cc-dispatch/mods/cc-dispatch/bg.js";
 import * as stats from "../cc-dispatch/mods/cc-dispatch/stats.js";
 
-const TABLE = JSON.parse(readFileSync(new URL("../../config/dispatch.json", import.meta.url), "utf8"));
+const TABLE = JSON.parse(readFileSync(new URL("./fixtures/dispatch.json", import.meta.url), "utf8"));
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const CHOICES = { magpie: true, agents: {
   codex: { label: "Codex", via: "own", groups: [{ source: "ChatGPT", models: [

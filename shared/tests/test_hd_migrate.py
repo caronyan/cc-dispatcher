@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from dispatch_fixture import TABLE_FIXTURE
 from test_hd_dispatch import HD, module
 
 
@@ -32,7 +33,7 @@ class Migration(unittest.TestCase):
         steps = self.world / "steps"
         shutil.copytree(HD.parent / "migrations", steps)
         table = self.world / "table.json"
-        shutil.copyfile(HD.parents[2] / "config" / "dispatch.json", table)
+        shutil.copyfile(TABLE_FIXTURE, table)
         self.patch(mock.patch.object(self.fmt, "GLOBAL", self.world / "global"))
         self.patch(mock.patch.object(self.fmt, "MIGRATIONS", steps))
         self.patch(mock.patch.dict(os.environ, CC_HD_HOME=str(self.world / "preview"),

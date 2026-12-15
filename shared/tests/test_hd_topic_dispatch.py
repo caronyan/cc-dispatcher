@@ -9,7 +9,8 @@ import sys
 import unittest
 from unittest import mock
 
-from test_hd_dispatch import Env, HD, REAL_TABLE, module
+from dispatch_fixture import TABLE_FIXTURE
+from test_hd_dispatch import Env, HD, module
 
 
 class TopicDispatch(unittest.TestCase):
@@ -98,10 +99,10 @@ class TopicDispatch(unittest.TestCase):
         before = self.data()
         for words in ((), ("--approved", "  ")):
             with self.subTest(words=words):
-                self.assertEqual(self.dispatch(*words, terminal="t1", CC_HD_TABLE=str(REAL_TABLE),
+                self.assertEqual(self.dispatch(*words, terminal="t1", CC_HD_TABLE=str(TABLE_FIXTURE),
                                                code=3)["FAILURE"], "GATE_ASK")
                 self.assertEqual(self.data(), before)
-        self.dispatch("--approved", "用户选择直接实现", terminal="t1", CC_HD_TABLE=str(REAL_TABLE))
+        self.dispatch("--approved", "用户选择直接实现", terminal="t1", CC_HD_TABLE=str(TABLE_FIXTURE))
         self.assertEqual(self.request()["approved"], {"by": "owner", "words": "用户选择直接实现"})
 
     def test_auto_gate_owner_dispatch_records_owner_approval(self):
@@ -134,7 +135,7 @@ class TopicDispatch(unittest.TestCase):
     def test_taken_task_rejects_dispatch_and_duplicate_start(self):
         request = self.dispatch()["REQUEST"]
         self.invoke("start", "--run", self.w.run_dir, "--topic", self.topic, "--task", self.task,
-                    "--request", request, terminal="t2", CC_HD_TABLE=str(REAL_TABLE))
+                    "--request", request, terminal="t2", CC_HD_TABLE=str(TABLE_FIXTURE))
         self.assertEqual(self.dispatch(code=3)["FAILURE"], "TASK_TAKEN")
         other = self.w.run_dir.parent / "dev-duplicate"
         other.mkdir()
@@ -151,10 +152,10 @@ class TopicDispatch(unittest.TestCase):
         self.assertEqual(self.invoke("start", *args, "stale", terminal="t2", code=3)["FAILURE"],
                          "REQUEST_STALE")
         self.assertEqual(self.invoke("start", *args, request, terminal="t2", code=3,
-                                     CC_HD_TABLE=str(REAL_TABLE))["FAILURE"], "GATE_ASK")
+                                     CC_HD_TABLE=str(TABLE_FIXTURE))["FAILURE"], "GATE_ASK")
         self.assertIsNone(self.data()["tasks"][self.task]["run"])
         self.invoke("start", *args, request, "--approved", "用户批准了", terminal="t2",
-                    CC_HD_TABLE=str(REAL_TABLE))
+                    CC_HD_TABLE=str(TABLE_FIXTURE))
 
     def test_dispatch_cannot_target_owner_and_refinement_cannot_target_a_new_tab(self):
         self.invoke("request", "--topic", self.topic, "--task", self.task, "--type", "dispatch",

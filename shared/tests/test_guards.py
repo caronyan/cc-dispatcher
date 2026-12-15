@@ -13,6 +13,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from dispatch_fixture import TABLE_FIXTURE
+
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("hd_config", ROOT / "shared" / "scripts" / "hd_config.py")
 cfg = importlib.util.module_from_spec(spec)
@@ -175,7 +177,7 @@ class Table(unittest.TestCase):
         self.assertEqual(cfg.problems(table), [])
 
     def test_a_malformed_table_names_what_to_fix(self):
-        table = json.loads((ROOT / "config" / "dispatch.json").read_text())
+        table = json.loads(TABLE_FIXTURE.read_text())
         table["limits"]["workers"] = 0
         table["tasks"]["dev"]["gate"] = "maybe"
         table["tasks"]["review"]["roles"]["reviewer"]["fallback"] = "codex"  # itself
@@ -188,7 +190,7 @@ class Table(unittest.TestCase):
             self.assertIn(field, bad)
 
     def test_a_role_takes_the_agent_defaults_unless_it_names_its_own(self):
-        table = json.loads((ROOT / "config" / "dispatch.json").read_text())
+        table = json.loads(TABLE_FIXTURE.read_text())
         table["tasks"]["dev"]["roles"]["implementer"]["effort"] = "high"
         c = cfg.route("dev", "implementer", table)
         self.assertEqual((c.agent, c.model, c.effort), ("codex", table["agents"]["codex"]["model"], "high"))
@@ -203,7 +205,7 @@ class TableFile(unittest.TestCase):
         import os, subprocess, tempfile
         self.dir = Path(tempfile.mkdtemp())
         self.path = self.dir / "dispatch.json"
-        self.path.write_text((ROOT / "config" / "dispatch.json").read_text())
+        self.path.write_text(TABLE_FIXTURE.read_text())
         env = dict(os.environ, CC_HD_TABLE=str(self.path))
         self.hd = lambda *args: subprocess.run([sys.executable, str(ROOT / "shared" / "scripts" / "hd_dispatch.py"),
                                                 "table", *args], capture_output=True, text=True, env=env)
@@ -213,7 +215,7 @@ class TableFile(unittest.TestCase):
         shutil.rmtree(self.dir)
 
     def test_saving_keeps_the_files_layout_so_an_unchanged_table_writes_the_same_bytes(self):
-        text = (ROOT / "config" / "dispatch.json").read_text()
+        text = self.path.read_text()
         self.assertEqual(cfg.dumps(json.loads(text)), text)
 
     def test_a_save_is_checked_against_the_version_read_and_the_tables_rules(self):

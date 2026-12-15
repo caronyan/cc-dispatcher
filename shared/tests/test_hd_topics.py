@@ -8,7 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_hd_dispatch import Env, HD, REAL_TABLE, module
+from dispatch_fixture import TABLE_FIXTURE
+from test_hd_dispatch import Env, HD, module
 
 
 class Topics(unittest.TestCase):
@@ -795,42 +796,42 @@ class Topics(unittest.TestCase):
                 self.assertNotIn("FAILURE=", r.stdout)
 
     def test_an_ask_gated_kind_starts_only_from_the_panel_or_with_the_persons_approval(self):
-        real = {"CC_HD_TABLE": str(REAL_TABLE)}
+        gated = {"CC_HD_TABLE": str(TABLE_FIXTURE)}
         topic = self.init()
         dev = self.task(topic, "开发")
         args = ["--run", self.w.run_dir, "--topic", topic, "--task", dev]
-        r = self.w.hd("topic", "start", "--repo", str(self.w.repo), *map(str, args), **real)
+        r = self.w.hd("topic", "start", "--repo", str(self.w.repo), *map(str, args), **gated)
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
         self.assertIn("FAILURE=GATE_ASK", r.stdout)
         self.assertIn("--approved", r.stdout + r.stderr, "拒绝时说清怎样带上批准")
         self.assertIsNone(self.data(topic)["tasks"][dev].get("run"))
-        self.command("start", *args, "--approved", "  ", code=3, **real)
-        self.command("start", *args, "--approved", "选了「直接开发」", **real)
+        self.command("start", *args, "--approved", "  ", code=3, **gated)
+        self.command("start", *args, "--approved", "选了「直接开发」", **gated)
         self.assertEqual(self.data(topic)["tasks"][dev]["approved"], "选了「直接开发」")
-        self.command("start", *args, **real)  # the bound run starts again without asking twice
+        self.command("start", *args, **gated)  # the bound run starts again without asking twice
         fix = self.task(topic, "修复", kind="fix")
         rid = self.request(topic, fix)["REQUEST"]
         self.w.set_terminals({"fix-worker": {"address": "t2", "status": "working", "app": "claude-code",
                                             "argv": ["claude"]}})
         self.command("start", "--run", self.new_run("fix-a"), "--topic", topic, "--task", fix, "--request", rid,
-                     HC_TERMINAL_ID="t2", **real)
+                     HC_TERMINAL_ID="t2", **gated)
         self.assertNotIn("approved", self.data(topic)["tasks"][fix], "面板请求本身就是批准")
         research = self.task(topic, "调研", kind="research")
         self.command("start", "--run", self.new_run("research-a"), "--topic", topic, "--task", research,
-                     HC_TERMINAL_ID="t3", **real)
-        self.command("start", "--run", self.new_run("retro-a"), "--topic", topic, code=3, **real)
-        self.command("start", "--run", self.new_run("fix-b"), "--parent", self.w.run_dir, code=3, **real)
-        self.command("start", "--run", self.new_run("test-a"), "--parent", self.w.run_dir, **real)
+                     HC_TERMINAL_ID="t3", **gated)
+        self.command("start", "--run", self.new_run("retro-a"), "--topic", topic, code=3, **gated)
+        self.command("start", "--run", self.new_run("fix-b"), "--parent", self.w.run_dir, code=3, **gated)
+        self.command("start", "--run", self.new_run("test-a"), "--parent", self.w.run_dir, **gated)
 
     def test_gate_reads_each_point_from_the_table(self):
-        real = {"CC_HD_TABLE": str(REAL_TABLE)}
-        table = json.loads(REAL_TABLE.read_text())
+        gated = {"CC_HD_TABLE": str(TABLE_FIXTURE)}
+        table = json.loads(TABLE_FIXTURE.read_text())
         for kind, point, key in (("dev", "start", "gate"), ("research", "start", "gate"),
                                  ("design", "pick", "pick"), ("dev", "merge", "merge")):
-            r = self.w.hd("gate", "--kind", kind, "--point", point, **real)
+            r = self.w.hd("gate", "--kind", kind, "--point", point, **gated)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertEqual(self.w.kv(r)["GATE"], table["tasks"][kind][key])
-        r = self.w.hd("gate", "--kind", "research", "--point", "merge", **real)
+        r = self.w.hd("gate", "--kind", "research", "--point", "merge", **gated)
         self.assertEqual((r.returncode, self.w.kv(r).get("FAILURE")), (3, "TABLE"))
         for kind in ("design", "report"):
             self.task(self.init(kind), kind=kind)

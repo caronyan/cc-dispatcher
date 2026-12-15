@@ -10,6 +10,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from dispatch_fixture import TABLE_FIXTURE
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "shared" / "scripts"
 with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
@@ -55,7 +57,7 @@ class Models(unittest.TestCase):
         for name in ("home", "codex", "claude"):
             (self.root / name).mkdir()
         self.table = self.root / "dispatch.json"
-        self.table.write_bytes((ROOT / "config" / "dispatch.json").read_bytes())
+        self.table.write_bytes(TABLE_FIXTURE.read_bytes())
         env = {"HOME": str(self.root / "home"), "CODEX_HOME": str(self.root / "codex"),
                "CLAUDE_CONFIG_DIR": str(self.root / "claude"), "PATH": str(self.bin),
                "CC_HD_HOME": str(self.root / "dispatch"), "CC_HD_TABLE": str(self.table),
