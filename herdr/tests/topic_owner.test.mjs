@@ -15,8 +15,11 @@ const programs = [
   { key: "claude-code", name: "Claude Code", icon: "/icons/claude.svg", tint: true, installed: true, run: ["claude"] },
   { key: "codex", name: "Codex", icon: "/icons/codex.png", installed: true, run: ["codex"] },
 ];
-const dispatchConfig = { topic: { owner: "claude" }, tasks: Object.fromEntries(
-  ["research", "design", "review", "dev", "fix", "test", "report", "retro"].map((kind) => [kind, { owner: "claude" }])) };
+const dispatchConfig = {
+  agents: { claude: { model: "claude-opus-5-5", effort: "medium" }, codex: { model: "gpt-6.1-sol", effort: "high" } },
+  topic: { owner: "claude" },
+  tasks: Object.fromEntries(["research", "design", "review", "dev", "fix", "test", "report", "retro"].map((kind) => [kind, { owner: "claude" }])),
+};
 const batch = "/r/.cc-dispatch/handoffs/panel 'batch", promptFile = `${batch}/prompt.md`;
 const batchPrompt = "  脚本生成的交接提示：用 cc-herdr-dispatch-dev skill 接手。\n运行 takeover --batch <批次目录>，读 READ 文件。\n先复述 Topic 和 Task 进度及下一步，我确认之前不要继续。\n";
 const mainSettings = "/remote settings/main's.json";
@@ -268,7 +271,7 @@ test("owner dialog uses Topic release without claiming the owner's Tasks", async
     assert.deepEqual(plain(h.reads.at(-1)), { path: promptFile, options: { on: "remote" } });
     await h.click(byId(view.renderDialog(), "go"));
     assert.deepEqual(h.actions[0], { name: "tab.new",
-      args: { space: "space-a", folder: "/r", argv: ["codex"], task: batchPrompt } });
+      args: { space: "space-a", folder: "/r", argv: ["codex", "--dangerously-bypass-approvals-and-sandbox"], task: batchPrompt } });
     assert.equal(h.closed, 1);
     assert.equal(h.calls.filter((call) => call.args[0] === "release").length, 2);
     assert.equal(h.calls.length, terms[0]?.status === "idle" ? 3 : 2);
@@ -295,7 +298,7 @@ test("idle owner can request notes with unfinished Tasks, wait for ready, then r
   await h.tick();
   assert.equal(h.actions.length, 1); assert.equal(h.closed, 1);
   assert.equal(h.actions[0].name, "tab.new");
-  assert.deepEqual(h.actions[0].args.argv, ["codex"]);
+  assert.deepEqual(h.actions[0].args.argv, ["codex", "--dangerously-bypass-approvals-and-sandbox"]);
   assert.equal(h.actions[0].args.task, batchPrompt);
   assert.doesNotMatch(h.actions[0].args.task, /--force/);
   assert.deepEqual(h.calls[1], { hd: "/hd.py", args: ["release", "--topic", "A", "--repo", "/r", "--as-user"] });
@@ -517,7 +520,7 @@ test("Task takeover releases running, completed and handed-off runs and uses the
     assert.doesNotMatch(h.clipboard[0], /--force/);
     await h.click(byId(view.renderDialog(), "go"));
     assert.deepEqual(h.actions[0], { name: "tab.new",
-      args: { space: "space-a", folder: "/r", argv: ["codex"], task: batchPrompt } });
+      args: { space: "space-a", folder: "/r", argv: ["codex", "--dangerously-bypass-approvals-and-sandbox"], task: batchPrompt } });
     assert.equal(h.closed, 1);
     assert.equal(h.calls.length, 2);
   }
@@ -826,7 +829,8 @@ test("summoning absent or empty owners opens the agent picker dialog and launche
       assert.equal(view.failed, null);
       assert.equal(h.closed, 1);
       assert.deepEqual(h.actions, [{ name: "tab.new", args: { space: "space-a", folder: "/r",
-        argv: agent === "claude" ? [agent, "--settings", mainSettings] : [agent],
+        argv: agent === "claude" ? [agent, "--dangerously-skip-permissions", "--settings", mainSettings]
+          : [agent, "--dangerously-bypass-approvals-and-sandbox"],
         task: agent === "claude" ? "/cc-herdr-dispatch-topic --topic A --repo /r"
           : "按 cc-herdr-dispatch-topic skill 执行，参数：--topic A --repo /r" } }]);
     }
@@ -844,7 +848,7 @@ test("summoning absent or empty owners opens the agent picker dialog and launche
   await h.click(byId(view.renderDialog(), "go"));
   assert.equal(h.closed, 1);
   assert.deepEqual(h.actions, [{ name: "tab.new", args: { space: "space-a", folder: "/r",
-    argv: ["codex"],
+    argv: ["codex", "--dangerously-bypass-approvals-and-sandbox"],
     task: "按 cc-herdr-dispatch-topic skill 执行，参数：--topic A --repo /r" } }]);
 });
 
@@ -853,16 +857,20 @@ test("Claude launch arguments refresh settings on the source machine and preserv
   for (const path of [mainSettings, "/remote/updated.json"]) {
     h.setSettingsReply(() => ({ ok: true, out: `SETTINGS=${path}` }));
     const argv = await h.context.mainArgv(program, "remote");
-    assert.deepEqual(plain(argv), [...program.run, "--settings", path]);
+    assert.deepEqual(plain(argv), [...program.run, "--dangerously-skip-permissions", "--settings", path]);
     assert.deepEqual(h.calls.at(-1), { hd: null, args: ["main-settings"] });
     assert.equal(h.scripts.at(-1).options.on, "remote");
   }
   assert.deepEqual(program.run, ["claude", "--settings", "/earlier.json"]);
   const count = h.calls.length;
-  for (const key of ["codex", "agy"]) {
-    const other = { key, run: [key, "--existing"] };
-    assert.equal(await h.context.mainArgv(other, "remote"), other.run);
-  }
+  const codex = { key: "codex", run: ["codex", "--existing"] };
+  assert.deepEqual(plain(await h.context.mainArgv(codex, "remote")), ["codex", "--existing", "--dangerously-bypass-approvals-and-sandbox"]);
+  const codexWithSandbox = { key: "codex", run: ["codex", "--sandbox", "danger-full-access"] };
+  assert.deepEqual(plain(await h.context.mainArgv(codexWithSandbox, "remote")), ["codex", "--sandbox", "danger-full-access"]);
+  const agy = { key: "agy", run: ["agy", "--existing"] };
+  assert.deepEqual(plain(await h.context.mainArgv(agy, "remote")), ["agy", "--dangerously-skip-permissions", "--existing", "-i"]);
+  const agyWithFlag = { key: "antigravity", run: ["agy", "--dangerously-skip-permissions", "-i"] };
+  assert.deepEqual(plain(await h.context.mainArgv(agyWithFlag, "remote")), ["agy", "--dangerously-skip-permissions", "-i"]);
   assert.equal(h.calls.length, count);
 });
 
@@ -897,7 +905,7 @@ test("Task and owner takeover tabs generate Claude settings on their source and 
     } else {
       assert.equal(view.failed, null);
       assert.deepEqual(h.actions, [{ name: "tab.new", args: { space: "space-a", folder: "/r",
-        argv: ["claude", "--settings", mainSettings], task: batchPrompt } }]);
+        argv: ["claude", "--dangerously-skip-permissions", "--settings", mainSettings], task: batchPrompt } }]);
       assert.equal(h.closed, 1);
     }
   }
@@ -996,7 +1004,7 @@ test("dispatch and NEXT use dispatch as user without launch and pass MESSAGE ver
       "--task", next ? "k2" : "k1", "--as-user", "--no-launch", "--agent", "claude-code"]);
     if (next) assert.ok(h.calls.some((call) => call.args[1] === "task-add" && call.args.includes("k0")));
     assert.deepEqual(h.actions[0], { name: "tab.new", args: { space: "space-a", folder: "/r",
-      argv: ["claude", "--settings", mainSettings], task: message } });
+      argv: ["claude", "--dangerously-skip-permissions", "--settings", mainSettings], task: message } });
     assert.deepEqual(h.calls.at(-1).args, ["main-settings"]);
     assert.equal(h.scripts.at(-1).options.on, "remote");
     assert.equal(h.closed, 1);
@@ -1012,7 +1020,43 @@ test("dispatch defaults to the Task kind's configured program rather than the To
     topic: topicOf(), task: { id: "k1", kind: "dev", title: "实现", detail: "" } });
   assert.equal(byId(view.renderDialog(), "executor-codex").attrs.border_color, colors.accent);
   await h.click(byId(view.renderDialog(), "go"));
-  assert.deepEqual(h.actions[0].args.argv, ["codex"]);
+  assert.deepEqual(h.actions[0].args.argv, ["codex", "--dangerously-bypass-approvals-and-sandbox"]);
+});
+
+test("dispatch dialog only lists configured agents and waits for the dispatch table without flashing defaults", async () => {
+  const h = harness();
+  const extraPrograms = [
+    ...programs,
+    { key: "antigravity", name: "Antigravity", installed: true, run: ["agy"] },
+    { key: "cursor", name: "Cursor", installed: true, run: ["cursor"] },
+  ];
+  h.setPrograms(extraPrograms);
+  h.setTable({
+    ...dispatchConfig,
+    agents: { claude: { model: "claude-opus-5-5", effort: "medium" }, agy: { model: "gemini-4-neon", effort: "medium" } },
+    tasks: { ...dispatchConfig.tasks, dev: { owner: "agy" } },
+  });
+  h.setReply(() => ({ ok: true, out: 'REQUEST=r1\nAGENT=agy\nMESSAGE="按 cc-herdr-dispatch-dev skill 执行，参数：--topic A --task k1 --request r1"' }));
+  const view = await h.dialog({ role: "dispatch", repo: "/r", space: "space-a", programs: extraPrograms,
+    topic: topicOf(), task: { id: "k1", kind: "dev", title: "实现", detail: "" } });
+  // Before table arrives, configuredAgentChoices must not fall back to herdr's full installed list.
+  assert.deepEqual(plain(view.configuredAgentChoices(extraPrograms, null)), []);
+  const root = view.renderDialog();
+  assert.ok(byId(root, "executor-claude-code"));
+  assert.ok(byId(root, "executor-antigravity"));
+  assert.equal(byId(root, "executor-codex"), undefined);
+  assert.equal(byId(root, "executor-cursor"), undefined);
+  assert.equal(byId(root, "executor-antigravity").attrs.border_color, colors.accent);
+  await h.click(byId(root, "go"));
+  assert.deepEqual(h.actions[0], {
+    name: "tab.new",
+    args: {
+      space: "space-a",
+      folder: "/r",
+      argv: ["agy", "--dangerously-skip-permissions", "-i"],
+      task: "按 cc-herdr-dispatch-dev skill 执行，参数：--topic A --task k1 --request r1",
+    },
+  });
 });
 
 test("invalid MESSAGE and failed launches keep dispatch open with the saved request recoverable", async () => {
@@ -1044,7 +1088,7 @@ test("opening a queued Task opens the dispatch agent picker dialog and launches 
   await h.click(byId(view.renderDialog(), "go"));
   assert.equal(h.closed, 1);
   assert.deepEqual(h.calls.at(-1).args, ["topic", "dispatch", "--repo", "/r", "--topic", "A", "--task", "k1", "--as-user", "--no-launch", "--agent", "codex"]);
-  assert.deepEqual(h.actions[0], { name: "tab.new", args: { space: "space-a", folder: "/r", argv: ["codex"], task: "重开原请求" } });
+  assert.deepEqual(h.actions[0], { name: "tab.new", args: { space: "space-a", folder: "/r", argv: ["codex", "--dangerously-bypass-approvals-and-sandbox"], task: "重开原请求" } });
   for (const extra of [{ runDir: "/r/.cc-dispatch/dev-one" }, { run: { calls: [] } }]) {
     assert.equal(byId(panel.renderTask(colors, topic, { ...task, ...extra }), `open-tab-${model.topicKey(topic)}|k1`), undefined);
   }
@@ -1244,6 +1288,13 @@ test("the locate button scrolls to the Topic or Task the window in front belongs
   }
   // The title stays lit for five seconds, then goes back.
   assert.equal(panel.flash.key, `${model.topicKey(topic)}|k1`);
+  panel.fold.set(`${model.topicKey(topic)}|k1`, false);
+  const taskCard = panel.renderTask(colors, topic, task);
+  const taskHeader = byId(taskCard, `task-${model.topicKey(topic)}|k1`);
+  assert.equal(taskCard.attrs.border_color, colors.accent);
+  assert.equal(taskHeader.attrs.bg, colors.selected);
+  assert.equal(taskHeader.attrs.border_l, undefined);
+  assert.equal(taskHeader.attrs.border_color, colors.border);
   const lit = h.afters.at(-1);
   assert.equal(lit.ms, 5000);
   lit.fn(h.cx);

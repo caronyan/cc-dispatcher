@@ -60,12 +60,30 @@ const dispatchTable = async (files, hd) => {
   if (!table?.topic?.owner || !table.tasks) throw new Error(`读不到派发表：${commandError(res.out)}`);
   return table;
 };
+const agyInteractiveArgv = (argv) => {
+  if (!Array.isArray(argv) || !argv.length) return argv;
+  const last = argv[argv.length - 1];
+  return last === "-i" || last === "--prompt-interactive" ? argv : [...argv, "-i"];
+};
 async function mainArgv(program, on) {
-  if (mainKey(program.key) !== "claude") return program.run;
+  const key = mainKey(program.key);
+  const base = [...program.run];
+  if (key === "codex") {
+    if (!base.includes("--dangerously-bypass-approvals-and-sandbox") && !base.includes("--sandbox") && !base.includes("-s")) {
+      base.push("--dangerously-bypass-approvals-and-sandbox");
+    }
+    return base;
+  }
+  if (key === "agy") {
+    if (!base.includes("--dangerously-skip-permissions")) base.splice(1, 0, "--dangerously-skip-permissions");
+    return agyInteractiveArgv(base);
+  }
+  if (key !== "claude") return program.run;
   const res = await topicCmd(io(on), null, ["main-settings"]);
   const path = res.ok ? outputValue(res.out, "SETTINGS") : null;
   if (!path?.trim()) throw new Error(`读不到 Claude Code 启动配置：${commandError(res.out)}`);
-  return [...program.run, "--settings", path];
+  if (!base.includes("--dangerously-skip-permissions")) base.push("--dangerously-skip-permissions");
+  return [...base, "--settings", path];
 }
 const launchDispatch = async (out, p, programs, preferred = null) => {
   let message;
@@ -1835,7 +1853,8 @@ export default class Dispatch extends View {
         if (!res.ok) throw new Error(commandError(res.out));
         const argv = parseJSON(outputValue(res.out, "ARGV")), message = parseJSON(outputValue(res.out, "MESSAGE"));
         if (!Array.isArray(argv) || !argv.length || typeof message !== "string") throw new Error("读不到续上 session 的命令。");
-        await run("tab.new", { space: p.space, folder: outputValue(res.out, "CWD") || sourceRepo(p), argv, task: message });
+        const launchArgv = mainKey(outputValue(res.out, "AGENT") ?? argv[0]) === "agy" ? agyInteractiveArgv(argv) : argv;
+        await run("tab.new", { space: p.space, folder: outputValue(res.out, "CWD") || sourceRepo(p), argv: launchArgv, task: message });
       } catch (e) { this.error = String(e?.message ?? e); }
       finally { busy.delete(key); cx.notify(); }
     });
@@ -1990,7 +2009,7 @@ export default class Dispatch extends View {
     box.child(h_flex().id(`task-${key}`).min_h(34).pl(10).pr(8).py(5).gap(7).items_center().cursor_pointer()
       .when(!folded, (el) => el.bg(t.raised).border_b(1).border_color(t.border))
       .hover((s) => s.bg(t.hover))
-      .when(lit, (el) => el.bg(t.selected).border_l(2).border_color(t.accent))
+      .when(lit, (el) => el.bg(t.selected))
       .on_click((_e, cx) => { this.fold.set(key, !folded); cx.notify(); })
       .child(icon(folded ? "chevron-right" : "chevron-down", 10, t.muted))
       // Only running work gets a lead mark; every other state is the status icon after the title.
@@ -3971,23 +3990,19 @@ export default class Dispatch extends View {
   }
 
   configuredAgentChoices(installed, table) {
-    const configuredEntries = Object.entries(table?.agents ?? {});
+    if (!table) return [];
+    const configuredEntries = table.agents && typeof table.agents === "object"
+      ? Object.entries(table.agents)
+      : [...new Set([table.topic?.owner, ...Object.values(table.tasks ?? {}).map((task) => task?.owner)].filter(Boolean))]
+        .map((agentName) => [agentName, null]);
+    if (!configuredEntries.length) return [];
     const seen = new Set();
     const candidates = [];
-    if (configuredEntries.length) {
-      for (const [agentName, cfg] of configuredEntries) {
-        const program = installed.find((item) => mainKey(item.key) === mainKey(agentName));
-        if (!program || seen.has(program.key)) continue;
-        seen.add(program.key);
-        candidates.push({ agentName, cfg, program });
-      }
-    }
-    if (!candidates.length) {
-      for (const program of installed) {
-        if (seen.has(program.key)) continue;
-        seen.add(program.key);
-        candidates.push({ agentName: mainKey(program.key), cfg: null, program });
-      }
+    for (const [agentName, cfg] of configuredEntries) {
+      const program = installed.find((item) => mainKey(item.key) === mainKey(agentName));
+      if (!program || seen.has(program.key)) continue;
+      seen.add(program.key);
+      candidates.push({ agentName, cfg, program });
     }
     return candidates;
   }
@@ -4052,7 +4067,9 @@ export default class Dispatch extends View {
         if (this.tableBusy) body.child(note(t, "正在读取派发表…"));
         if (this.tableError) body.child(note(t, this.tableError, t.ansi3));
         if (this.programsBusy) body.child(note(t, "正在查找已安装的 agent…"));
-        if (!this.programsBusy && !candidates.length) body.child(note(t, "没有找到可在新标签页启动的 agent。"));
+        if (!this.tableBusy && !this.tableError && !this.programsBusy && !candidates.length) {
+          body.child(note(t, "没有找到模型配置中可在新标签页启动的 agent。"));
+        }
         if (this.programsError) body.child(note(t, this.programsError, t.ansi3));
       }
     }

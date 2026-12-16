@@ -614,7 +614,7 @@ test("Task abandonment controls and confirmation follow the command contract", a
     assert.equal(req[req.indexOf("--task") + 1], "k3");
     assert.ok(req.includes("--as-user") && req.includes("--no-launch"));
     assert.deepEqual(launches, [{ name: "tab.new", args: { space: "space", folder: "/r",
-      argv: ["claude", "--settings", mainSettings], task: "接着做审查" } }]);
+      argv: ["claude", "--dangerously-skip-permissions", "--settings", mainSettings], task: "接着做审查" } }]);
     assert.equal(closed, 1);
   });
 

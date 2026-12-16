@@ -319,7 +319,7 @@ for (const role of ["task", "dispatch", "backlog", "abandon", "control"]) {
       const settingsCalls = h.scripts.filter((entry) => entry.args[1] === "main-settings");
       assert.deepEqual(settingsCalls.map((entry) => entry.on), [null, null, "remote"]);
       assert.deepEqual(h.actions.map((action) => action.args.argv),
-        Array.from({ length: 3 }, () => ["claude", "--settings", mainSettings]));
+        Array.from({ length: 3 }, () => ["claude", "--dangerously-skip-permissions", "--settings", mainSettings]));
     }
     panel.refresh(h.cx);
     await h.drain();

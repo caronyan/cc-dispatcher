@@ -117,7 +117,7 @@ test("ops waits for Claude mainArgv settings before opening a tab with the exact
   resolve({ code: 0, stdout: "SETTINGS=/machine/main settings.json\n" });
   await h.drain();
   assert.deepEqual(h.actions, [{ name: "tab.new", args: {
-    space: "target-space", folder: "/one", argv: ["claude-code", "--profile", "main", "--settings", "/machine/main settings.json"],
+    space: "target-space", folder: "/one", argv: ["claude-code", "--profile", "main", "--dangerously-skip-permissions", "--settings", "/machine/main settings.json"],
     task: "/cc-herdr-dispatch-ops --repo=/one",
   } }]);
 });
@@ -132,7 +132,7 @@ test("remote io reads that machine's LATEST and launches ops in the same space",
   assert.ok(h.scripts.every((entry) => entry.on === "remote-machine"));
   assert.deepEqual(h.queries, [{ on: "remote-machine" }]);
   assert.deepEqual(h.actions, [{ name: "tab.new", args: {
-    space: "target-space", folder: "/two", argv: ["codex", "--profile", "main"],
+    space: "target-space", folder: "/two", argv: ["codex", "--profile", "main", "--dangerously-bypass-approvals-and-sandbox"],
     task: "按 cc-herdr-dispatch-ops skill 执行，参数：--repo=/two",
   } }]);
   assert.equal(h.scripts.some((entry) => entry.args.includes("main-settings")), false);
