@@ -5,7 +5,7 @@
 | FAILURE / 状态 | 动作 |
 |---|---|
 | `QUEUED` | 按 shared/herdr-dispatch.md「全局上限」等 `WAIT=slot` 重派，不改调用名、不开新运行绕过。 |
-| `LIMIT_REWORK`、`LIMIT_CHECKS`、`LIMIT_PARALLEL` | 按 shared/herdr-tidy.md「dev 派发上限」读取 `ASK=`、说明并等答复。 |
+| `LIMIT_REWORK`、`LIMIT_ESCALATE`、`LIMIT_CHECKS`、`LIMIT_PARALLEL` | 按 shared/herdr-tidy.md「dev 派发上限」读取 `ASK=`、说明并等答复。 |
 | `DATA_OUTDATED`、`MIGRATION_INTERRUPTED`、`DATA_FORMAT_NEWER`、`DATA_FORMAT_BAD`、`REPO_BUSY` | 暂停被拒绝的操作，告诉用户“数据需要升级”及具体原因，按「数据版本与迁移」处理；保留运行，完成后重试原命令并重新启动 `wait`。 |
 | `capacity`、`rate_limit` | 服务繁忙、断连或限流。`wait`/`collect` 已按 30、60、120、300 秒自动续做，每轮最多 4 次；`RETRYING=` 中调用计入 `WORKING`。报给主 agent 时已耗尽重试（附 `RETRIED=`），按 `quota` 询问，但说明是繁忙/限流而非额度耗尽。`probe` 报此类时等 60 秒再探测一次。 |
 | 断网，`NET=down` | `wait`/`collect` 将停止的调用（除 auth、quota、refused、context_limit）标为 `RETRYING=<调用>(network)`、面板显示 waiting for network，不报失败、不计重试；恢复网络自动续做。照常 `wait`，不 `send`、不重派；告知用户断网和自动恢复，主 agent 也暂停联网工作。 |

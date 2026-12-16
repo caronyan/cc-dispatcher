@@ -5,8 +5,8 @@
   },
   "agents": {
     "codex": {
-      "model": "gpt-6.1-sol",
-      "effort": "xhigh"
+      "model": "group/codex-cli-api-first",
+      "effort": "high"
     },
     "agy": {
       "model": "gemini-4-neon",
@@ -71,7 +71,8 @@
       "merge": "ask",
       "roles": {
         "implementer": {"agent": "codex", "fallback": "ask"},
-        "checker": {"agent": "codex", "fallback": "ask"},
+        "implementer-alt": {"agent": "agy", "fallback": "ask"},
+        "checker": {"agent": "agy", "fallback": "codex"},
         "surveyor": {"agent": "codex", "fallback": "ask"}
       },
       "next": [
@@ -108,8 +109,8 @@
       "owner": "claude",
       "gate": "auto",
       "roles": {
-        "writer": {"agent": "codex", "fallback": "ask"},
-        "reader": {"agent": "agy", "fallback": "codex"}
+        "writer": {"agent": "agy", "fallback": "ask", "effort": "medium", "model": "gemini-4-neon"},
+        "reader": {"agent": "codex", "fallback": "ask"}
       },
       "next": []
     },

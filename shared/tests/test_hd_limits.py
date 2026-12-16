@@ -17,14 +17,14 @@ class DispatchLimits(RunFixture):
             "tasks": {"T1": {"status": "running"}, "T2": {"status": "running"}},
         })
 
-    def run_args(self, call, mode="read", card=None):
+    def run_args(self, call, mode="read", card=None, role=None, agent="codex"):
         return dict(run=str(self.w.run_dir), call=call, mode=mode, card=card,
                     effort=None, dir=str(self.w.repo), prompt=str(self.prompt),
-                    schema=str(self.w.schema), title=None, agent="codex", model=None,
-                    fallback=None, role=None)
+                    schema=str(self.w.schema), title=None, agent=agent, model=None,
+                    fallback=None, role=role)
 
-    def dispatch(self, call, mode="read", status="done", card=None):
-        self.direct("run", **self.run_args(call, mode, card))
+    def dispatch(self, call, mode="read", status="done", card=None, role=None, agent="codex"):
+        self.direct("run", **self.run_args(call, mode, card, role=role, agent=agent))
         meta = self.w.meta(call)
         self.w.patch(meta["name"], status=status)
         return meta
@@ -249,3 +249,52 @@ class DispatchLimits(RunFixture):
         output = self.direct("run", exit_code=2, **self.run_args("bad-card", card="T9"))
         self.assertIn("FAILURE=UNKNOWN_CARD", output)
         self.assertFalse((self.w.run_dir / "agents" / "bad-card").exists())
+
+    def test_implementer_alt_gets_two_reworks_and_one_escalation_per_card(self):
+        self.dispatch("T1", mode="write", role="implementer")
+        self.dispatch("T1-alt", mode="write", card="T1", role="implementer-alt")
+        self.round("T1-alt", 2)
+        self.assertIn("SENT=yes", self.send("T1-alt"))
+        self.assertEqual(self.w.meta("T1-alt")["round"], 3)
+        output = self.send("T1-alt", code=3)
+        self.assert_limit(output, "rework", 2, 2, "limit:T1:rework", "T1")
+
+        before = len(self.w.hc_state()["calls"])
+        output = self.direct("run", exit_code=3,
+                             **self.run_args("T1-alt2", mode="write", card="T1", role="implementer-alt"))
+        self.assert_limit(output, "escalate", 1, 1, "limit:T1:escalate", "T1")
+        self.assert_not_started("T1-alt2", before)
+
+        self.answer("limit:T1:escalate")
+        self.dispatch("T1-alt2", mode="write", card="T1", role="implementer-alt")
+        output = self.direct("run", exit_code=3,
+                             **self.run_args("T1-alt3", mode="write", card="T1", role="implementer-alt"))
+        self.assert_limit(output, "escalate", 2, 2, "limit:T1:escalate", "T1")
+
+    def test_split_cards_share_origin_escalation_budget_with_implementer_alt(self):
+        self.hd.write_json(self.w.run_dir / "state.json", {
+            "tasks": {
+                "T1": {"status": "parked", "parked_why": "superseded"},
+                "T1a": {"status": "running", "origin_card": "T1"},
+                "T1b": {"status": "running", "origin_card": "T1"},
+                "T1a1": {"status": "running", "origin_card": "T1a"},
+                "T2": {"status": "running"},
+                "T2a": {"status": "running", "origin_card": "T2"},
+            },
+        })
+        # First-generation split siblings are both allowed.
+        self.dispatch("T1a", mode="write", card="T1a", role="implementer")
+        self.dispatch("T1b", mode="write", card="T1b", role="implementer")
+        # A split child cannot also escalate to implementer-alt without user approval.
+        output = self.direct("run", exit_code=3,
+                             **self.run_args("T1a-alt", mode="write", card="T1a", role="implementer-alt"))
+        self.assert_limit(output, "escalate", 1, 1, "limit:T1:escalate", "T1")
+        # A second-generation split is also blocked under the root card's budget.
+        output = self.direct("run", exit_code=3,
+                             **self.run_args("T1a1", mode="write", card="T1a1", role="implementer"))
+        self.assert_limit(output, "escalate", 1, 1, "limit:T1:escalate", "T1")
+        # Conversely, a card that already used implementer-alt cannot auto-split.
+        self.dispatch("T2-alt", mode="write", card="T2", role="implementer-alt")
+        output = self.direct("run", exit_code=3,
+                             **self.run_args("T2a", mode="write", card="T2a", role="implementer"))
+        self.assert_limit(output, "escalate", 1, 1, "limit:T2:escalate", "T2")

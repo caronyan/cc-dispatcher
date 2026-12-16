@@ -2,19 +2,20 @@
 
 ## dev 派发上限
 
-dev 运行启动或投递前由脚本检查三项限额，初始均为 3；每条对应 `ASK` 的 `choice: allow` 答案增加 3，答案保存在 `$RD/answers.jsonl`。
+dev 运行启动或投递前由脚本检查四项限额：`rework`（主卡初始 3，`implementer-alt` 初始 2）、`checks`（初始 3）、`parallel`（初始 3）每次 `choice: allow` 增加 3；`escalate`（原始卡自动升级上限，初始 1）每次 `choice: allow` 增加 1，答案保存在 `$RD/answers.jsonl`。
 
 | FAILURE | 条件与待决项 |
 |---|---|
-| `LIMIT_REWORK` | `send` 给卡片本身（调用名等于卡号）且返工额度已用完；首轮实现不计。`ASK=limit:<卡片>:rework`。 |
+| `LIMIT_REWORK` | `send` 给卡片本身（调用名等于卡号，初始 3）或 `implementer-alt` 调用（初始 2）且返工额度已用完；首轮实现不计。`ASK=limit:<卡片>:rework`。 |
+| `LIMIT_ESCALATE` | `run` 升级调用（`--role implementer-alt`）或 `origin_card` 派生拆卡时，该原始卡的自动升级次数（换模型重做 + 拆卡代数）已达上限（初始 1）。`ASK=limit:<原始卡>:escalate`。 |
 | `LIMIT_CHECKS` | `run` 新附属只读调用时，卡片的复核、诊断等只读调用数已达上限；不含卡片本身，已整理的仍计。`ASK=limit:<卡片>:checks`。 |
 | `LIMIT_PARALLEL` | `run` 新调用时，本运行未整理、终端存活且状态非 `done`/`idle` 的调用数已达上限。`ASK=limit:run:parallel`。 |
 
-拒绝退出码 3，输出 `FAILURE=LIMIT_*`、`LIMIT=<上限>`、`USED=<已用>`、`ASK=<id>`；不建调用、不投递提示，`asks.json` 已有同 id 待决项。单卡选项为 `allow`“再给 3 次”、`rethink`“换做法：主 agent 重新拆卡或改方案”（推荐）、`park`“搁置这张卡”；并行项为 `allow`“再给 3 个名额”、`wait`“等手上的做完再派”（推荐）。
+拒绝退出码 3，输出 `FAILURE=LIMIT_*`、`LIMIT=<上限>`、`USED=<已用>`、`ASK=<id>`；不建调用、不投递提示，`asks.json` 已有同 id 待决项。单卡选项为 `allow`“再给 3 次”（`LIMIT_ESCALATE` 为“再给 1 次自动升级”）、`rethink`“换做法：主 agent 重新拆卡或改方案”（推荐）、`park`“搁置这张卡”；并行项为 `allow`“再给 3 个名额”、`wait`“等手上的做完再派”（推荐）。
 
 读 `ASK=` 对应项，向用户说明 `USED`、`LIMIT` 与选项，等面板或对话答复；不改调用名、不开新运行绕过，也不按 Codex 不可用降级。按答案执行：
 
-- **放宽**：确认同 id 的 `choice: allow` 已进 `answers.jsonl` 后按原参数重试，每次增加 3 次或 3 个并行名额。对话批准未同步时，按 `id`、`at`、`choice`、`label`、`text`、`by` 结构追加；`at` 为当前 Unix 秒，`by` 为 `conversation`，同答案只记一次。
+- **放宽**：确认同 id 的 `choice: allow` 已进 `answers.jsonl` 后按原参数重试，每次增加 3 次、3 个并行名额或 1 次自动升级。对话批准未同步时，按 `id`、`at`、`choice`、`label`、`text`、`by` 结构追加；`at` 为当前 Unix 秒，`by` 为 `conversation`，同答案只记一次。
 - **换做法**：重新拆卡或改方案，更新契约、任务卡、依赖后推进。
 - **搁置**：按 dev SKILL.md 4.5 写 `status: parked`、`parked_why: user` 和原因，保留结果。
 - **等手上的做完**：收回报、验收，释放名额后再派。

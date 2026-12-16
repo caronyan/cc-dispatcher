@@ -74,7 +74,7 @@ mod's icons through one).
 
 dev 运行由脚本强制限制：每卡初始可返工 3 次，
 附属只读调用（复核与诊断合计，含已整理的）3 个，同时工作的子 agent 3 个。
-满额分别返回 `FAILURE=LIMIT_REWORK`、`LIMIT_CHECKS`、`LIMIT_PARALLEL`，
+满额分别返回 `FAILURE=LIMIT_REWORK`、`LIMIT_ESCALATE`、`LIMIT_CHECKS`、`LIMIT_PARALLEL`，
 输出 `ASK=`、`USED=`、`LIMIT=` 并自动写待决项，不启动或投递。
 单卡上限提供「再给 3 次 / 换做法：主 agent 重新拆卡或改方案 / 搁置这张卡」，
 推荐换做法；并行上限提供「再给 3 个名额 / 等手上的做完再派」，推荐等待。

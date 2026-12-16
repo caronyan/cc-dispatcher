@@ -1503,20 +1503,69 @@ def queued_here(run: Path) -> bool:
         return any(r["run"] == str(run) for r in queue_rows())
 
 
-def refuse_at_limit(run: Path, kind: str, used: int, card=None):
+def root_card(state: dict, card: str) -> tuple[str, int]:
+    """Return (origin_card, split_depth) by following origin_card links in state.json.tasks."""
+    tasks = state.get("tasks") if isinstance(state.get("tasks"), dict) else {}
+    cur, depth, seen = card, 0, {card}
+    while isinstance(tasks.get(cur), dict):
+        parent = tasks[cur].get("origin_card")
+        if not isinstance(parent, str) or not parent or parent in seen:
+            break
+        seen.add(parent)
+        cur = parent
+        depth += 1
+    return cur, depth
+
+
+def card_escalations(state: dict, metas: list[dict], root: str, incoming_card: str | None = None,
+                     incoming_role: str | None = None) -> int:
+    """Count automatic escalations (implementer-alt calls + dispatched split generations) under root."""
+    alt_calls = 0
+    split_gens = 0
+    for m in metas:
+        c = call_card(state, m)
+        if c is None:
+            continue
+        r, d = root_card(state, c)
+        if r != root:
+            continue
+        if m.get("role") == "implementer-alt":
+            alt_calls += 1
+        if m.get("mode") != "read" and d > split_gens:
+            split_gens = d
+    incoming_depth = root_card(state, incoming_card)[1] if incoming_card is not None else 0
+    if incoming_role == "implementer-alt":
+        return alt_calls + max(split_gens, incoming_depth)
+    if incoming_depth > 0:
+        return alt_calls + (incoming_depth - 1)
+    return alt_calls + split_gens
+
+
+def refuse_at_limit(run: Path, kind: str, used: int, card=None, base=None):
     """Check and record a dev allowance while the caller holds run_topic_guard."""
     ask_id = f"limit:{card or 'run'}:{kind}"
-    limit = 3 + 3 * grants(run, ask_id)
+    step = 1 if kind == "escalate" else 3
+    limit = (step if base is None else base) + step * grants(run, ask_id)
     if used < limit:
         return
     parallel = kind == "parallel"
-    title = ("本运行同时工作的子 agent 数量已达到上限" if parallel else
-             f"卡片 {card} 的{'返工次数' if kind == 'rework' else '附属只读调用数量'}已达到上限")
-    options = [{"key": "allow", "label": "再给 3 个名额" if parallel else "再给 3 次"}]
-    options += ([{"key": "wait", "label": "等手上的做完再派"}] if parallel else [
-        {"key": "rethink", "label": "换做法：主 agent 重新拆卡或改方案"},
-        {"key": "park", "label": "搁置这张卡"},
-    ])
+    if parallel:
+        title = "本运行同时工作的子 agent 数量已达到上限"
+        options = [{"key": "allow", "label": "再给 3 个名额"}, {"key": "wait", "label": "等手上的做完再派"}]
+    elif kind == "escalate":
+        title = f"卡片 {card} 的自动升级次数已达到上限"
+        options = [
+            {"key": "allow", "label": "再给 1 次自动升级"},
+            {"key": "rethink", "label": "换做法：主 agent 重新拆卡或改方案"},
+            {"key": "park", "label": "搁置这张卡"},
+        ]
+    else:
+        title = f"卡片 {card} 的{'返工次数' if kind == 'rework' else '附属只读调用数量'}已达到上限"
+        options = [
+            {"key": "allow", "label": "再给 3 次"},
+            {"key": "rethink", "label": "换做法：主 agent 重新拆卡或改方案"},
+            {"key": "park", "label": "搁置这张卡"},
+        ]
     asks = read_json(run / "asks.json", {})
     asks[ask_id] = {"kind": "decision", "title": title, "context": f"已用：{used}；上限：{limit}。",
                     "card": card, "options": options, "recommend": "wait" if parallel else "rethink",
@@ -1560,6 +1609,11 @@ def cmd_run(a):
         agent, model, effort, fallback = fallback, d.model, d.effort, "ask"
     if run_kind(run) == "dev":
         metas = [load(run, call) for call in calls(run)]
+        if card is not None and a.mode != "read":
+            root, depth = root_card(state, card)
+            if a.role == "implementer-alt" or depth > 0:
+                used = card_escalations(state, metas, root, incoming_card=card, incoming_role=a.role)
+                refuse_at_limit(run, "escalate", used, root)
         if a.mode == "read" and card is not None and a.call != card:
             used = sum(m.get("mode") == "read" and m["call"] != card and call_card(state, m) == card
                        for m in metas)
@@ -1631,8 +1685,9 @@ def cmd_send(a):
         fail(f"BLOCKED: {a.call} is waiting on a person; diagnose it first")
     if run_kind(run) == "dev":
         card = call_card(read_json(run / "state.json", {}), meta)
-        if card is not None and a.call == card:
-            refuse_at_limit(run, "rework", meta["round"] - 1, card)
+        if card is not None and (a.call == card or meta.get("role") == "implementer-alt"):
+            base = 2 if meta.get("role") == "implementer-alt" else 3
+            refuse_at_limit(run, "rework", meta["round"] - 1, card, base=base)
     if argv:
         try:
             r = hc(*head_for(run, meta, meta.get("agent") or "codex"), "--", *argv)

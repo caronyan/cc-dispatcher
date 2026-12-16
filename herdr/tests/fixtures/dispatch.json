@@ -71,6 +71,7 @@
       "merge": "ask",
       "roles": {
         "implementer": {"agent": "codex", "fallback": "ask"},
+        "implementer-alt": {"agent": "agy", "fallback": "ask"},
         "checker": {"agent": "codex", "fallback": "ask"},
         "surveyor": {"agent": "codex", "fallback": "ask"}
       },

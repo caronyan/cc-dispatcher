@@ -18,12 +18,14 @@ argument-hint: "[方案文件路径或需求描述] [--topic <id> --task <tid> [
 ```
 state.json        运行状态：base 分支与 sha、集成分支、checkpoints、codex（available/unavailable）、
                   tasks（以卡片编号为键，如 "T1": {...}）：每个任务的 title/status/owner/worktree/
-                  branch/NAME/返工轮数/degraded/depends_on（依赖的卡片编号）/note（一句话现状）。
+                  branch/NAME/返工轮数/degraded/depends_on（依赖的卡片编号）/origin_card（由某卡 rethink
+                  拆出时填原始卡号，共享自动升级预算）/note（一句话现状）。
                   status 只用 pending（未开始）/ running（子 agent 在做）/ accepting（验收或返工中）/
                   merged（已合入集成分支）/ parked（搁置）。parked 的卡必须写 parked_why：user（交给用户
                   决定，还没答复）/ superseded（被另一张卡取代，by 写那张卡的编号）/ dropped（用户决定不做），
-                  note 写原因。tasks 只放要合入的任务卡：复核（T<n>-check-r<k>）和摸底（survey）不是卡，
-                  不进 tasks，复核结论记在被复核卡的 checks（如 {"r1": "LGTM"}）和 log.md；
+                  note 写原因。tasks 只放要合入的任务卡：复核（T<n>-check-r<k>）、根因诊断（T<n>-diag-r<k>）
+                  和摸底（survey）不是卡，不进 tasks，复核与诊断结论记在被复核卡的 checks（如 {"r1": "LGTM"}）
+                  和 log.md；升级换人重做（T<n>-alt）仍归属原卡（--card T<n>），不新建卡片条目；
                   children（调用过的 test 运行目录，子运行继承同一 Topic）
 plan.md           采用的方案（输入方案的副本或你写的简版）
 survey.md         代码摸底结论（要改的位置、可参照的实现、测试命令、约定），任务卡的线索来源
@@ -109,17 +111,30 @@ python3 $HD run --run $RD --call T<n> --card T<n> --mode write --role implemente
 
 收到 `WAIT=message`、`MESSAGES_UNACKED=`、`[cc-dispatch 跨 Topic]`，或工作会影响别的 Topic 时，读 shared/herdr-cross-topic.md「跨 Topic 协同」。用户说交接、收到额度交接提醒或 `RUN_CONTROL=handoff` 时，读 shared/herdr-handoff.md「主 agent 交接」。
 
-`run` 或 `send` 返回 `FAILURE=LIMIT_REWORK`、`LIMIT_CHECKS`、`LIMIT_PARALLEL` 时，按 shared/herdr-tidy.md「dev 派发上限」读取 `ASK=`、向用户说明并等面板或对话答复；不换调用名、不开新运行绕过，不转入 Codex 不可用的降级流程。用户放宽后按原参数重试，换做法则重新拆卡或改方案，搁置按 4.5 处理；并行名额满时也可等手上的做完再派。
+`run` 或 `send` 返回 `FAILURE=LIMIT_REWORK`、`LIMIT_ESCALATE`、`LIMIT_CHECKS`、`LIMIT_PARALLEL` 时，按 shared/herdr-tidy.md「dev 派发上限」读取 `ASK=`、向用户说明（附带根因诊断与已尝试过的升级手段）并等面板或对话答复；不换调用名、不开新运行绕过，不转入 Codex 不可用的降级流程。用户放宽后按原参数重试，换做法则重新拆卡或改方案，搁置按 4.5 处理；并行名额满时也可等手上的做完再派。
 `FAILURE=QUEUED` 是所有 Topic 合计的名额满了，不问用户：调用已排队，照常 `wait`，输出 `WAIT=slot` 时用原参数重新 `run`（shared/herdr-dispatch.md「全局上限」）。
 
 `wait` 每报回一张卡，按它的输出处理：`REPORT_OK` 先把卡改为 `accepting` 再验收（停在 running 的卡在面板上显示为"待验收"，用户会来催）；其他情况按 shared/herdr-dispatch.md「等待与回报」处理，属于 `FAILURE=` 的再按"Codex 不可用时"处理。
 
-**4.4 验收**：每个任务交回报后，按 [references/acceptance.md](references/acceptance.md) 验收，给出四种结论之一：**通过 / 小修 / 返工 / 搁置**，结论和理由记入 `log.md`。
+**4.4 验收**：每个任务交回报后，按 [references/acceptance.md](references/acceptance.md) 验收，给出五种结论之一：**通过 / 小修 / 返工 / 升级 / 搁置**，结论和理由记入 `log.md`。
 
-**4.5 修复路由**：
+**4.5 修复与升级路由**：
 - **小修**：只限小活（一个文件、约 20 行以内、修法已确定）。你直接在 worktree 里改，然后重新跑验收命令。
-- **返工**：在同一个 worktree 里 `send` 给这张卡的子 agent，提示格式见 acceptance.md，然后启动 `wait`；终端已正常关闭时脚本先恢复原会话。脚本默认允许每卡返工 3 次，首轮不计；满额返回 `FAILURE=LIMIT_REWORK` 并写好待决项，按 4.3 处理，用户每次放宽再增加 3 次。
-- **搁置**：用户在上限待决项中选搁置、回报 `blocked`、或者问题出在契约本身。这时停止这张卡，写 `status: parked`、`parked_why: user`、`note`（原因）；用户已选搁置的落实决定并关闭原待决项，其他情况按 shared/herdr.md「待决项」写一条 `decision`（`card` 填这张卡，`blocks` 填依赖它的卡）：选项是具体的去路（如放宽验收、改契约后返工、换做法、不做了），每个写清代价，并给出推荐和理由；同时在对话里问用户。契约有错会影响其他卡，要先改 `contracts.md` 再处理受影响的卡。被另一张卡取代的写 `parked_why: superseded`、`by`，不用问用户。
+- **返工（第 1~2 轮）**：在同一个 worktree 里 `send` 给这张卡的子 agent，提示格式见 acceptance.md，然后启动 `wait`；终端已正常关闭时脚本先恢复原会话。
+- **二轮未过 / 原地打转 → 异构根因诊断与升级**：
+  - 当一张卡**已完成 2 轮返工仍未通过**，或第 1 轮返工后就明显**原地打转**（同一类错误重复、失败用例不降反升）时，**不要盲派第 3 轮**，先按 acceptance.md「根因诊断」串行派一次异构只读诊断（`--role checker --schema .../diagnose.schema.json`）。
+  - 根据诊断结论自动路由（不打断用户）：
+    - **`converging`（正在收敛）**：把诊断建议和避坑点写进反馈，`send` 给原实现者做第 3 轮收口（主卡默认允许返工 3 次，满额返回 `FAILURE=LIMIT_REWORK`）。
+    - **`off_track`（实现走偏 / 上下文污染 / 模型盲区）**：关闭原实现者终端，从最新的 `cc/$RUN/integration` 新建干净 worktree（`$WT_ROOT/T<n>-alt`，分支 `cc/$RUN/T<n>-alt`；有效的测试文件可按需保留），主 agent rethink 总结踩坑点并写进新提示，派异构模型重做：
+      ```bash
+      python3 $HD run --run $RD --call T<n>-alt --card T<n> --mode write --role implementer-alt \
+        --dir "$WT_ROOT/T<n>-alt" --schema "$SKILL_DIR/references/report.schema.json" --prompt $RD/tasks/T<n>-alt-prompt.md \
+        --title "<卡片短标题>（换模型重做）"
+      ```
+      更新 `state.json` 中该卡的 `worktree`、`branch`、`NAME` 为 `T<n>-alt`。`implementer-alt` 默认允许返工 2 次（首轮不计），满额返回 `FAILURE=LIMIT_REWORK`。
+    - **`bad_scope_or_contract`（卡片过大 / 契约有误）**：主 agent rethink，修正 `contracts.md` 或把原卡标为 `status: parked`、`parked_why: superseded`、`by: "<新卡列表>"`，拆出更小的子卡继续推进；每张派生子卡在 `state.json.tasks` 中必须写 `origin_card: "<原卡或根卡号>"`。
+  - **硬熔断**：每张原始卡（含其 `origin_card` 派生子卡）脚本默认只允许**自动升级 1 次**（换模型重做或拆卡二选一）。升级后仍触达返工上限，或试图再次自动升级时，脚本返回 `FAILURE=LIMIT_REWORK` / `LIMIT_ESCALATE` 并写好待决项，按 4.3 带着诊断结论和已尝试手段交给用户决定。
+- **搁置**：用户在上限待决项中选搁置、回报 `blocked`、或者问题出在契约本身且需要用户拍板。这时停止这张卡，写 `status: parked`、`parked_why: user`、`note`（原因）；用户已选搁置的落实决定并关闭原待决项，其他情况按 shared/herdr.md「待决项」写一条 `decision`（`card` 填这张卡，`blocks` 填依赖它的卡）：选项是具体的去路（如放宽验收、改契约后返工、换做法、不做了），每个写清代价，并给出推荐和理由；同时在对话里问用户。契约有错会影响其他卡，要先改 `contracts.md` 再处理受影响的卡。被另一张卡取代的写 `parked_why: superseded`、`by`，不用问用户。
 
 **搁置之后**：用户的决定可能在对话里给，也可能来自面板（消息以 `[cc-dispatch 面板]` 开头；`wait` 返回 `WAIT=answer`，输出带 `ANSWER <id>:`）。按选中的选项落实，然后 `ask --resolve <id> --decision "…"` 关掉这一项（没写待决项、用的是面板补的默认项时 id 是 `card:<卡片>`）：
 - 继续做：卡改回 `pending`，`parked_why` 删掉、`note` 记下用户的决定；在原 worktree 里用 `send` 返工，终端已正常关闭也会先恢复原会话；已中断的按 shared/herdr-failures.md「中断后恢复」恢复，已整理或恢复失败的才建新调用并传 `--card T<n>`。需要改契约时先改 `contracts.md`、拿不准就先问用户。累计返工与复核额度保留，超限仍按 4.3 等用户决定。
@@ -132,7 +147,7 @@ git -C "$WT_ROOT/integration" merge --squash cc/$RUN/T<n>
 git -C "$WT_ROOT/integration" commit -m "<type>(<scope>): <行为变化>"
 python3 $HD card merged --run $RD --card T<n>
 ```
-合入成功后立即运行上面的 `card merged`，由脚本把该卡写为 `merged`，并自动整理归属该卡的全部符合资格的子 agent（实现、复核、诊断等），无需另写状态或先跑 `clean plan --kind=tidy`。整理关闭终端，删除专用 worktree、卡片分支、临时文件和快照引用，保留原生会话、回报与记录；会话到删除整个 Topic 或运行时才删除。还在工作、已中断或等移交的调用保留；尚未合入、已搁置的其他卡片也保留。`TIDY_PARTIAL=1` 时按 `FAILED=` 处理后重试 `card merged`，重复执行幂等。卡片分支上的临时提交不会进入集成分支，随整理删除；未整理的留到收尾处理。合并冲突在小活范围内的就自己解决；冲突多、或涉及逻辑取舍的按"返工"处理，用 `send` 让它在卡片 worktree 里 rebase 到最新的集成分支后解决，终端已正常关闭时自动恢复原会话。
+合入成功后立即运行上面的 `card merged`（若该卡经由 `T<n>-alt` 换模型完成，则从 `$WT_ROOT/T<n>-alt` 与分支 `cc/$RUN/T<n>-alt` 压入集成分支，`card merged` 仍传 `--card T<n>`），由脚本把该卡写为 `merged`，并自动整理归属该卡的全部符合资格的子 agent（实现、换模型重做、复核、诊断等），无需另写状态或先跑 `clean plan --kind=tidy`。整理关闭终端，删除专用 worktree、卡片分支、临时文件和快照引用，保留原生会话、回报与记录；会话到删除整个 Topic 或运行时才删除。还在工作、已中断或等移交的调用保留；尚未合入、已搁置的其他卡片也保留。`TIDY_PARTIAL=1` 时按 `FAILED=` 处理后重试 `card merged`，重复执行幂等。卡片分支上的临时提交不会进入集成分支，随整理删除；未整理的留到收尾处理。合并冲突在小活范围内的就自己解决；冲突多、或涉及逻辑取舍的按"返工"处理，用 `send` 让它在卡片 worktree 里 rebase 到最新的集成分支后解决，终端已正常关闭时自动恢复原会话。
 
 一个波次全部合入后跑回归测试，交给 cc-herdr-dispatch-test，测试输出就不会进入你的上下文：用 Skill 工具调用它，参数写 `<范围> --path "$WT_ROOT/integration" --parent .cc-dispatch/$RUN`，把子运行目录记进 `state.json.children`，子运行继承同一 Topic。范围：中间波次写本波次的改动（`<上一波次合入点>..HEAD`），最后一个波次写 `full`。技能列表里没有 cc-herdr-dispatch-test 时，你自己在集成 worktree 里跑全量测试。
 

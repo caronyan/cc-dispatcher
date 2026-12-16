@@ -105,7 +105,7 @@ test("the ⋯ menu opens the dispatch table's models, and saving writes the edit
   const dialog = h.init(p), t = { foreground: "white", muted: "grey", ansi1: "red" };
   const root = () => dialog.renderModels(t, p, () => { dialog.closed = true; });
   const shown = texts(root()).join("\n");
-  for (const word of ["各 agent 默认", "Codex", "开发（dev）", "implementer", "planner-alt", "不可用时"]) assert.ok(shown.includes(word), word);
+  for (const word of ["各 agent 默认", "Codex", "开发（dev）", "implementer", "implementer-alt", "planner-alt", "不可用时"]) assert.ok(shown.includes(word), word);
   pick(root(), "agent-codex-model", "gpt-next", h.cx);
   pick(root(), "agent-codex-effort", "high", h.cx);
   pick(root(), "role-dev-implementer-agent", "agy", h.cx);

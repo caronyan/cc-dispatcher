@@ -1,0 +1,30 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "root_cause", "evidence", "pitfalls", "recommendation"],
+  "properties": {
+    "verdict": {
+      "type": "string",
+      "enum": ["converging", "off_track", "bad_scope_or_contract"],
+      "description": "converging：方向正确且正在收敛，差临门一脚可继续收口；off_track：上下文污染、实现走偏或当前模型有盲区，建议干净重启并换模型重做；bad_scope_or_contract：卡片粒度过大、契约有误或隐藏依赖未摸清，需要主 agent rethink 后改契约或拆卡"
+    },
+    "root_cause": {
+      "type": "string",
+      "description": "一句话说明前几轮反复不通过的根本原因"
+    },
+    "evidence": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "支撑判断的具体代码位置、diff 或失败日志证据"
+    },
+    "pitfalls": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "前几轮已经踩过的坑与错误假设，供下一轮收口或换模型重做避坑"
+    },
+    "recommendation": {
+      "type": "string",
+      "description": "具体下一步建议：converging 写明精确修法；off_track 写明重做切入点和可保留的测试；bad_scope_or_contract 写明契约修正点或拆卡方式"
+    }
+  }
+}
