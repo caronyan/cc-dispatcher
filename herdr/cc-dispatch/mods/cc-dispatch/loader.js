@@ -1,6 +1,6 @@
 // What the panel reads from disk. Takes its I/O as arguments ({ sh, py, readText }) so
 // herdr/tests/loader.test.mjs can run it under node; main.js passes Herdr's exec/readTextFile.
-import { LIST_SCRIPT, EXISTS_SCRIPT, DIFF_SCRIPT, CONTROL_SCRIPT, TOPIC_SCRIPT, QUOTA_SCRIPT, parseJSON, validCleanScope, parseFormats, parseMetaDump, parseControls, parseArchived, parseAsks, parseTopics, parseStates, parseMessageSummaries, queuedByRun, ANSWER_SCRIPT, buildRuns, buildTopics, topicDir, runRoots, prettyReport, taskPath, mainKey } from "./model.js";
+import { LIST_SCRIPT, EXISTS_SCRIPT, DIFF_SCRIPT, CONTROL_SCRIPT, TOPIC_SCRIPT, QUOTA_SCRIPT, parseJSON, validCleanScope, parseFormats, parseMetaDump, parseControls, parseArchived, parseAsks, parseTopics, parseStates, parseMessageSummaries, parseReportHints, queuedByRun, ANSWER_SCRIPT, buildRuns, buildTopics, topicDir, runRoots, prettyReport, taskPath, mainKey } from "./model.js";
 import { STATS_PY, statsRequest } from "./stats.js";
 import { BG_PY, bgRequest, LIVE_SCRIPT, parseLive } from "./bg.js";
 
@@ -50,7 +50,7 @@ export async function loadRuns({ sh }, repo, terminals, known = []) {
   if (r.code !== 0 && !r.stdout) return { runs: [], topics: [], states: {}, formats: {}, error: (r.stderr ?? "").trim() || `退出码 ${r.code}` };
   const states = parseStates(r.stdout);
   const topics = parseTopics(r.stdout);
-  const runs = buildRuns(parseMetaDump(r.stdout), terminals, parseControls(r.stdout), parseArchived(r.stdout), parseAsks(r.stdout), states, topics);
+  const runs = buildRuns(parseMetaDump(r.stdout), terminals, parseControls(r.stdout), parseArchived(r.stdout), parseAsks(r.stdout), states, topics, parseReportHints(r.stdout));
   const queue = queuedByRun(r.stdout);
   for (const run of runs) run.queued = queue[run.dir] ?? [];
   return { runs, topics: buildTopics(runs, topics, states, parseMessageSummaries(r.stdout)), states, formats: parseFormats(r.stdout), error: null };

@@ -7,7 +7,7 @@
 | 文中写法 | 替换做法 |
 |---|---|
 | Bash `run_in_background: true` 启动 `wait` | 前台 `python3 $HD wait --run $RD --timeout 600`，工具超时给 11 分钟以上；支持持续读输出时按工具方式等结束。`WAIT=timeout` 就再跑，其余照常处理；前台收不到 `<hc>…</hc>` 通知时，`wait` 会报同样状态。 |
-| AskUserQuestion | 对话列编号选项，每项一句后果，说明“回复编号即可”后停下等回复；`multiSelect` 请用户回复多个编号。 |
+| AskUserQuestion | **先按 shared/herdr.md「待决项」执行 `python3 $HD ask --run $RD --add <文件>` 写入面板**，再在对话里列编号选项、每项一句后果，说明“回复编号即可”后停下等回复；`multiSelect` 请用户回复多个编号。收到回复后立即 `ask --resolve` 同步面板。 |
 | Skill 工具 | 读取同套安装目录的 `cc-herdr-dispatch-<名>/SKILL.md`（如 `~/.codex/skills/`、`~/.claude/skills/`、`~/.gemini/config/skills/`），按原参数执行，做完回调用方流程。 |
 | “Claude 子 agent 代替 Codex”（降级） | 无同类子 agent 可用时自行做该部分，回报写“由主 agent 代做”。 |
 | `! <命令>` | 请用户在 herdr 的另一个终端执行。 |

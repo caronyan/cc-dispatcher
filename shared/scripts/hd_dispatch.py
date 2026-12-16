@@ -1812,6 +1812,16 @@ def collect_one(run: Path, meta: dict, o: dict):
               f"TURN={o['turn']} ROUND={meta['round']}")
         print(f"REPORT={meta['report']}")
         print(line)
+        if verdict == "ok":
+            report_data = read_json(Path(meta["report"]), {})
+            if isinstance(report_data, dict):
+                if report_data.get("status") == "blocked":
+                    out(report_status="blocked")
+                qs = report_data.get("open_questions")
+                if isinstance(qs, list):
+                    non_empty = [str(q).strip() for q in qs if str(q or "").strip()]
+                    if non_empty:
+                        out(open_questions=len(non_empty))
         made = helper_commits(meta)
         if made:
             out(committed=f"{made} base={meta['base']}")

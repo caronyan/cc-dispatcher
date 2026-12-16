@@ -14,7 +14,7 @@ import {
   ARCHIVE_SEP, parseArchived, canArchive, archivedAway, cardView, parkedWhy, handoffAsks,
   agentIn, mainLive, needsTakeover, takeoverBanner, skillOf, canTakeOverTask, taskHandoff,
   ASKS_SEP, ANSWERS_SEP, parseAsks, pendingItems, itemLine, answerRecord, answerText, LIST_SCRIPT, ANSWER_SCRIPT,
-  FORMAT_SEP, parseFormats, parseMessageSummaries,
+  FORMAT_SEP, parseFormats, parseMessageSummaries, REPORT_SEP, parseReportHints,
   TOPIC_SEP, BACKLOG_SEP, STATE_SEP, parseTopics, parseStates, buildTopics, taskGroup, timelineTasks, statsTimelineView, TIMELINE_KEPT, TIMELINE_MORE, taskSource, taskFollowers, nextSteps, nextDraft, requestState, topicKey,
 } from "../cc-dispatch/mods/cc-dispatch/model.js";
 
@@ -1735,4 +1735,37 @@ test("the queue section closing the list output is read and does not spill into 
   assert.deepEqual(parseStates(text), { "/r/.cc-dispatch/dev-a": { tasks: {} } });
   assert.deepEqual(queuedByRun(text), { "/r/.cc-dispatch/dev-a": [{ call: "T1", title: "", position: 1 }] });
   assert.deepEqual(queuedByRun(`\n${STATE_SEP}/x/state.json\n{}`), {});
+});
+
+test("helper reports with blocked status or open_questions synthesize fallback pending items until asks or completion", () => {
+  const dir = "/r/.cc-dispatch/dev-fb";
+  const dump = [
+    `\n${STATE_SEP}${dir}/state.json\n{"tasks":{"T1":{"status":"accepting"},"T2":{"status":"accepting"},"T3":{"status":"merged"}}}`,
+    `\n${REPORT_SEP}${dir}/agents/T1/report-r1.json\n{"status":"done","open_questions":["旧轮次问题"]}`,
+    `\n${REPORT_SEP}${dir}/agents/T1/report-r2.json\n{"status":"blocked","summary":"缺少测试账号","open_questions":["测试账号是什么？"]}`,
+    `\n${REPORT_SEP}${dir}/agents/T2/report-r1.json\n{"status":"done","open_questions":["需要确认接口字段名"]}`,
+    `\n${REPORT_SEP}${dir}/agents/T3/report-r1.json\n{"status":"done","open_questions":["已合并卡片不应再提示"]}`,
+    `\n${QUEUE_SEP}/h/.cc-dispatch/queue.json\n[]\n`,
+  ].join("");
+  const hints = parseReportHints(dump);
+  assert.equal(hints[`${dir}\0T1`].round, 2);
+  assert.equal(hints[`${dir}\0T1`].status, "blocked");
+  assert.deepEqual(hints[`${dir}\0T2`].openQuestions, ["需要确认接口字段名"]);
+
+  const entries = [
+    { path: `${dir}/agents/T1/meta.json`, meta: { ...metaDefaults, call: "T1", card: "T1", round: 2, mode: "write", name: "T1", agent: "codex" } },
+    { path: `${dir}/agents/T2/meta.json`, meta: { ...metaDefaults, call: "T2", card: "T2", round: 1, mode: "write", name: "T2", agent: "codex" } },
+    { path: `${dir}/agents/T3/meta.json`, meta: { ...metaDefaults, call: "T3", card: "T3", round: 1, mode: "write", name: "T3", agent: "codex" } },
+  ];
+  const states = parseStates(dump);
+  const runs = buildRuns(entries, [], {}, {}, { [dir]: { asks: { "t2-ask": { kind: "question", title: "已写入待决", card: "T2", asked: 10 } }, answers: [] } }, states, {}, hints);
+  const items = pendingItems(runs[0], states[dir].tasks);
+  assert.deepEqual(items.map((x) => [x.id, x.source]), [["report:T1:r2", "report"], ["t2-ask", "ask"]]);
+  assert.match(items[0].title, /T1.*blocked/);
+  assert.match(items[0].context, /缺少测试账号/);
+  assert.match(items[0].context, /测试账号是什么/);
+  assert.match(answerText(runs[0], items[0], { text: "用 staging 账号" }), /关于「.*」我的回答：用 staging 账号/);
+  const topic = { id: "tp1", tasks: [{ id: "k1", run: { ...runs[0], asks: {} }, runDir: dir }] };
+  assert.equal(taskGroup(topic.tasks[0], topic), "you");
+  assert.equal(taskGroup({ id: "k1", run: { ...runs[0], asks: {} }, runDir: dir, finishedAt: 100 }, topic), "done");
 });

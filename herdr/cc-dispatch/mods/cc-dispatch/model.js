@@ -24,6 +24,8 @@ export const BACKLOG_SEP = "@@cc-dispatch-backlog ";
 export const APPROVALS_SEP = "@@cc-dispatch-approvals ";
 export const STATE_SEP = "@@cc-dispatch-state ";
 export const MESSAGE_SUMMARY_SEP = "@@cc-dispatch-message-summary ";
+// Helper reports that mention blocked status or open_questions (for panel fallback pending items).
+export const REPORT_SEP = "@@cc-dispatch-report ";
 // The global queue (queue.json beside the repository registry), last of all: see queuedByRun.
 export const QUEUE_SEP = "@@cc-dispatch-queue ";
 
@@ -155,6 +157,14 @@ export const LIST_SCRIPT = [
   '    cat "$f"',
   '  done',
   'done',
+  'for root in "$@"; do',
+  '  for f in "$root"/*/agents/*/report-r*.json; do',
+  '    [ -f "$f" ] || continue',
+  '    grep -qE \'"status"[[:space:]]*:[[:space:]]*"blocked"|"open_questions"\' "$f" || continue',
+  `    printf '\\n${REPORT_SEP}%s\\n' "$f"`,
+  '    cat "$f"',
+  '  done',
+  'done',
   'q="$(dirname "${CC_DISPATCH_REPOS:-$HOME/.cc-dispatch/repos}")/queue.json"',
   `if [ -f "$q" ]; then printf '\\n${QUEUE_SEP}%s\\n' "$q"; cat "$q"; fi`,
   'exit 0',
@@ -172,7 +182,7 @@ const objectJSON = (v) => v && typeof v === "object" && !Array.isArray(v);
 // so marker text inside a file cannot cut or forge a section.
 const beforeSections = (text, separators) => {
   const all = `\n${String(text ?? "")}`;
-  const ends = [...separators, QUEUE_SEP].map((s) => all.indexOf(`\n${s}`)).filter((i) => i >= 0);
+  const ends = [...separators, REPORT_SEP, QUEUE_SEP].map((s) => all.indexOf(`\n${s}`)).filter((i) => i >= 0);
   return ends.length ? all.slice(0, Math.min(...ends)) : all;
 };
 const sectionsOf = (text, sep) => text.split(`\n${sep}`).slice(1);
@@ -752,12 +762,47 @@ function boundRun(index, topic, name) {
     ? index.names.get(name) ?? null : null;
 }
 
-export function buildRuns(entries, terminals, controls = {}, archived = {}, asks = {}, states = {}, topics = {}) {
+/** Helper report hints (<run>/agents/<call>/report-r<k>.json) carrying blocked status or open_questions. */
+export function parseReportHints(text) {
+  const out = {}, marker = `\n${REPORT_SEP}`;
+  const all = `\n${String(text ?? "")}`;
+  const start = all.indexOf(marker);
+  if (start < 0) return out;
+  const qEnd = all.indexOf(`\n${QUEUE_SEP}`, start);
+  const body = qEnd >= 0 ? all.slice(start, qEnd) : all.slice(start);
+  for (const chunk of body.split(marker).slice(1)) {
+    const nl = chunk.indexOf("\n");
+    if (nl < 0) continue;
+    const path = chunk.slice(0, nl).trim();
+    const match = path.match(/^(.*)\/agents\/([^/]+)\/report-r(\d+)\.json$/);
+    if (!match) continue;
+    const data = parseJSON(chunk.slice(nl + 1));
+    if (!objectJSON(data)) continue;
+    const status = data.status === "blocked" ? "blocked" : null;
+    const openQuestions = Array.isArray(data.open_questions)
+      ? data.open_questions.map((q) => String(q ?? "").trim()).filter(Boolean) : [];
+    if (!status && !openQuestions.length) continue;
+    const round = Number(match[3]), key = `${match[1]}\0${match[2]}`;
+    if (!out[key] || round >= out[key].round) {
+      out[key] = { round, status, openQuestions, summary: typeof data.summary === "string" ? data.summary.trim() : "" };
+    }
+  }
+  return out;
+}
+
+export function buildRuns(entries, terminals, controls = {}, archived = {}, asks = {}, states = {}, topics = {}, reports = {}) {
   const byRun = new Map();
   for (const { path, meta } of entries ?? []) {
     const dir = runDirOf(path);
     if (!byRun.has(dir)) byRun.set(dir, []);
-    byRun.get(dir).push(buildCall(meta, dir, terminals));
+    const call = buildCall(meta, dir, terminals);
+    const hint = reports?.[`${dir}\0${call.call}`];
+    if (hint && hint.round === call.round && !call.tidied) {
+      if (hint.status) call.reportStatus = hint.status;
+      if (hint.openQuestions.length) call.openQuestions = hint.openQuestions;
+      if (hint.summary) call.reportSummary = hint.summary;
+    }
+    byRun.get(dir).push(call);
   }
   for (const dir of Object.keys(states ?? {})) if (!byRun.has(dir)) byRun.set(dir, []);
   // Legacy basename bindings are usable only when a single full run directory matches.
@@ -773,6 +818,8 @@ export function buildRuns(entries, terminals, controls = {}, archived = {}, asks
   const runs = [...byRun].map(([dir, calls]) => {
     calls.sort((a, b) => a.call.localeCompare(b.call));
     const control = controls?.[dir] && (controls[dir].state !== "running" || controls[dir].retired) ? controls[dir] : null;
+    const ended = Boolean(states?.[dir]?.finished || control?.state === "stopped" || control?.retired || bound.get(dir)?.finished_at);
+    if (ended) for (const c of calls) { delete c.reportStatus; delete c.openQuestions; delete c.reportSummary; }
     if (control?.state === "paused") for (const c of calls) c.held = (control.held ?? []).includes(c.call);
     const counts = {};
     for (const c of calls) { const n = callNeed(c); counts[n] = (counts[n] ?? 0) + 1; }
@@ -1398,8 +1445,8 @@ export function taskGroup(task, topic) {
     && !c.check && id !== "survey" && !/-check-r\d+$/.test(id)));
   const statuses = Object.fromEntries(Object.entries(cards).map(([id, c]) => [id, c.status]));
   const control = run.control?.state ?? "running";
-  const unanswered = pendingItems(run, cards).some((x) => !x.answer);
   const finished = Boolean(task.finishedAt || state.finished || control === "stopped" || run.control?.retired);
+  const unanswered = pendingItems(run, cards).some((x) => !x.answer && !(finished && x.source === "report"));
   const helperTrouble = !finished && (run.calls ?? []).some((c) => {
     if (c.tidied && !c.tidyFailed?.length) return false;
     const card = statuses[c.call];
@@ -1708,6 +1755,28 @@ export function pendingItems(r, cards = {}) {
       options: CARD_OPTIONS, recommend: null, why: "", blocks: [], asked: 0, source: "card" };
     items.push(byCard[id]);
   }
+  const runEnded = Boolean(r?.control?.retired || r?.control?.state === "stopped" || r?.state?.finished);
+  if (!runEnded) {
+    for (const c of r?.calls ?? []) {
+      if (c.tidied) continue;
+      const cardId = callCard(cards, c) ?? c.card ?? null;
+      if (cardId && ["merged", "done", "parked"].includes(cards?.[cardId]?.status)) continue;
+      const target = cardId ?? c.call;
+      if (asked.has(target) || asked.has(c.call)) continue;
+      const blocked = c.reportStatus === "blocked";
+      const qs = Array.isArray(c.openQuestions) ? c.openQuestions.map((q) => String(q ?? "").trim()).filter(Boolean) : [];
+      if (!blocked && !qs.length) continue;
+      const title = blocked
+        ? `子 agent ${target} 回报受阻（blocked）`
+        : `子 agent ${target} 有 ${qs.length} 个待决问题`;
+      const context = [
+        blocked && c.reportSummary ? `受阻说明：${c.reportSummary}` : null,
+        qs.length ? qs.map((q, i) => `${i + 1}. ${q}`).join("\n") : null,
+      ].filter(Boolean).join("\n\n");
+      items.push({ id: `report:${c.call}:r${c.round ?? 1}`, kind: "question", title, context, card: cardId,
+        options: [], recommend: null, why: "", blocks: [], asked: 0, source: "report" });
+    }
+  }
   const last = {};  // an answer counts if given since the item was (last) asked
   for (const a of r?.answers ?? []) last[a.id] = a;
   for (const x of items) x.answer = last[x.id] && (Number(last[x.id].at) || 0) >= Math.floor(x.asked / 1000) ? last[x.id] : null;
@@ -1739,6 +1808,9 @@ export function answerText(r, x, ans) {
       ? `搁置的卡 ${x.card} 我决定继续做：请按 dev 4.5「搁置之后」把它改回 pending，按你的判断返工或重新派发；要改契约或拿不准的先问我`
       : `搁置的卡 ${x.card} 我决定不做了：请按 dev 4.5「搁置之后」把它记为 parked_why=dropped，它的 worktree 和分支先问我是否保留`;
     return `[cc-dispatch 面板] ${what}${extra}。run=${r.dir} call=${x.card}`;
+  }
+  if (x.source === "report") {
+    return `[cc-dispatch 面板] 关于「${x.title}」我的回答：${note || "（空）"}。请据此处理该子 agent 的回报并推进后续。run=${r.dir}`;
   }
   const said = x.kind === "decision" ? `我选 ${o ? `${o.key}「${o.label}」` : "（没选项）"}${extra}` : `我的回答：${[o?.label, note].filter(Boolean).join("；") || "（空）"}`;
   return `[cc-dispatch 面板] 待决项 ${x.id}「${x.title}」${said}。请按 shared/herdr.md「待决项」照办，并用 hd_dispatch.py ask --resolve ${x.id} 记下。run=${r.dir}`;
